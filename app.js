@@ -190,7 +190,7 @@ function stopAll(){
   if (S.source==='video') video.pause();
   if (S.watch!=null) navigator.geolocation.clearWatch(S.watch); S.watch=null;
   try{ S.wake?.release(); }catch(e){} S.wake=null; $('torch').hidden = true;
-  saveDash(); W.save(); $('goTxt').textContent='Start mapping'; $('go').classList.remove('on'); status();
+  saveDash(); W.save(); if (set.mode==='car') Post.end(); $('goTxt').textContent='Start mapping'; $('go').classList.remove('on'); status();
 }
 $('go').onclick = async () => {
   if (S.running){ stopAll(); say('Stopped. The map is saved on this phone.'); return; }
@@ -200,6 +200,7 @@ $('go').onclick = async () => {
 function begin(){
   S.running=true; S.iter=0; S.sizeSet = false; S.vpH = []; S.vpUs = []; S.vpOut = []; V.vpU = null; S.calHs = []; S.calH = null; $('intro').hidden=true; V.resetLanes(); V.resetGlare(); S.dashA = 0; V.dashV = 0; V.dashProf = null; S.dashP = null; S.dashG = null;
   $('goTxt').textContent='Stop mapping'; $('go').classList.add('on');
+  Post.begin(S.source, S.source==='video' ? S.start : {e:S.pos.e, n:S.pos.n}, S.source==='video' ? 0 : travelHeading(), yaw());
   loop(); laneLoop();
 }
 $('vid').onclick = () => $('file').click();
@@ -387,6 +388,9 @@ function calibrate(lanes, cam, now){
   }
 }
 function baseNow(){
+  // car: motion read off the lane lines (Post), instead of a straight line / between GPS fixes
+  const pp = set.mode==='car' && Post.on ? (S.source==='video' ? Post.poseAt(video.currentTime, 11) : (Post.pose && Post.pose.t!=null && performance.now()/1000 - Post.pose.t < 1 ? Post.poseAt(performance.now()/1000, S.speed||0) : null)) : null;
+  if (pp){ if (S.source==='video'){ S.pos.e = pp.e; S.pos.n = pp.n; W.addPath(pp.e, pp.n, null); } return {e:pp.e, n:pp.n, hd:pp.hd + yaw()}; }
   if (S.source==='video'){ S.pos.e = S.start.e; S.pos.n = S.start.n + video.currentTime*(set.mode==='walk'?1.3:set.mode==='car'?11:8); W.addPath(S.pos.e, S.pos.n, null); return {e:S.pos.e, n:S.pos.n, hd:yaw()}; }
   const p = predict(performance.now()); return {e:p.e, n:p.n, hd:camHeading()};
 }
@@ -421,6 +425,7 @@ async function loop(){
       S.vehShare = (S.vehShare ?? 0)*0.7 + (n ? vc/n : 0)*0.3; V.vehFlood = S.vehShare > (V.vehFlood ? 0.3 : 0.4); } else V.vehFlood = false;
     findDash(r, cam);
     S.marks = integrate(r, cam, pose, base, canMap);
+    if (set.mode==='car' && canMap){ Post.capture(video, r, cam, pose, base, S.source==='video' ? video.currentTime : performance.now()/1000, S.source==='video' ? 0 : 0.25); Post.tick(performance.now()); }
     if (detP) S.dets = integrateDet(await detP, cam, pose, base, canMap);
     else if (!set.useDet) S.dets = [];
   } catch(e){ console.error(e); say('AI error: '+e.message); }
@@ -456,6 +461,8 @@ function laneStep(){
     const dots = V.lanes(video, S.seg, cam, pose, set.mode==='walk' ? 18 : 28), pts = [];
     const tNow = performance.now(), lanes = V.fitLanes(dots, tNow, cam, pose), inLane = new Set();
     calibrate(lanes, cam, tNow);
+    if (set.mode==='car'){ if (S.source==='video') Post.lanes(video.currentTime, lanes, tNow, 11);
+      else if (S.fix){ const g = predict(performance.now()); Post.live(performance.now()/1000, {e:g.e, n:g.n, hd:travelHeading(), v:S.speed||0}, lanes, tNow); } }
     for (const L of lanes) if (L.pts && L.seen === lanes[0]?.seen) for (const d of L.pts) inLane.add(d);
     // at speed each spot is seen only a few times, so each sighting counts more
     const rate = Math.min(1, Math.max(0.1, (Math.max(12, S.laneMs*2) || 140)/140));   // runs more often now: each pass counts a bit less
@@ -474,7 +481,7 @@ function laneStep(){
       for (const d of dots){ if (set.mode==='car' && d.gp.fwd < 4.5) continue;
         const p = toWorld(d.gp, base), k = inLane.has(d) ? 1 : 0.25;   // stray specks count much less
         W.voteLane(p.e, p.n, d.yellow, k*w/(1+d.gp.dist/10)); if (k===1 && pts.length<120) pts.push([p.e,p.n,0.06, 1, d.yellow?0.82:1, d.yellow?0.24:1]); } }
-    if (pts.length) M3.addPoints(pts);
+    if (pts.length && !(Post.on && W.lines.length)) M3.addPoints(pts);
     S.laneDots = dots; S.lanes = lanes; S.lanePose = {cam, pose};
     // night signals: assume the usual ~5.5 m lamp height to place them (their size in the picture is all glow)
     S.lamps = [];

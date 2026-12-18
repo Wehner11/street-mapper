@@ -33,10 +33,13 @@ const W = {CELL, LANE, GTYPES, GCOL, GNAME, OBJ,
   cells:new Map(),      // "i,j" -> Float32Array(GTYPES.length) of votes
   lanes:new Map(),      // "i,j" (LANE m cells) -> [white votes, yellow votes]
   medians:[],           // found by W.findMedians()
+  lines:[],             // lane markings as clean polylines: {id, pts:[e,n,...], paint:[0/1 per point], inf:[0/1 per point: inferred], yellow, dashed, ev, conf, inferred}
+  tiles:new Map(),      // road photo tiles "i,j" -> {i,j,size,bm} (drawn by the 3D map; the pixels live in IndexedDB)
+  culs:[],              // cul-de-sacs found by W.findCulDeSacs()
   objs:[],              // {id,o,e,n,w,h,c(count),t(last seen ms),manual}
   path:[],              // [e,n,alt|null,t]
   alts:[],              // own elevation samples [e,n,alt]
-  dirty:{cells:true, objs:true, path:true, terrain:true, lanes:true},
+  dirty:{cells:true, objs:true, path:true, terrain:true, lanes:true, lines:true, tiles:false},
   nextId:1,
 };
 
@@ -69,22 +72,95 @@ W.laneType = v => (v[0]+v[1] >= 1.0) ? (v[1] > v[0]*0.6 ? 'yellow' : 'white') : 
 // Object sightings: merge into the nearest existing object of the same kind.
 W.sight = (o, e, n, w, h, manual, hd, wgt=1, img=null, imgSize=0, extra=null) => {
   // extra.r: wider merge radius for far, fast sightings (a sign 60 m away is only placed to within a few metres)
+  if (o === 'house') return null;                                  // the map is about the road: buildings aren't mapped
   const spec = OBJ[o]; let best=null, bd=Math.max(spec.r, extra?.r||0);
+  // how much this sighting says about where the thing is: a far, fast sighting (big extra.r) much less than a close one
+  const pw = 1/Math.max(1, (extra?.r || spec.r))**2 * (wgt||1);
   for (const ob of W.objs){ if(ob.o!==o) continue; const d=Math.hypot(ob.e-e, ob.n-n); if(d<bd){bd=d;best=ob;} }
   const now = Date.now();
   if (best){
     const k = 1/Math.min(best.c+1, 12);
-    best.e += (e-best.e)*k; best.n += (n-best.n)*k;
+    if (best.pw == null) best.pw = 1/Math.max(1, spec.r)**2;
+    const kp = pw/(best.pw + pw); best.e += (e-best.e)*kp; best.n += (n-best.n)*kp; best.pw = Math.min(best.pw + pw, 50);
     if(w) best.w = best.w? best.w+(w-best.w)*k : w;
     if(h) best.h = best.h? best.h+(h-best.h)*k : h;
     best.c+=wgt; best.t=now; if (extra?.label && !best.text && (!best.label || imgSize>=(best.imgSize||0))) best.label = extra.label;
     if (extra?.info && (!best.info || (extra.info.px||0) >= (best.info.px||0)*0.8)) best.info = extra.info; if(img && imgSize>(best.imgSize||0)){ best.img=img; best.imgSize=imgSize; } if(manual) best.manual=true; if(hd!=null&&best.hd==null) best.hd=hd;
     W.dirty.objs = true; return best;
   }
-  const ob = {id:W.nextId++, o, e, n, w:w||0, h:h||0, c: manual?99:wgt, t:now, manual:!!manual, hd: hd??null, img, imgSize, label: extra?.label||undefined, info: extra?.info||undefined};
+  const ob = {id:W.nextId++, o, e, n, pw, w:w||0, h:h||0, c: manual?99:wgt, t:now, manual:!!manual, hd: hd??null, img, imgSize, label: extra?.label||undefined, info: extra?.info||undefined};
   W.objs.push(ob); W.dirty.objs = true; return ob;
 };
 W.real = () => W.objs.filter(ob => ob.c >= OBJ[ob.o].need);
+
+// Signs, stop signs, traffic lights: one object per physical thing. Far sightings land metres off along the line
+// of sight, so the same sign can end up as two or three objects; fold together the ones that must be the same
+// (close across the road, a bit further along it, and not carrying different words).
+const CONS = {sign:{along:9, across:2.2}, stop:{along:8, across:2.5}, tlight:{along:9, across:3.5}, light:{along:4, across:1.5}, pole:{along:3, across:1}, box:{along:2.5, across:1.2}};
+const normT = t => (t||'').toUpperCase().replace(/[^A-Z0-9]/g, '');
+const textOf = ob => { const l = ob.label && !/^(Sign|Highway sign|Warning sign|Info sign)$/.test(ob.label) ? ob.label : ''; return normT(ob.text || l); };
+function sameWords(a, b){ const A = textOf(a), B = textOf(b); if (!A || !B) return true; if (A === B || A.includes(B) || B.includes(A)) return true;
+  let m = 0; for (let i=0;i<Math.min(A.length, B.length);i++) if (A[i] === B[i]) m++; return m >= Math.min(A.length, B.length)*0.7; }
+W.consolidate = (final) => {
+  let merged = 0;
+  for (const kind in CONS){ const C = CONS[kind], L = W.objs.filter(o => o.o === kind && !o.manual).sort((a,b) => (b.pw||0) - (a.pw||0) || b.c - a.c);
+    for (let i=0;i<L.length;i++){ const A = L[i]; if (A.gone) continue;
+      for (let j=i+1;j<L.length;j++){ const B = L[j]; if (B.gone) continue;
+        const hd = (A.hd != null ? A.hd : B.hd != null ? B.hd : 0) - Math.PI, de = B.e - A.e, dn = B.n - A.n;
+        const along = Math.abs(de*Math.sin(hd) + dn*Math.cos(hd)), across = Math.abs(de*Math.cos(hd) - dn*Math.sin(hd));
+        const k = final ? 1.3 : 1;
+        if (along > C.along*k || across > C.across*k || !sameWords(A, B)) continue;
+        const wa = A.pw || 1e-3, wb = B.pw || 1e-3; A.e = (A.e*wa + B.e*wb)/(wa+wb); A.n = (A.n*wa + B.n*wb)/(wa+wb); A.pw = Math.min(50, wa+wb);
+        A.c += B.c; A.t = Math.max(A.t, B.t);
+        if ((B.textSize||0) > (A.textSize||0) && B.text){ A.text = B.text; A.textSize = B.textSize; A.textConf = B.textConf; if (B.label) A.label = B.label; }
+        else if (!A.label || (/^(Sign|Highway sign|Warning sign|Info sign)$/.test(A.label) && B.label && !/^(Sign|Highway sign|Warning sign|Info sign)$/.test(B.label))) A.label = B.label;
+        if ((B.imgSize||0) > (A.imgSize||0) && B.img){ A.img = B.img; A.imgSize = B.imgSize; }
+        if (B.info && (!A.info || (B.info.px||0) > (A.info.px||0))) A.info = B.info;
+        if (!A.cat && B.cat) A.cat = B.cat; if (B.up && !A.up) A.up = B.up; if (B.lit && (B.litT||0) > (A.litT||0)){ A.lit = B.lit; A.litT = B.litT; }
+        B.gone = true; B.into = A; merged++; } } }
+  if (merged){ W.objs = W.objs.filter(o => !o.gone); W.dirty.objs = true; }
+  return merged;
+};
+
+// ---- lane markings as clean lines (built by the post-processing worker) ----
+let frozen = [], pathStart = 0;
+const plainLine = L => ({id:L.id, pts:Array.from(L.pts, v=>Math.round(v*100)/100), paint:Array.from(L.paint||[]), inf:Array.from(L.inf||[]), yellow:!!L.yellow, dashed:!!L.dashed, ev:L.ev||1, conf:L.conf!=null?L.conf:1, inferred:L.inferred||null});
+// A drive starts: what's on the map already stays; this drive's lines are added on top.
+W.freezeLines = () => { frozen = W.lines.slice(); pathStart = W.path.length; };
+W.frozenLines = () => frozen;
+W.setLiveLines = (list) => { W.lines = frozen.concat(list.map(plainLine)); W.dirty.lines = true; };
+// The detailed pass is done: its lines replace this drive's live ones and the earlier lines it merged in.
+W.setImprovedLines = (list, absorbed) => { const gone = new Set(absorbed||[]); W.lines = frozen.filter(L => !gone.has(L.id)).concat(list.map(plainLine)); frozen = W.lines.slice(); W.dirty.lines = true; };
+// Video drives: the route as worked out over the whole drive replaces the one drawn while it ran.
+W.setRoute = (pts) => { W.path.length = Math.min(W.path.length, pathStart); let last = null;
+  for (const [e,n] of pts){ if (last && Math.hypot(last[0]-e, last[1]-n) < 0.8) continue; last = [e, n, null, Date.now()]; W.path.push(last); } W.dirty.path = true; };
+W.setTile = (t) => { const old = W.tiles.get(t.key); if (old && old.bm && old.bm !== t.bm) old.bm.close?.(); W.tiles.set(t.key, t); (W.tileQ || (W.tileQ = new Set())).add(t.key); W.dirty.tiles = true; };
+
+// Cul-de-sacs: the route loops around a bulb at the end of a street (driving or walking). Fit a circle to the
+// loop; the paved bulb is that circle grown by about half a road width.
+W.findCulDeSacs = () => {
+  const P = W.path, out = [];
+  for (let i=0;i<P.length;i++){
+    let turn = 0, len = 0, j = i+1;
+    for (; j<P.length-1 && len < 160; j++){
+      const a = Math.atan2(P[j][0]-P[j-1][0], P[j][1]-P[j-1][1]), b = Math.atan2(P[j+1][0]-P[j][0], P[j+1][1]-P[j][1]);
+      turn += Math.atan2(Math.sin(b-a), Math.cos(b-a)); len += Math.hypot(P[j][0]-P[j-1][0], P[j][1]-P[j-1][1]);
+      if (Math.abs(turn) > Math.PI*1.25) break; }
+    if (!(Math.abs(turn) > Math.PI*1.25) || len < 15) continue;
+    // least-squares circle through the loop
+    const pts = P.slice(i, j+1); let mx=0, my=0; for (const p of pts){ mx+=p[0]; my+=p[1]; } mx/=pts.length; my/=pts.length;
+    let suu=0,svv=0,suv=0,suuu=0,svvv=0,suvv=0,svuu=0;
+    for (const p of pts){ const u=p[0]-mx, v=p[1]-my; suu+=u*u; svv+=v*v; suv+=u*v; suuu+=u*u*u; svvv+=v*v*v; suvv+=u*v*v; svuu+=v*u*u; }
+    const det = suu*svv - suv*suv; if (Math.abs(det) < 1e-6) continue;
+    const bu = (suuu+suvv)/2, bv = (svvv+svuu)/2, uc = (bu*svv - bv*suv)/det, vc = (suu*bv - suv*bu)/det;
+    const r = Math.sqrt(uc*uc + vc*vc + (suu+svv)/pts.length);
+    if (r < 4 || r > 25) continue;
+    const c = {e: mx+uc, n: my+vc, r: r + 3.5};
+    if (!out.some(o => Math.hypot(o.e-c.e, o.n-c.n) < o.r)) out.push(c);
+    i = j;
+  }
+  W.culs = out; return out;
+};
 
 // Medians: islands of grass / mulch / rock / plants mostly surrounded by road.
 W.findMedians = () => {
@@ -186,7 +262,7 @@ W.elev = (e, n, raw) => {
 // ---- Save / load (IndexedDB on this device) ----
 const DB='street-mapper', ST='map';
 function idb(){ return new Promise((res,rej)=>{ const r=indexedDB.open(DB,1); r.onupgradeneeded=()=>r.result.createObjectStore(ST); r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error); }); }
-W.serialize = () => ({v:1, lanes:[...W.lanes].map(([k,v])=>[k,[Math.round(v[0]*10)/10,Math.round(v[1]*10)/10]]), origin:W.origin, nextId:W.nextId, objs:W.objs, path:W.path, alts:W.alts,
+W.serialize = () => ({v:1, lines:W.lines, lanes:[...W.lanes].map(([k,v])=>[k,[Math.round(v[0]*10)/10,Math.round(v[1]*10)/10]]), origin:W.origin, nextId:W.nextId, objs:W.objs, path:W.path, alts:W.alts,
   cells:[...W.cells].map(([k,v])=>[k, Array.from(v, x=>Math.round(x*10)/10)])});
 W.save = async () => { try{ const db=await idb(); await new Promise((res,rej)=>{const tx=db.transaction(ST,'readwrite'); tx.objectStore(ST).put(W.serialize(),W.key||'walk'); tx.oncomplete=res; tx.onerror=()=>rej(tx.error);}); }catch(e){} };
 W.kvPut = async (k, v) => { try{ const db=await idb(); await new Promise((res,rej)=>{const tx=db.transaction(ST,'readwrite'); tx.objectStore(ST).put(v,k); tx.oncomplete=res; tx.onerror=()=>rej(tx.error);}); }catch(e){} };
@@ -194,7 +270,8 @@ W.kvGet = async (k) => { try{ const db=await idb(); return await new Promise((re
 W.restore = (d) => {
     W.origin=d.origin; W.nextId=d.nextId||1; W.objs=d.objs||[]; W.path=d.path||[]; W.alts=d.alts||[];
     W.cells=new Map((d.cells||[]).map(([k,v])=>{ const a=new Float32Array(GTYPES.length); a.set(v.slice(0,GTYPES.length)); return [k,a]; })); W.lanes=new Map(d.lanes||[]);
-    W.dirty={cells:true,objs:true,path:true,terrain:true,lanes:true}; W.rebucket();
+    W.lines=Array.isArray(d.lines)?d.lines:[]; frozen=W.lines.slice(); pathStart=W.path.length;
+    W.dirty={cells:true,objs:true,path:true,terrain:true,lanes:true,lines:true,tiles:true}; W.rebucket();
 };
 W.load = async () => {
   try{
@@ -204,7 +281,9 @@ W.load = async () => {
     W.restore(d); return true;
   }catch(e){ return false; }
 };
-W.clear = () => { W.origin=null; W.cells.clear(); W.lanes.clear(); W.medians=[]; W.objs=[]; W.path=[]; W.alts=[]; altGrid.clear(); W.nextId=1; offset=null; base0=null; W.dirty={cells:true,objs:true,path:true,terrain:true,lanes:true}; W.save(); };
+W.clear = () => { W.lines=[]; frozen=[]; pathStart=0; for (const t of W.tiles.values()) t.bm?.close?.(); W.tiles.clear(); W.tileQ=null; W.clearTiles=true; W.culs=[];
+  (async()=>{ try{ const db=await idb(); const tx=db.transaction(ST,'readwrite'); tx.objectStore(ST).delete(IDBKeyRange.bound('tile:'+(W.key||'walk')+':','tile:'+(W.key||'walk')+':\uffff')); }catch(e){} })();
+  W.origin=null; W.cells.clear(); W.lanes.clear(); W.medians=[]; W.objs=[]; W.path=[]; W.alts=[]; altGrid.clear(); W.nextId=1; offset=null; base0=null; W.dirty={cells:true,objs:true,path:true,terrain:true,lanes:true}; W.save(); };
 
 // GeoJSON export with real latitude/longitude.
 W.geojson = () => {
@@ -213,7 +292,13 @@ W.geojson = () => {
   const ll=(e,n)=>{const p=W.toLatLon(e,n);return [+p.lon.toFixed(7),+p.lat.toFixed(7)];};
   if (W.path.length>1) F.push({type:'Feature',properties:{kind:'walk path'},geometry:{type:'LineString',coordinates:W.path.map(p=>ll(p[0],p[1]))}});
   for (const m of W.findMedians()) F.push({type:'Feature',properties:{kind:'median', fill:m.fills.join(' + '), area_m2:Math.round(m.area), trees:m.trees, island_circle:m.round},geometry:{type:'Point',coordinates:ll(m.e,m.n)}});
-  for (const [k,v] of W.lanes){ const t=W.laneType(v); if(!t) continue; const [i,j]=k.split(',').map(Number); F.push({type:'Feature',properties:{kind:'lane line',color:t},geometry:{type:'Point',coordinates:ll((i+.5)*LANE,(j+.5)*LANE)}}); }
+  // lane markings: one line per painted marking; observed and inferred stretches are separate features
+  for (const L of W.lines){ const n=L.pts.length/2; let run=null;
+    const push=()=>{ if(run && run.c.length>1) F.push({type:'Feature',properties:{kind:'lane marking', color:L.yellow?'yellow':'white', style:L.dashed?'dashed':'solid', inferred:!!run.inf, inferred_as:run.inf?(L.inferred||'gap fill'):null, confidence:L.conf, evidence:L.ev},geometry:{type:'LineString',coordinates:run.c}}); };
+    for (let i=0;i<n;i++){ const inf=!!(L.inf&&L.inf[i]); if(!run||run.inf!==inf){ const keep=run&&run.c.length?run.c[run.c.length-1]:null; push(); run={inf,c:keep?[keep]:[]}; } run.c.push(ll(L.pts[i*2],L.pts[i*2+1])); }
+    push(); }
+  for (const c of W.findCulDeSacs()) F.push({type:'Feature',properties:{kind:'cul-de-sac', radius_m:+c.r.toFixed(1)},geometry:{type:'Point',coordinates:ll(c.e,c.n)}});
+  if (!W.lines.length) for (const [k,v] of W.lanes){ const t=W.laneType(v); if(!t) continue; const [i,j]=k.split(',').map(Number); F.push({type:'Feature',properties:{kind:'lane line',color:t},geometry:{type:'Point',coordinates:ll((i+.5)*LANE,(j+.5)*LANE)}}); }
   for (const ob of W.real()) F.push({type:'Feature',properties:{kind:ob.o, name:ob.label||null, text:ob.text||null, width_m:+(+ob.w).toFixed(2), height_m:+(+ob.h).toFixed(2), sightings:ob.c, tagged_by_hand:ob.manual},geometry:{type:'Point',coordinates:ll(ob.e,ob.n)}});
   for (const [k,v] of W.cells){ const t=W.cellType(v); if(!t) continue; const [i,j]=k.split(',').map(Number);
     F.push({type:'Feature',properties:{kind:'ground',surface:t},geometry:{type:'Polygon',coordinates:[[ll(i*CELL,j*CELL),ll((i+1)*CELL,j*CELL),ll((i+1)*CELL,(j+1)*CELL),ll(i*CELL,(j+1)*CELL),ll(i*CELL,j*CELL)]]}}); }
