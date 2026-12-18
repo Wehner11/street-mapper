@@ -1,0 +1,228 @@
+// Post: map clean-up beside the camera loop, and the "Improve map" pass after a drive.
+//  - Lane-relative motion: painted lines are fixed to the road, so the way they move in the picture from one
+//    frame to the next is the way the car moved (sideways drift, lane changes, turns). This replaces the
+//    "straight north at a fixed speed" guess for videos, and smooths the GPS between fixes when driving live.
+//  - Everything heavier runs in postproc-worker.js so it never costs frame time: joining the per-frame line fits
+//    into one clean line per painted marking, the road photo mosaic (arrows, words, shields painted on the road),
+//    the forward speed read off the road texture, and keyframe storage.
+//  - After the drive, Post.improve() re-runs everything over the whole drive (smoothed route, full re-fusion,
+//    re-painted road photo) and fills gaps with road common sense (joins, missing lane lines, the other direction).
+{
+const W = World, V = Vision;
+const P = {
+  on: true,              // false: old straight-line route and dot lane map
+  v: null,               // forward speed estimated from the road texture (m/s), null until known
+  pose: null,            // vehicle pose at the last finished frame {t, e, n, hd, s(distance driven)}
+  rate: {lat:0, yaw:0},  // sideways m/s and turn rad/s, for extrapolating between frames
+  cur: null, prev: null, // lines of the frame being looked at now / of the last finished frame
+  stats: {frames:0, matched:0, ms:0, msMax:0, sent:0, imgs:0, capMs:0},
+  source: 'video', yaw: 0,
+  // Swap-in hook for the offline pass: async (bitmap, meta) => ({lines:[{a,b,c,f0,f1,d,y}]}) | null.
+  // Given each stored keyframe (full picture + camera pose), return better lane fits to replace the live ones.
+  analyzer: null,
+  improving: false, improved: null,
+  oncoming: 0,           // sightings of traffic coming the other way (evidence that a road is two-way)
+};
+// Perception can report a vehicle or headlights moving toward the camera here.
+P.noteOncoming = () => { P.oncoming++; };
+let worker = null, busyImg = 0, lastImgT = -1e9, lastCons = 0, kinds = null, kindsN = -1;
+const waiters = new Map(); let reqId = 1;
+
+function startWorker(){
+  if (worker || typeof Worker === 'undefined') return;
+  try { worker = new Worker('postproc-worker.js'); } catch(e){ worker = null; return; }
+  worker.onmessage = (ev) => {
+    const m = ev.data;
+    if (m.type === 'lanes'){ W.setLiveLines(m.changed, m.ids); P.stats.fuseMs = m.ms; P.stats.tracks = m.tracks; }
+    else if (m.type === 'speed'){ if (m.v != null) P.v = m.v; P.stats.vq = m.q; P.stats.vRaw = m.raw; }
+    else if (m.type === 'tiles'){ for (const t of m.tiles) W.setTile(t); }
+    else if (m.type === 'imgdone'){ busyImg = Math.max(0, busyImg-1); P.stats.imgMs = m.ms; }
+    else if (m.type === 'progress'){ progress(m.f, m.msg); }
+    else if (m.type === 'reply'){ const w = waiters.get(m.id); if (w){ waiters.delete(m.id); w(m); } }
+  };
+  worker.onerror = (e) => { console.warn('postproc worker', e.message); };
+}
+P.post = (msg, tr) => { if (worker) worker.postMessage(msg, tr || []); };
+const ask = (msg) => new Promise(res => { if (!worker) return res(null); const id = reqId++; waiters.set(id, res); worker.postMessage({...msg, id}); });
+
+// A new mapping run begins. start = where the route begins, hd = vehicle heading (radians clockwise from north).
+P.begin = (source, start, hd, yaw) => {
+  startWorker();
+  P.source = source; P.yaw = yaw || 0; P.v = null; P.cur = P.prev = null; busyImg = 0; lastImgT = -1e9;
+  P.pose = {t: null, e: start.e, n: start.n, hd: hd || 0, s: 0};
+  P.rate = {lat:0, yaw:0}; P.improved = null; P.oncoming = 0; P.gpsV = []; P.stats = {frames:0, matched:0, ms:0, msMax:0, sent:0, imgs:0, capMs:0};
+  W.freezeLines();
+  P.post({type:'reset', key: W.key || 'walk', source, e: start.e, n: start.n});
+  P.post({type:'loadTiles', key: W.key || 'walk'});
+};
+P.speed = (fallback) => (P.v != null ? P.v : fallback);
+
+// Vehicle pose at time t, extrapolated from the last finished frame. Pure: safe to call often.
+P.poseAt = (t, fallbackSpeed) => {
+  const p = P.pose; if (!p) return null;
+  if (p.t == null) return {e:p.e, n:p.n, hd:p.hd, s:p.s};
+  const dt = Math.max(0, Math.min(1, t - p.t)), v = P.speed(fallbackSpeed);
+  const hd = p.hd + P.rate.yaw*dt, hm = p.hd + P.rate.yaw*dt/2, ds = v*dt, dl = P.rate.lat*dt;
+  return {e: p.e + Math.sin(hm)*ds + Math.cos(p.hd)*dl, n: p.n + Math.cos(hm)*ds - Math.sin(p.hd)*dl, hd, s: p.s + ds};
+};
+
+const at = (L, f) => L.a + L.b*f + L.c*f*f, slope = (L, f) => L.b + 2*L.c*f;
+const FR = 9;   // reference distance ahead where lines are compared (well seen, little perspective error)
+const med = a => { const s = a.slice().sort((x,y)=>x-y), n = s.length; return n%2 ? s[n>>1] : (s[n/2-1]+s[n/2])/2; };
+// Motion between two frames' line sets, the car having moved ds forward. A line r = a + b·f + c·f² seen before,
+// after moving ds forward, turning dθ right and sliding dx right, shows up at r'(f) ≈ r(f+ds) − dx − f·dθ.
+function motion(prev, cur, ds){
+  const th = [], dx = [], used = new Set();
+  for (const L of cur){
+    let best = null, bd = 1.0;
+    for (const Q of prev){ if (used.has(Q)) continue;
+      const d = Math.abs(at(Q, FR+ds) - at(L, FR)); if (d < bd){ bd = d; best = Q; } }
+    if (!best) continue; used.add(best);
+    const t = slope(best, FR+ds) - slope(L, FR);
+    th.push(t); dx.push(at(best, FR+ds) - FR*t - at(L, FR));
+  }
+  return th.length ? {th: med(th), dx: med(dx), n: th.length} : null;
+}
+
+// Called on every lane pass. t = frame time (video seconds, or clock seconds live). Only lines found in this pass.
+P.lanes = (t, lanes, tNow, fallbackSpeed) => {
+  if (!P.on || !P.pose) return;
+  const t0 = performance.now(), fresh = [];
+  for (const L of lanes){ if (L.seen !== tNow || (L.hits||1) < 2 || !(L.f1 - L.f0 > 3)) continue;
+    fresh.push({a:L.a, b:L.b, c:L.c, f0:L.f0, f1:L.f1, d:L.dashed?1:0, y:L.yellow?1:0, n:L.n,
+      paint: L.paint ? L.paint.map(p=>[Math.round(p[0]*100)/100, Math.round(p[1]*100)/100]) : null}); }
+  if (P.cur && P.source !== 'video' && t - P.cur.t < 0.1) t = P.cur.t;   // live: about ten motion steps a second
+  if (!P.cur || P.cur.t !== t){ if (P.cur) finish(P.cur, fallbackSpeed); P.cur = {t, lines: fresh}; }
+  else P.cur.lines = fresh;
+  const ms = performance.now() - t0; P.stats.ms = P.stats.ms*0.95 + ms*0.05; P.stats.msMax = Math.max(P.stats.msMax*0.999, ms);
+};
+// A frame is done (the next one started): how did the car move since the last finished frame?
+function finish(F, fallbackSpeed){
+  const p = P.pose;
+  if (p.t == null || !(F.t - p.t > 0) || F.t - p.t > 3){ p.t = F.t; P.prev = F; send(F, 0, 0, 0); return; }
+  const dt = F.t - p.t, v = P.speed(fallbackSpeed), ds = v*dt;
+  let th, dx;
+  const m = P.prev && P.prev.lines.length && F.lines.length ? motion(P.prev.lines, F.lines, ds) : null;
+  if (m){
+    // physical limits: no more than ~0.35 rad/s of turning at speed, ~2 m/s sideways
+    th = Math.max(-0.35*dt, Math.min(0.35*dt, m.th)); dx = Math.max(-2*dt, Math.min(2*dt, m.dx));
+    P.stats.matched++;
+    P.rate.yaw = P.rate.yaw*0.5 + (th/dt)*0.5; P.rate.lat = P.rate.lat*0.5 + (dx/dt)*0.5;
+  } else { P.rate.yaw *= 0.6; P.rate.lat *= 0.5; th = P.rate.yaw*dt; dx = 0; }
+  if (P.source === 'video'){
+    const hm = p.hd + th/2;
+    p.e += Math.sin(hm)*ds + Math.cos(p.hd)*dx; p.n += Math.cos(hm)*ds - Math.sin(p.hd)*dx; p.hd += th;
+  }
+  p.s += ds; p.t = F.t; P.stats.frames++;
+  P.prev = F; send(F, ds, th, dx, m ? m.n : 0);
+}
+function send(F, ds, th, dx, nm){
+  const p = P.pose;
+  P.post({type:'frame', t:F.t, pose:{e:p.e, n:p.n, hd:p.hd, s:p.s}, odo:{ds, th, dx, n:nm||0}, lines:F.lines}); P.stats.sent++;
+}
+
+// Live use: GPS says where you are; the lines say how you moved in the last fraction of a second.
+// Run the lane motion between fixes and pull gently toward the GPS so it never drifts off.
+P.live = (t, gps, lanes, tNow) => {
+  if (!P.on || !P.pose) return gps;
+  if (P.pose.t == null){ Object.assign(P.pose, {t, e:gps.e, n:gps.n, hd:gps.hd}); }
+  const p = P.pose, t0 = p.t, e0 = p.e, n0 = p.n, h0 = p.hd;
+  P.lanes(t, lanes, tNow, gps.v || 0);
+  if (gps.v > 1 && P.gpsV.length < 5000) P.gpsV.push(gps.v);
+  if (p.t !== t0){
+    // lane motion for this step (finish() only advanced s live): apply it, then blend toward GPS
+    const dt = p.t - t0, th = P.rate.yaw*dt, ds = (gps.v||0)*dt, dl = P.rate.lat*dt, hm = h0 + th/2;
+    p.e = e0 + Math.sin(hm)*ds + Math.cos(h0)*dl; p.n = n0 + Math.cos(hm)*ds - Math.sin(h0)*dl; p.hd = h0 + th;
+    const kp = 1 - Math.exp(-dt/2), kh = 1 - Math.exp(-dt/1.5);
+    p.e += (gps.e - p.e)*kp; p.n += (gps.n - p.n)*kp;
+    const dh = Math.atan2(Math.sin(gps.hd - p.hd), Math.cos(gps.hd - p.hd)); p.hd += dh*kh;
+    if (Math.hypot(gps.e - p.e, gps.n - p.n) > 25){ p.e = gps.e; p.n = gps.n; p.hd = gps.hd; }   // GPS jumped: follow it
+  }
+  return {e:p.e, n:p.n, hd:p.hd};
+};
+
+// Road photo + keyframes: hand the worker the current picture as a GPU bitmap (no pixel copying on this thread).
+P.capture = (video, r, cam, pose, base, t, minGap) => {
+  if (!P.on || typeof createImageBitmap === 'undefined') return;
+  startWorker(); if (!worker) return;
+  if (busyImg > 1 || t - lastImgT < (minGap||0)) return;
+  const c0 = performance.now();
+  const sc = Math.min(1, 960/cam.vw), w = Math.round(cam.vw*sc), h = Math.round(cam.vh*sc);
+  // per label: 1 = a vehicle (never road), 2 = ground (road, sidewalk, grass...). By day only ground is painted;
+  // at night the AI often calls the dark road something else, so then only vehicles are left out.
+  const nk = Object.keys(V.CLASSES).length;
+  if (!kinds || kindsN !== nk){ kindsN = nk; kinds = new Uint8Array(256);
+    for (const k in V.CLASSES){ const c = V.CLASSES[k]; if (c && c.kind==='veh') kinds[k] = 1; else if (c && c.kind==='ground') kinds[k] = 2; } }
+  const G = V.glare, msg = {type:'img', t, sc, cam:{vw:cam.vw, vh:cam.vh, f:cam.f}, pose:{h:pose.h, pitch:pose.pitch, roll:pose.roll||0},
+    base:{e:base.e, n:base.n, hd:base.hd}, yaw: P.yaw, dash: V.dashProf ? Float32Array.from(V.dashProf) : null, dashV: V.dashV||0,
+    pillars: V.pillars ? V.pillars.map(x=>x?1:0) : null, glare: G && G.m ? {m: G.m.slice(), W: G.W, H: G.H} : null,
+    lab: r && r.lab && !V.vehFlood ? r.lab.slice() : null,   // when the AI calls the whole view "car" its labels mean nothing
+    MW: r ? r.W : 0, MH: r ? r.H : 0, kinds, night: !!V.night.on};
+  busyImg++; lastImgT = t;
+  createImageBitmap(video, {resizeWidth: w, resizeHeight: h, resizeQuality: 'medium'}).then(bm => {
+    msg.bm = bm; P.stats.imgs++; worker.postMessage(msg, [bm]);
+  }).catch(() => { busyImg = Math.max(0, busyImg-1); });
+  P.stats.capMs = P.stats.capMs*0.9 + (performance.now()-c0)*0.1;
+};
+
+// Signs and traffic lights: fold sightings of the same physical thing into one, every couple of seconds.
+P.tick = (now) => { if (now - lastCons > 2000){ lastCons = now; W.consolidate(); } };
+
+// ---------- "Improve map": the detailed pass after a drive ----------
+let bar = null;
+function ui(){
+  if (bar) return bar;
+  bar = document.createElement('div');
+  bar.style.cssText = 'position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:60;background:rgba(5,13,9,.92);color:#e8f3ec;font:600 13px Archivo,system-ui,sans-serif;padding:10px 14px;border-radius:12px;min-width:240px;box-shadow:0 6px 24px rgba(0,0,0,.5);display:none';
+  bar.innerHTML = '<div id="ppMsg">Improving map…</div><div style="height:6px;background:#1b2a22;border-radius:3px;margin-top:8px;overflow:hidden"><div id="ppBar" style="height:100%;width:0;background:#5fe3ee"></div></div>';
+  document.body.appendChild(bar); return bar;
+}
+function progress(f, msg){
+  const b = ui(); b.style.display = 'block';
+  b.querySelector('#ppMsg').textContent = msg || 'Improving map…'; b.querySelector('#ppBar').style.width = Math.round(Math.max(0, Math.min(1, f))*100) + '%';
+  P.progressF = f; P.progressMsg = msg;
+}
+P.improve = async () => {
+  if (P.improving || !worker) return null;
+  P.improving = true; const t0 = performance.now();
+  try {
+    progress(0, 'Improving map: looking at the drive again');
+    // optional heavier perception on every stored keyframe (models can be swapped in through Post.analyzer)
+    const an = P.analyzer || V.analyzeKeyframe || null;
+    if (an){
+      const list = (await ask({type:'kfList'}))?.list || [];
+      for (let i=0;i<list.length;i++){
+        const kf = await ask({type:'kfGet', i}); if (!kf || !kf.blob) continue;
+        try { const bm = await createImageBitmap(kf.blob); const res = await an(bm, kf.meta); bm.close?.();
+          if (res && res.lines) P.post({type:'kfLines', t: kf.meta.t, lines: res.lines}); } catch(e){}
+        progress(0.3*(i+1)/list.length, `Re-reading the drive (${i+1}/${list.length})`);
+      }
+    }
+    const old = W.frozenLines();
+    const r = await ask({type:'improve', old, analyzed: !!an, oncoming: P.oncoming, vGps: P.gpsV && P.gpsV.length ? med(P.gpsV) : null, osm: P.source !== 'video', origin: W.origin});
+    if (r && r.lines){ W.setImprovedLines(r.lines, r.absorbed || []); }
+    if (r && r.route && P.source === 'video' && r.route.length > 1) W.setRoute(r.route);
+    W.consolidate(true);
+    await W.save();
+    P.improved = {ms: Math.round(performance.now()-t0), ...(r && r.stats || {})};
+    progress(1, 'Map improved'); setTimeout(() => { if (bar) bar.style.display = 'none'; }, 2500);
+    return P.improved;
+  } finally { P.improving = false; }
+};
+P.auto = true;   // run the detailed pass by itself when a drive ends
+P.end = () => { if (P.on && P.auto && worker && P.stats.sent > 3) setTimeout(() => P.improve(), 300); };
+// Saved road-photo tiles for this map (from earlier drives).
+// "Improve map" button under the map's counts (also runs by itself when a drive ends)
+function addButton(){
+  const panel = document.getElementById('panel'); if (!panel || document.getElementById('ppGo')) return;
+  const b = document.createElement('button'); b.id = 'ppGo'; b.type = 'button'; b.textContent = 'Improve map';
+  b.style.cssText = 'margin:8px 0 2px;width:100%;padding:8px 10px;border-radius:10px;border:1px solid rgba(95,227,238,.5);background:rgba(95,227,238,.12);color:#e8f3ec;font:600 13px Archivo,system-ui,sans-serif';
+  b.onclick = (e) => { e.preventDefault(); if (P.improving) return; startWorker(); if (!P.stats.sent){ progress(1, 'Drive or map a video first: the detailed pass works on a drive.'); setTimeout(() => { if (bar) bar.style.display = 'none'; }, 2500); return; } P.improve(); };
+  panel.appendChild(b);
+}
+if (document.readyState === 'loading') addEventListener('DOMContentLoaded', addButton); else addButton();
+P.loadTiles = () => { startWorker(); P.post({type:'loadTiles', key: W.key || 'walk'}); };
+setTimeout(() => { if (W.key) P.loadTiles(); }, 2500);
+
+window.Post = P;
+}

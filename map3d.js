@@ -1,9 +1,12 @@
 // Map3D: the dark HD-map view. three.js axes: x = east, y = up, z = -north.
 {
 const W = World;
-const M = {exag: 2, follow: true, top: false, visible: false, mode: 'walk', onFree: null};
+const M = {exag: 2, follow: true, top: false, visible: false, mode: 'walk', onFree: null,
+  laneDots: false,      // debug: also paint the raw lane-paint votes as dots
+  inferred: true,       // show lines filled in by road common sense (drawn fainter)
+  roadPhoto: true};     // the road photo mosaic (arrows, words, shields as painted)
 let renderer, scene, cam, ctl, el;
-let terrain, groundTex, gctx, gcan, ccan, cctx, sky, pts, agentsG, pathMesh, walker, carIcon, walkIcon, ring, objGroup, labelGroup, medGroup;
+let lineGroup, tileGroup, terrain, groundTex, gctx, gcan, ccan, cctx, sky, pts, agentsG, pathMesh, walker, carIcon, walkIcon, ring, objGroup, labelGroup, medGroup;
 const TER = {size: 360, step: 3, cx: 0, cn: 0, res: 0.25};
 const UP = (e,n) => W.elev(e,n) * M.exag;
 const pos = {e:0, n:0, hd:0};
@@ -111,6 +114,7 @@ M.init = (container) => {
 
   objGroup = new THREE.Group(); labelGroup = new THREE.Group(); medGroup = new THREE.Group(); agentsG = new THREE.Group();
   scene.add(objGroup, labelGroup, medGroup, agentsG);
+  tileGroup = new THREE.Group(); lineGroup = new THREE.Group(); scene.add(tileGroup, lineGroup);
 
   // live point cloud (what the camera saw in the last half minute)
   const NP = 40000, pg = new THREE.BufferGeometry();
@@ -145,7 +149,7 @@ function rebuildTerrain(){
   }
   p.needsUpdate = true; g.computeBoundingSphere();
   const u = terrain.material.uniforms; u.uOrigin.value.set(TER.cx, TER.cn); u.uExag.value = M.exag; u.uLo.value = lo; u.uHi.value = hi;
-  W.dirty.cells = W.dirty.lanes = W.dirty.objs = W.dirty.path = true;
+  W.dirty.cells = W.dirty.lanes = W.dirty.objs = W.dirty.path = W.dirty.lines = true; updateTiles(true);
 }
 
 // Paint sidewalks, road, fills and lane lines onto the terrain's map layer.
@@ -177,7 +181,7 @@ function paintGround(){
     }
   }
   const ls = W.LANE*k;
-  for (const [key,v] of W.lanes){
+  if (!W.lines.length || M.laneDots) for (const [key,v] of W.lanes){
     const t = W.laneType(v); if (!t) continue;
     const [i,j] = key.split(',').map(Number), x = (i*W.LANE - x0)*k, y = (n1 - (j+1)*W.LANE)*k;
     gctx.fillStyle = t==='yellow' ? '#ffd23c' : '#ffffff'; gctx.fillRect(x-0.2, y-0.2, ls+0.4, ls+0.4);
@@ -195,6 +199,9 @@ function paintGround(){
       if (!set.has(i+','+(j-1))) { gctx.beginPath(); gctx.moveTo(x,y+cs); gctx.lineTo(x+cs,y+cs); gctx.stroke(); }
     }
   }
+  // cul-de-sac bulbs
+  gctx.strokeStyle = '#e9f1ee'; gctx.lineWidth = 2; gctx.globalAlpha = 0.8;
+  for (const c of W.findCulDeSacs()){ gctx.beginPath(); gctx.arc((c.e - x0)*k, (n1 - c.n)*k, c.r*k, 0, Math.PI*2); gctx.stroke(); }
   gctx.globalAlpha = 1;
   groundTex.needsUpdate = true;
   rebuildMedianLabels();
@@ -346,6 +353,7 @@ const cache = new Map();
 function rebuildObjs(){
   const live = new Set(), lights = [];
   for (const ob of W.real()){
+    if (ob.o === 'house') continue;                 // the map is about the road
     live.add(ob.id);
     const sig = [ob.o, Math.round(ob.w||0), Math.round(ob.h||0), ob.cat||'', ob.label||'', ob.text||'', Math.round(ob.up||0), ob.lit||'', ob.info ? [ob.info.heads, ob.info.orient, ob.info.mount].join() : '', (ob.hd||0).toFixed(1), M.exag].join('|');
     let c = cache.get(ob.id);
@@ -408,7 +416,61 @@ function rebuildMedianLabels(){
   }
 }
 
-let lastT = 0, lastPaint = 0, lastObj = 0;
+// ---- lane markings: clean ribbons along each marking's polyline; dashed ones only where the paint is ----
+const LMAT = {};
+function lineMat(yellow, inf){ const k = (yellow?'y':'w') + (inf?'i':'o'); if (!LMAT[k]) LMAT[k] = new THREE.MeshBasicMaterial({color: yellow ? 0xffd23c : 0xffffff, transparent: true, opacity: inf ? 0.42 : 1, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4}); return LMAT[k]; }
+function rebuildLines(){
+  while (lineGroup.children.length){ const c = lineGroup.children.pop(); c.geometry.dispose(); }
+  const buf = {};
+  const add = (L, run) => {
+    if (run.length < 2) return; const key = (L.yellow?'y':'w') + (run.inf?'i':'o'), B = buf[key] || (buf[key] = {v:[], idx:[]});
+    const half = L.yellow && !L.dashed ? 0.11 : 0.08, base = B.v.length/3, P = run.p;
+    for (let i=0;i<P.length;i++){ const a = P[Math.max(0,i-1)], b = P[Math.min(P.length-1,i+1)]; let de = b[0]-a[0], dn = b[1]-a[1]; const l = Math.hypot(de,dn)||1; de/=l; dn/=l;
+      const y = UP(P[i][0], P[i][1]) + 0.09, re = dn*half, rn = -de*half;
+      B.v.push(P[i][0]-re, y, -(P[i][1]-rn), P[i][0]+re, y, -(P[i][1]+rn)); }
+    for (let i=0;i<P.length-1;i++){ const q = base + i*2; B.idx.push(q, q+1, q+2, q+1, q+3, q+2); }
+  };
+  for (const L of W.lines){
+    const n = L.pts.length/2; let run = null;
+    for (let i=0;i<n;i++){
+      const inf = !!(L.inf && L.inf[i]), on = (!L.paint || L.paint[i] !== 0) && (M.inferred || !inf), pt = [L.pts[i*2], L.pts[i*2+1]];
+      if (!on){ if (run) add(L, run); run = null; continue; }
+      if (run && run.inf !== inf){ run.p.push(pt); add(L, run); run = null; }
+      if (!run) run = {inf, p: []};
+      run.p.push(pt);
+    }
+    if (run) add(L, run);
+  }
+  for (const key in buf){ const B = buf[key]; if (!B.idx.length) continue;
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(B.v, 3)); g.setIndex(B.idx);
+    const m = new THREE.Mesh(g, lineMat(key[0]==='y', key[1]==='i')); m.renderOrder = 3; lineGroup.add(m); }
+}
+// ---- road photo tiles: the actual pavement, warped to a top-down view (arrows, words, shields as painted) ----
+const tileMesh = new Map();
+function tileGeo(t){
+  const N = 6, s = t.size, e0 = t.i*s, n1 = (t.j+1)*s, v = [], uv = [], idx = [];
+  for (let y=0;y<=N;y++) for (let x=0;x<=N;x++){ const e = e0 + x/N*s, n = n1 - y/N*s; v.push(e, UP(e,n)+0.04, -n); uv.push(x/N, y/N); }
+  for (let y=0;y<N;y++) for (let x=0;x<N;x++){ const a = y*(N+1)+x; idx.push(a, a+N+1, a+1, a+1, a+N+1, a+N+2); }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(v, 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); g.setIndex(idx); return g;
+}
+function updateTiles(all){
+  if (W.clearTiles){ W.clearTiles = false; for (const m of tileMesh.values()){ tileGroup.remove(m); m.geometry.dispose(); m.material.map.dispose(); m.material.dispose(); } tileMesh.clear(); }
+  const keys = all ? [...W.tiles.keys()] : [...(W.tileQ || [])]; if (W.tileQ) W.tileQ.clear();
+  for (const key of keys){ const t = W.tiles.get(key); if (!t || !t.bm) continue;
+    let m = tileMesh.get(key);
+    const tex = new THREE.Texture(t.bm); tex.flipY = false; tex.minFilter = THREE.LinearMipmapLinearFilter; tex.magFilter = THREE.LinearFilter; tex.anisotropy = 4; tex.needsUpdate = true;
+    if (m){ m.material.map.dispose(); m.material.map = tex; m.material.needsUpdate = true; if (all){ m.geometry.dispose(); m.geometry = tileGeo(t); } }
+    else { m = new THREE.Mesh(tileGeo(t), new THREE.MeshBasicMaterial({map: tex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2})); m.renderOrder = 1; tileGroup.add(m); tileMesh.set(key, m); }
+  }
+  // keep GPU memory bounded: drop tiles far from you (they stay saved and come back when you return)
+  if (tileMesh.size > 160) for (const [key, m] of tileMesh){ const t = W.tiles.get(key); if (!t) continue; const d = Math.hypot((t.i+0.5)*t.size - pos.e, (t.j+0.5)*t.size - pos.n);
+    if (d > 400){ tileGroup.remove(m); m.geometry.dispose(); m.material.map.dispose(); m.material.dispose(); tileMesh.delete(key); t.bm?.close?.(); W.tiles.delete(key); } }
+  tileGroup.visible = M.roadPhoto;
+}
+M.setInferred = (on) => { M.inferred = on; W.dirty.lines = true; };
+M.setRoadPhoto = (on) => { M.roadPhoto = on; if (tileGroup) tileGroup.visible = on; };
+
+let lastT = 0, lastPaint = 0, lastObj = 0, lastLines = 0;
 const camOff = new THREE.Vector3();
 function loop(t){
   requestAnimationFrame(loop);
@@ -418,6 +480,8 @@ function loop(t){
   else if ((W.dirty.cells || W.dirty.lanes) && t-lastPaint > 1500){ lastPaint=t; W.dirty.cells=W.dirty.lanes=false; paintGround(); }
   else if (W.dirty.objs && t-lastObj > 1000){ lastObj=t; W.dirty.objs=false; rebuildObjs(); }
   else if (W.dirty.path){ W.dirty.path=false; rebuildPath(); }
+  else if (W.dirty.lines && t-lastLines > 800){ lastLines=t; W.dirty.lines=false; rebuildLines(); }
+  else if (W.dirty.tiles){ W.dirty.tiles=false; updateTiles(false); }
   fadeAgents(t);
   const y = UP(pos.e,pos.n);
   walker.position.set(pos.e, y, -pos.n); walker.rotation.y = -pos.hd;
@@ -439,6 +503,8 @@ function loop(t){
   ctl.update();
   renderer.render(scene, cam);
 }
+// Look at a spot from above (used for overviews and testing): stops following you.
+M.view = (e, n, height, tilt=0.35) => { M.follow = false; ctl.target.set(e, UP(e,n), -n); cam.position.set(e, UP(e,n) + height, -n + height*tilt); ctl.update(); };
 M.setTop = (on) => { M.top = on; M.follow = true; };
 M.setExag = (x) => { M.exag = x; W.dirty.terrain = true; lastT = 0; };
 
