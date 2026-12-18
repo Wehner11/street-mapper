@@ -230,6 +230,9 @@ V.findGlare = (src, cam, pose, moving) => {
     ms += gStat[i];
   }
   ms /= N; gPrev = Y; if (moving) V.glare.n++;
+  // rows that barely change while driving (the dashboard / hood) — fraction per row
+  const rs = V.glare.rowStatic = new Float32Array(GH);
+  if (V.glare.n > 25 && ms > 3) for (let y=0;y<GH;y++){ let c=0; for (let x=0;x<GW;x++) if (gStat[y*GW+x] < ms*0.3) c++; rs[y] = c/GW; }
   const m = new Uint8Array(N), hv = Math.max(0, (V.horizonV(cam, pose)/cam.vh)*GH + GH*0.08);
   for (let y=0;y<GH;y++) for (let x=0;x<GW;x++){
     const i=y*GW+x;
@@ -248,15 +251,18 @@ V.findGlare = (src, cam, pose, moving) => {
   return V.glare;
 };
 // Is camera pixel (u,v) inside glare?
-V.inGlare = (u, v, cam) => { const G=V.glare; if (!G.m) return false; const x=Math.floor(u/cam.vw*G.W), y=Math.floor(v/cam.vh*G.H); return x>=0&&y>=0&&x<G.W&&y<G.H && G.m[y*G.W+x]>0; };
-V.resetGlare = () => { gPrev = null; V.glare.m = null; V.glare.frac = 0; };
+V.dashV = 0;   // camera pixel row: everything below it is the dashboard/hood and is ignored
+V.inGlare = (u, v, cam) => { if (V.dashV && v >= V.dashV) return true; const G=V.glare; if (!G.m) return false; const x=Math.floor(u/cam.vw*G.W), y=Math.floor(v/cam.vh*G.H); return x>=0&&y>=0&&x<G.W&&y<G.H && G.m[y*G.W+x]>0; };
+V.resetGlare = () => { gPrev = null; V.glare.m = null; V.glare.frac = 0; V.glare.n = 0; V.glare.rowStatic = null; };
 
 // ---------- lane markings ----------
 // Scan rows below the horizon for thin bright stripes on the road, sized for real paint (8–45 cm wide),
 // brighter than the asphalt on both sides, not on cars, not in glare, and lined up with stripes in
 // the rows above/below. Then the stripes are grouped into lane lines and fitted with smooth curves.
 const LW = 320, lc = document.createElement('canvas'), lg2 = lc.getContext('2d', {willReadFrequently:true});
-const ROAD = new Set([6, 54]);   // road, runway: painted lane lines only live on roads (sidewalk seams are not lanes)
+const ROAD = new Set([6, 54]);   // road, runway
+// paint can never be on these (cars, people, sky, trees, buildings, grass, walls)
+const NOT_ROAD = k => !!k && (k.kind==='veh' || k.kind==='obj');   // only cars/people and upright things (trees, poles, houses) rule paint out
 V.lanes = (src, seg, cam, pose, maxD=30) => {
   const LH = Math.round(LW*cam.vh/cam.vw); if (lc.width!==LW||lc.height!==LH){ lc.width=LW; lc.height=LH; }
   lg2.drawImage(src, 0, 0, LW, LH);
@@ -269,19 +275,23 @@ V.lanes = (src, seg, cam, pose, maxD=30) => {
     const mpp = g0.dist*sc/cam.f;                               // metres per scan pixel on this row
     // yellow paint is dim in plain brightness; lift it by its red+green strength
     for (let x=0;x<LW;x++){ const p=(y*LW+x)*4, r=d[p], gg=d[p+1], b=d[p+2]; Y[x]=Math.max(r*0.3+gg*0.59+b*0.11, (r+gg)*0.47 - b*0.15); }
-    const k = Math.max(2, Math.min(16, Math.round(0.28/mpp)));
-    const row = []; let run = 0;
+    const k = Math.max(2, Math.min(18, Math.round(0.4/mpp)));
+    const row = []; let run = 0; const st = V._st || (V._st = {runs:0, width:0, glare:0, seg:0, veh:0});
     for (let x=k; x<LW-k; x++){
-      const bg = Math.max(Y[x-k], Y[x+k]), T = Math.max(night?12:16, bg*(night?0.38:0.2));
+      const bg = Math.max(Y[x-k], Y[x+k]), T = Math.max(night?10:11, bg*(night?0.3:0.13));
       if (Y[x]-bg > T){ run++; continue; }
       if (run>0){
-        const wm = run*mpp, xc = x - (run>>1) - 1;
-        if (wm >= 0.06 && wm <= 0.5){
+        const wm = run*mpp, xc = x - (run>>1) - 1; st.runs++; if (!(wm >= 0.04 && wm <= 0.8)) st.width++;
+        if (wm >= 0.04 && wm <= 0.8){
           const u = xc*sc, v = y*sc;
-          let ok = !V.inGlare(u, v, cam);
+          let ok = !V.inGlare(u, v, cam); if (!ok) st.glare++;
           if (ok && seg){
             const mx=Math.min(seg.W-1, Math.floor(u/cam.vw*seg.W)), my=Math.min(seg.H-1, Math.floor(v/cam.vh*seg.H));
-            ok = ROAD.has(seg.lab[my*seg.W+mx]) || ROAD.has(seg.lab[my*seg.W+Math.max(0,mx-1)]) || ROAD.has(seg.lab[my*seg.W+Math.min(seg.W-1,mx+1)]);
+            const l0 = seg.lab[my*seg.W+mx], l1 = seg.lab[my*seg.W+Math.max(0,mx-1)], l2 = seg.lab[my*seg.W+Math.min(seg.W-1,mx+1)];
+            // walking: only real road (sidewalk seams aren't lanes). Driving: anything that isn't clearly not-road,
+            // because the AI often labels the paint itself, or worn asphalt, as something else.
+            ok = V.laneStrict ? (ROAD.has(l0) || ROAD.has(l1) || ROAD.has(l2)) : !(NOT_ROAD(CLASSES[l0]) && NOT_ROAD(CLASSES[l1]) && NOT_ROAD(CLASSES[l2]));
+            if (!ok) st.seg++;
             if (ok && V.nearVeh(seg.lab, seg.W, seg.H, mx, my, 1)) ok = false;
           }
           if (ok){
@@ -295,13 +305,15 @@ V.lanes = (src, seg, cam, pose, maxD=30) => {
     }
     rows.push(row);
   }
+  V.laneStats = {raw: rows.reduce((n,r)=>n+r.length,0)};
   // keep only stripes that continue into a neighbouring row (paint is a line, noise is a speck)
   const out = [];
   for (let i=0;i<rows.length;i++) for (const a of rows[i]){
     let ok = false;
-    for (const j of [i-1, i+1, i-2, i+2]){ const R = rows[j]; if (!R) continue; for (const b of R) if (Math.abs(b.x-a.x) <= Math.max(3, a.k)) { ok = true; break; } if (ok) break; }
+    for (const j of [i-1, i+1, i-2, i+2]){ const R = rows[j]; if (!R) continue; for (const b of R) if (Math.abs(b.x-a.x) <= Math.max(4, a.k)) { ok = true; break; } if (ok) break; }
     if (ok) out.push(a);
   }
+  V.laneStats.kept = out.length;
   return out;
 };
 
@@ -310,7 +322,7 @@ V.lanes = (src, seg, cam, pose, maxD=30) => {
 let prevLanes = [];
 V.fitLanes = (dots, now=performance.now()) => {
   const fresh = [];
-  if (dots.length >= 6){
+  if (dots.length >= 4){
     // 1. find the road direction: the angle that makes the points line up into the sharpest columns
     let best = {s:-1, th:0};
     for (let th=-0.45; th<=0.45; th+=0.02){
@@ -321,12 +333,12 @@ V.fitLanes = (dots, now=performance.now()) => {
     }
     const t = Math.tan(best.th), H = best.H, used = new Set();
     // 2. columns with enough points are lane lines (at least 1.2 m apart)
-    const peaks = [...H.entries()].filter(([,v])=>v>=4).sort((a,b)=>b[1]-a[1]);
+    const peaks = [...H.entries()].filter(([,v])=>v>=3).sort((a,b)=>b[1]-a[1]);
     for (const [k] of peaks){
       if ([...used].some(u => Math.abs(u-k) < 5)) continue;
       used.add(k);
       const pts = dots.filter(p => Math.abs((p.gp.right - p.gp.fwd*t) - k*0.25) < 0.45);
-      if (pts.length < 4) continue;
+      if (pts.length < 3) continue;
       // 3. least squares fit (curve only when the line is long enough to show one)
       let f0=1e9, f1=-1e9; for (const p of pts){ f0=Math.min(f0,p.gp.fwd); f1=Math.max(f1,p.gp.fwd); }
       const quad = f1 - f0 > 14 && pts.length >= 10;
@@ -348,7 +360,7 @@ V.fitLanes = (dots, now=performance.now()) => {
   }
   for (const P of prevLanes) if (!P.taken && now - P.seen < 600) next.push({...P, hits:Math.max(1,P.hits-1)});
   for (const L of next) delete L.taken;
-  prevLanes = next.sort((a,b)=>a.a-b.a);
+  prevLanes = next.sort((a,b)=>a.a-b.a); if (V.laneStats) V.laneStats.lines = fresh.length;
   return prevLanes;
 };
 V.resetLanes = () => { prevLanes = []; };

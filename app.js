@@ -25,7 +25,7 @@ const MODES = {
     art:'<svg viewBox="0 0 84 60"><rect x="8" y="10" width="44" height="34" rx="6"/><path d="M8 27h44"/><rect x="38" y="20" width="6" height="11" rx="1.5"/><path d="M44 26h36" stroke-dasharray="3 3"/></svg>'},
 };
 
-const set = { mode:'walk', side:'left', hs:{walk:1.35, car:1.25, side:1.2}, fov:66, tilt:18, exag:2, night:'auto', showSeg:true, showGrid:true, showLeg:true, useDet:true };
+const set = { mode:'walk', side:'left', hs:{walk:1.35, car:1.25, side:1.2}, dash:0, fov:66, tilt:18, exag:2, night:'auto', showSeg:true, showGrid:true, showLeg:true, useDet:true };
 try { const s = JSON.parse(localStorage.getItem('sm-settings')||'{}'); Object.assign(set, s, {hs:Object.assign(set.hs, s.hs||{})}); } catch(e){}
 const saveSet = () => { try{ localStorage.setItem('sm-settings', JSON.stringify(set)); }catch(e){} };
 const mode = () => MODES[set.mode];
@@ -86,7 +86,7 @@ $('modes').onclick = e => { const b = e.target.closest('.mcard'); if (!b) return
 $('sideSeg').onclick = e => { const v = e.target.dataset?.v; if (!v) return; set.side = v; saveSet(); applyMode(); };
 
 // ---------- settings ----------
-const rng = [['fov','fov','fOut',v=>v+'°'],['tilt','tilt','tOut',v=>v+'°'],['exag','exag','xOut',v=>'×'+v]];
+const rng = [['dash','dash','dOut',v=>v? v+'%' : 'auto'],['fov','fov','fOut',v=>v+'°'],['tilt','tilt','tOut',v=>v+'°'],['exag','exag','xOut',v=>'×'+v]];
 for (const [id,k,out,f] of rng){ const el=$(id); el.value=set[k]; $(out).textContent=f(+el.value);
   el.oninput = () => { set[k]=+el.value; $(out).textContent=f(set[k]); if(k==='exag') M3.setExag(set.exag); if(k==='tilt'&&!S.tiltOk) S.pitch=set.tilt*D2R; saveSet(); }; }
 $('camH').oninput = () => { set.hs[set.mode] = +$('camH').value; $('hOut').textContent = set.hs[set.mode].toFixed(2)+' m'; saveSet(); };
@@ -145,7 +145,8 @@ function onFix(p){
     if (S.running) S.walked += Math.hypot(S.pos.e-S.last.e, S.pos.n-S.last.n);
   }
   S.last = {e:S.pos.e, n:S.pos.n};
-  S.speed = c.speed||0;
+  S.speed = c.speed!=null && !isNaN(c.speed) ? c.speed : (S.lastFix ? Math.hypot(L.e-S.lastFix.e, L.n-S.lastFix.n)/Math.max(0.5,(now-S.lastFix.t)/1000) : 0);
+  S.lastFix = {e:L.e, n:L.n, t:now};
   if (moving){ const h=c.heading*D2R; S.vel = {e:Math.sin(h)*c.speed, n:Math.cos(h)*c.speed}; S.travel = S.travelOk ? S.travel + angDiff(h,S.travel)*0.6 : h; S.travelOk = true; }
   else S.vel = {e:0,n:0};
   S.fixT = now;
@@ -197,7 +198,7 @@ $('go').onclick = async () => {
   if (ok) begin();
 };
 function begin(){
-  S.running=true; S.iter=0; $('intro').hidden=true; V.resetLanes(); V.resetGlare();
+  S.running=true; S.iter=0; $('intro').hidden=true; V.resetLanes(); V.resetGlare(); S.dashA = 0; V.dashV = 0;
   $('goTxt').textContent='Stop mapping'; $('go').classList.add('on');
   loop(); laneLoop();
 }
@@ -226,6 +227,23 @@ async function swapMap(key){
 // ---------- the mapping loop (AI runs in a background worker, so the screen stays smooth) ----------
 function seekTo(t){ return new Promise(r => { const done = () => { video.removeEventListener('seeked', done); r(); }; video.addEventListener('seeked', done); video.currentTime = t; setTimeout(done, 3000); }); }
 // No tilt sensor (recorded video): estimate the tilt from where the far ground meets the horizon.
+// The dashboard and hood sit at the bottom of the picture in car / side-window mode. Find them two ways:
+// rows the AI calls "car" right at the bottom edge (your own hood), and rows that stay frozen while you drive.
+// Everything below that line is ignored for roads, lanes and objects. The Settings slider sets a minimum.
+function findDash(r, cam){
+  if (set.mode==='walk'){ V.dashV = 0; return; }
+  const {lab, W:MW, H:MH} = r; let veh = 0;
+  for (let y=MH-1; y>MH*0.5; y--){ let c=0, gnd=0; for (let x=0;x<MW;x++){ const k=V.CLASSES[lab[y*MW+x]]; if (k&&k.kind==='veh') c++; else if (k&&k.kind==='ground') gnd++; }
+    if (c > MW*0.45) veh = (MH-y)/MH; else break; }
+  let still = 0; const rs = V.glare.rowStatic;
+  if (rs && rs.length){ const GH = rs.length;
+    for (let y=GH-1; y>GH*0.5; y--){ const my = Math.min(MH-1, Math.floor(y/GH*MH)); let gnd=0; for (let x=0;x<MW;x++){ const k=V.CLASSES[lab[my*MW+x]]; if (k&&k.kind==='ground'&&k.g==='road') gnd++; }
+      if (rs[y] > 0.6 && gnd < MW*0.5) still = (GH-y)/GH; else break; } }
+  const auto = Math.min(0.45, Math.max(veh, still));
+  S.dashA = auto > S.dashA ? S.dashA + (auto-S.dashA)*0.3 : S.dashA + (auto-S.dashA)*0.05;   // grow fast, shrink slowly
+  const frac = Math.max(set.dash/100, S.dashA > 0.03 ? S.dashA + 0.02 : 0);
+  V.dashV = frac > 0 ? cam.vh*(1-frac) : 0;
+}
 function autoTilt(r, cam){
   const {lab, W:MW, H:MH} = r, tops = [];
   for (let x=0; x<MW; x+=2){ for (let y=0; y<MH; y++){ const c = V.CLASSES[lab[y*MW+x]]; if (c && c.kind==='ground'){ tops.push(y); break; } } }
@@ -262,6 +280,7 @@ async function loop(){
     maskG.putImageData(V.maskImage(r.lab, r.W, r.H), 0, 0);
     if (S.source==='video' && set.tiltAuto!==false){ autoTilt(r, cam); pose.pitch = S.pitch; }
     S.seg = r; S.segPose = {cam, pose, base};
+    findDash(r, cam);
     S.marks = integrate(r, cam, pose, base, canMap);
     if (detP) S.dets = integrateDet(await detP, cam, pose, base, canMap);
     else if (!set.useDet) S.dets = [];
@@ -282,6 +301,7 @@ function laneLoop(){
   if (!S.running) return;
   if (mode().lanes && video.readyState>=2 && S.seg){
     const cam = camModel(), pose = poseNow(), base = baseNow();
+    V.laneStrict = set.mode==='walk';
     const dots = V.lanes(video, S.seg, cam, pose, set.mode==='walk' ? 18 : 28), pts = [];
     const lanes = V.fitLanes(dots), inLane = new Set();
     for (const L of lanes) if (L.pts && L.seen === lanes[0]?.seen) for (const d of L.pts) inLane.add(d);
@@ -412,6 +432,9 @@ function draw(t){
     if (sv>0){ const gr = g.createLinearGradient(0, Y(sv)-24*dpr, 0, Y(sv)); gr.addColorStop(0,'rgba(95,227,238,0)'); gr.addColorStop(1,'rgba(95,227,238,.22)'); g.fillStyle=gr; g.fillRect(0, Y(sv)-24*dpr, cw, 24*dpr); }
   }
   drawGlare(X, Y, cam, cw);
+  if (V.dashV && set.mode!=='walk'){ const y0 = Y(V.dashV); g.fillStyle='rgba(8,12,16,.55)'; g.fillRect(0, y0, cw, ch-y0);
+    g.strokeStyle='rgba(255,180,74,.9)'; g.lineWidth=2*dpr; g.setLineDash([10*dpr,6*dpr]); g.beginPath(); g.moveTo(0,y0); g.lineTo(cw,y0); g.stroke(); g.setLineDash([]);
+    label('Dashboard · ignored', 12*dpr, y0+18*dpr, 'rgba(5,13,9,.8)', '#ffb44a'); }
   drawLanes(X, Y, cam, pose);
   for (const m of S.marks){
     const c = COL[m.o]||'#fff';
@@ -618,7 +641,7 @@ const REC = (() => {
       mask:{w:r.W, h:r.H, rle:enc(r.lab)},
       marks:S.marks.map(m=>({kind:m.o, text:m.text, box:[m.x0,m.y0,m.x1,m.y1].map(Math.round)})),
       dets:S.dets.map(d=>({text:d.text, kind:d.kind, box:[d.x,d.y,d.w,d.h].map(Math.round)})),
-      laneDots:S.laneDots.length, glare_pct:Math.round(V.glare.frac*100),
+      laneDots:S.laneDots.length, glare_pct:Math.round(V.glare.frac*100), dash_cut_pct: V.dashV ? Math.round((1-V.dashV/cam.vh)*100) : 0,
       lanes:(S.lanes||[]).map(L=>({offset_m:+L.a.toFixed(2), angle:+L.b.toFixed(3), curve:+L.c.toFixed(4), from_m:+L.f0.toFixed(1), to_m:+L.f1.toFixed(1), yellow:L.yellow, dashed:L.dashed, points:L.n})) });
     $('recNote').textContent = `Recording: ${R.frames.length} snapshots${R.frames.length>=300?' (full)':''}.`;
   };
