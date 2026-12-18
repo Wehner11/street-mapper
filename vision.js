@@ -305,7 +305,7 @@ const ROAD = new Set([6, 54]);   // road, runway
 // paint can never be on these (cars, people, sky, trees, buildings, grass, walls)
 // Cars/people always rule paint out. Upright things (trees, poles, houses) only by day: at night the AI often
 // calls the whole dark road "building", and the paint checks (continuity, perspective, parallel lines) are enough.
-const NOT_ROAD = k => !!k && (k.kind==='veh' || (k.kind==='obj' && !V.night.on));
+const NOT_ROAD = k => !!k && ((k.kind==='veh' && !V.vehFlood) || (k.kind==='obj' && !V.night.on));
 V.lanes = (src, seg, cam, pose, maxD=30) => {
   const LH = Math.round(LW*cam.vh/cam.vw); if (lc.width!==LW||lc.height!==LH){ lc.width=LW; lc.height=LH; }
   lg2.drawImage(src, 0, 0, LW, LH);
@@ -349,6 +349,22 @@ V.lanes = (src, seg, cam, pose, maxD=30) => {
     rows.push(row);
   }
   V.laneStats = {raw: rows.reduce((n,r)=>n+r.length,0)};
+  // Calibration scan: bright thin stripes found in picture terms only (no road geometry), from high in the
+  // picture down to where the main scan starts. Used to find the horizon point when the camera's tilt is
+  // still unknown (a wrong guess hides the far paint from the main scan above).
+  V.calDots = [];
+  if (V.calScan){
+    for (let y=Math.floor(LH*0.12); y<Math.min(LH, hv+Math.round(LH*0.25)); y+=2){
+      for (let x=0;x<LW;x++){ const p=(y*LW+x)*4, r=d[p], gg=d[p+1], b=d[p+2]; Y[x]=Math.max(r*0.3+gg*0.59+b*0.11, (r+gg)*0.47 - b*0.15); }
+      let run = 0;
+      for (let x=5; x<LW-5; x++){
+        const bg = Math.max(Y[x-5], Y[x+5]);
+        if (Y[x]-bg > Math.max(12, bg*0.18)){ run++; continue; }
+        if (run>0 && run<=6){ const u = (x-(run>>1)-1)*sc, v = y*sc; if (!V.inGlare(u, v, cam) && v < V.dashAt(u, cam) - 4) V.calDots.push({u, v}); }
+        run = 0;
+      }
+    }
+  }
   // keep only stripes that continue into a neighbouring row (paint is a line, noise is a speck)
   const out = [];
   for (let i=0;i<rows.length;i++) for (const a of rows[i]){
@@ -430,6 +446,14 @@ V.fitLanes = (dots, now=performance.now(), cam=null, pose=null) => {
       fresh.push({a:fit[0], b:fit[1], c:fit[2]||0, f0, f1, n:pts.length, yellow, dashNow, cov, paint, pts, con});
     }
   }
+  // 3a. every lane line points at the road's vanishing point; a windshield pillar edge or a wiper doesn't
+  if (V.vpCheck !== false && V.vpU != null && cam && pose && fresh.length){
+    const hv = V.horizonV(cam, pose);
+    for (let i=fresh.length-1;i>=0;i--){ const L = fresh[i];
+      const p1 = V.project(5, L.a + L.b*5 + L.c*25, cam, pose), p2 = V.project(14, L.a + L.b*14 + L.c*196, cam, pose);
+      if (!p1 || !p2 || Math.abs(p2.v - p1.v) < 2) continue;
+      const uh = p1.u + (p2.u - p1.u)*(hv - p1.v)/(p2.v - p1.v);
+      if (Math.abs(uh - V.vpU) > cam.vw*0.18) fresh.splice(i,1); } }
   // 3b. real lane lines run side by side: drop any "line" that isn't parallel to the best one
   //     (reflections on the windshield, cracks and tar seams cut across at odd angles and curves)
   if (fresh.length > 1){
@@ -522,6 +546,7 @@ V.detect = async (src) => {
 
 // Is mask pixel (x,y) a vehicle or person, or right next to one? Those hide what is behind and under them.
 V.nearVeh = (lab, W, H, x, y, r=1) => {
+  if (V.vehFlood) return false;
   for (let dy=-r; dy<=r; dy++) for (let dx=-r; dx<=r; dx++){
     const xx=x+dx, yy=y+dy; if (xx<0||yy<0||xx>=W||yy>=H) continue;
     const c = CLASSES[lab[yy*W+xx]]; if (c && c.kind==='veh') return true;

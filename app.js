@@ -198,7 +198,7 @@ $('go').onclick = async () => {
   if (ok) begin();
 };
 function begin(){
-  S.running=true; S.iter=0; S.sizeSet = false; S.vpH = []; S.calHs = []; S.calH = null; $('intro').hidden=true; V.resetLanes(); V.resetGlare(); S.dashA = 0; V.dashV = 0; V.dashProf = null; S.dashP = null;
+  S.running=true; S.iter=0; S.sizeSet = false; S.vpH = []; S.vpUs = []; V.vpU = null; S.calHs = []; S.calH = null; $('intro').hidden=true; V.resetLanes(); V.resetGlare(); S.dashA = 0; V.dashV = 0; V.dashProf = null; S.dashP = null; S.dashG = null;
   $('goTxt').textContent='Stop mapping'; $('go').classList.add('on');
   loop(); laneLoop();
 }
@@ -243,6 +243,12 @@ function findDash(r, cam){
   if (set.mode==='walk'){ V.dashV = 0; V.dashProf = null; return; }
   if (!S.dashP) S.dashP = loadDash();
   const {lab, W:MW, H:MH} = r, ct = V.glare.colTop, GH = V.glare.H || 1, want = new Float32Array(DASHN), pil = new Uint8Array(DASHN);
+  // 4: in a car the bottom of the picture is either road or your own dash/hood. When the AI sees plenty of
+  //    ground (daylight), whatever isn't ground under the lowest ground in a column is dash. This works even
+  //    when the phone shakes on its mount, so nothing looks frozen.
+  let gcount = 0, tot = 0; for (let y=Math.floor(MH*0.3); y<MH; y++) for (let x=0;x<MW;x+=2){ const l = lab[y*MW+x]; if (l===255) continue; tot++; const k=V.CLASSES[l]; if (k && k.kind==='ground') gcount++; }
+  const groundCue = tot > 0 && gcount/tot > 0.18;
+  S.dashG = S.dashG || new Float32Array(DASHN);
   for (let i=0;i<DASHN;i++){
     const mx = Math.min(MW-1, Math.floor((i+0.5)/DASHN*MW));
     // 2 + 3: walk up from the bottom while it's not ground; it counts only if road/ground sits right above it
@@ -254,7 +260,14 @@ function findDash(r, cam){
     const band = veh >= 2 && above && above.kind==='ground' ? (MH-1-y)/MH : 0;   // your own hood: "car" right under the road
     // 1: frozen columns
     const still = ct && ct.length===DASHN && ct[i] < GH ? (GH-ct[i])/GH : 0;
-    want[i] = Math.min(0.65, Math.max(still, band));
+    let gb = 0;
+    if (groundCue){ let yy = MH-1; while (yy > MH*0.35 && lab[yy*MW+mx]===255) yy--; const y0 = yy;
+      while (yy > MH*0.35){ const k = V.CLASSES[lab[yy*MW+mx]]; if (k && k.kind==='ground') break; yy--; }
+      if (yy > MH*0.35){ // ground found: make sure it's real (a few rows of it), not a speck
+        let g = 0; for (let j=yy; j>yy-4 && j>=0; j--){ const k = V.CLASSES[lab[j*MW+mx]]; if (k && k.kind==='ground') g++; }
+        if (g >= 3) gb = (MH-1-yy)/MH; } }
+    S.dashG[i] = S.dashG[i]*0.8 + gb*0.2;                         // must hold for a while, not one frame
+    want[i] = Math.min(0.65, Math.max(still, band, Math.min(S.dashG[i], gb)));
     pil[i] = still > 0.55 ? 1 : 0;                                   // frozen nearly top to bottom: a windshield pillar or the mount
   }
   // pillars: ignore those strips completely, and carry the dash edge across underneath them from the neighbours
@@ -332,7 +345,9 @@ function calibrate(lanes, cam, now){
   if (set.mode!=='car' || !cam) return;
   // find straight lines among the raw paint points right in the picture (no road geometry needed yet)
   // skip points on the hood/dash zone and the bottom of the picture (hood edges, gauges, reflections)
-  const lines = imageLines((S.laneDots || []).filter(d => d.v < cam.vh*0.85 && !V.inGlare(d.u, d.v, cam)), cam);
+  const pool = (S.laneDots || []).filter(d => d.v < cam.vh*0.85 && d.v < V.dashAt(d.u, cam) - 4 && !V.inGlare(d.u, d.v, cam));
+  for (const d of (V.calDots || [])) if (d.v >= (S.lanePose ? V.horizonV(cam, S.lanePose.pose) : 0) + 3 || (S.vpH||[]).length < 30) pool.push(d);
+  const lines = imageLines(pool, cam);
   const left = lines.filter(l=>l.B < -0.05), right = lines.filter(l=>l.B > 0.05);
   if (!left.length || !right.length) return;
   S.vpH = S.vpH || []; S.calHs = S.calHs || [];
@@ -344,7 +359,9 @@ function calibrate(lanes, cam, now){
     if (u < cam.vw*0.15 || u > cam.vw*0.85) continue;                  // roads run roughly ahead
     if (cur != null && Math.abs(v - cur) > cam.vh*0.08) continue;      // once settled, ignore wild outliers
     S.vpH.push(v); if (S.vpH.length > 60) S.vpH.shift();
+    S.vpUs = S.vpUs || []; S.vpUs.push(u); if (S.vpUs.length > 60) S.vpUs.shift();
   }
+  if (S.vpUs && S.vpUs.length >= 8) V.vpU = median(S.vpUs);
   if (S.vpH.length >= 8){
     const vp = median(S.vpH), p = Math.atan((cam.vh/2 - vp)/cam.f);
     S.vpPitch = p;
@@ -385,6 +402,10 @@ async function loop(){
     maskG.putImageData(V.maskImage(r.lab, r.W, r.H), 0, 0);
     if (S.source==='video' && set.tiltAuto!==false && !(S.vpH && S.vpH.length >= 8)){ autoTilt(r, cam); pose.pitch = S.pitch; }
     S.seg = r; S.segPose = {cam, pose, base};
+    // From far back in a cab the AI sometimes calls the whole view "car" (it sees a vehicle interior).
+    // Then that label means nothing: stop letting it hide paint; real cars still come from the object finder.
+    if (set.mode==='car'){ let vc=0, n=0; const L = r.lab; for (let i=0;i<L.length;i+=3){ if (L[i]===255) continue; n++; const k=V.CLASSES[L[i]]; if (k && k.kind==='veh') vc++; }
+      S.vehShare = (S.vehShare ?? 0)*0.7 + (n ? vc/n : 0)*0.3; V.vehFlood = S.vehShare > (V.vehFlood ? 0.3 : 0.4); } else V.vehFlood = false;
     findDash(r, cam);
     S.marks = integrate(r, cam, pose, base, canMap);
     if (detP) S.dets = integrateDet(await detP, cam, pose, base, canMap);
@@ -418,7 +439,7 @@ function laneLoop(){
 function laneStep(){
   if (mode().lanes && video.readyState>=2 && S.seg){
     const cam = camModel(), pose = poseNow(), base = baseNow();
-    V.laneStrict = set.mode==='walk';
+    V.laneStrict = set.mode==='walk'; V.calScan = set.mode==='car' && (!S.vpH || S.vpH.length < 30 || (S.iter & 3) === 0);
     const dots = V.lanes(video, S.seg, cam, pose, set.mode==='walk' ? 18 : 28), pts = [];
     const tNow = performance.now(), lanes = V.fitLanes(dots, tNow, cam, pose), inLane = new Set();
     calibrate(lanes, cam, tNow);
@@ -556,6 +577,7 @@ function integrateDet(dets, cam, pose, base, canMap){
 function coverRect(){ const cw=cv.width, ch=cv.height, vw=video.videoWidth||16, vh=video.videoHeight||9; const s=Math.max(cw/vw, ch/vh); return {s, ox:(cw-vw*s)/2, oy:(ch-vh*s)/2}; }
 const COL = {tree:'#28e678', shrub:'#1e8c46', box:'#c0c8c4', house:'#78aaff', pole:'#ffd23c', light:'#fff08a', sign:'#ff5ac8', fence:'#c88cff'};
 let dpr = 1;
+const lastCv = document.createElement('canvas'), lastG = lastCv.getContext('2d'); lastCv.width = 1;
 function draw(t){
   requestAnimationFrame(draw);
   if ($('camSec').hidden) return;
@@ -563,11 +585,15 @@ function draw(t){
   const cw = Math.round(cv.clientWidth*dpr), ch = Math.round(cv.clientHeight*dpr);
   if (cv.width!==cw || cv.height!==ch){ cv.width=cw; cv.height=ch; }
   g.fillStyle='#000'; g.fillRect(0,0,cw,ch);
-  if (video.readyState < 2) return;
+  // a video file steps by seeking: while it seeks there's no picture, so keep showing the last one
+  const fresh = video.readyState >= 2 && !video.seeking;
+  if (!fresh && !(S.source==='video' && lastCv.width > 1)) return;
+  if (fresh && S.source==='video'){ if (lastCv.width!==video.videoWidth || lastCv.height!==video.videoHeight){ lastCv.width=video.videoWidth; lastCv.height=video.videoHeight; } lastG.drawImage(video, 0, 0); }
+  const pic = S.source==='video' ? lastCv : video;
   const R = coverRect(), X = u => R.ox+u*R.s, Y = v => R.oy+v*R.s, VW = video.videoWidth*R.s, VH = video.videoHeight*R.s;
   // at night, show the brightened picture the AI is working from
   if (V.night.on && canFilter){ g.filter = `brightness(${Math.min(3.2, Math.max(1.3, V.night.gain*0.9)).toFixed(2)}) contrast(1.1) saturate(0.55)`; }
-  g.drawImage(video, R.ox, R.oy, VW, VH); if (canFilter) g.filter = 'none';
+  g.drawImage(pic, R.ox, R.oy, VW, VH); if (canFilter) g.filter = 'none';
   const cam = camModel(), pose = poseNow();
   if (S.seg && set.showSeg){ g.globalAlpha=0.45; g.imageSmoothingEnabled=true; g.drawImage(maskCv, R.ox, R.oy, VW, VH); g.globalAlpha=1; }
   g.font = `600 ${Math.round(13*dpr)}px Archivo, system-ui, sans-serif`; g.lineJoin='round';
@@ -632,7 +658,7 @@ function drawGlare(X, Y, cam){
 function drawLanes(X, Y, cam, pose){
   const lanes = S.lanes || []; if (!lanes.length) return;
   // a line is hidden where a car or person stands in front of it, so the curve breaks there
-  const sg = S.seg, hidden = (u, v) => { if (v >= V.dashAt(u, cam)) return true; if (!sg || u<0 || v<0 || u>=cam.vw || v>=cam.vh) return false; const c = V.CLASSES[sg.lab[Math.floor(v/cam.vh*sg.H)*sg.W + Math.floor(u/cam.vw*sg.W)]]; return !!c && c.kind==='veh'; };
+  const sg = S.seg, hidden = (u, v) => { if (v >= V.dashAt(u, cam)) return true; if (!sg || u<0 || v<0 || u>=cam.vw || v>=cam.vh) return false; const c = V.CLASSES[sg.lab[Math.floor(v/cam.vh*sg.H)*sg.W + Math.floor(u/cam.vw*sg.W)]]; return !!c && c.kind==='veh' && !V.vehFlood; };
   const now = performance.now(), segs = L => { const out=[]; let cur=[]; const f0=Math.max(1.2, Math.min(L.f0, 4)), f1=L.f1;
     for (let f=f0; f<=f1+0.01; f+=Math.max(0.4,(f1-f0)/40)){ const p = V.project(f, V.laneAt(L,f), cam, pose);
       if (!p || hidden(p.u, p.v)){ if (cur.length>1) out.push(cur); cur=[]; continue; } cur.push([X(p.u), Y(p.v)]); }
