@@ -457,6 +457,37 @@ function laneStep(){
   } else { S.laneDots = []; S.lanes = []; }
 }
 
+// A sign's words were just read: show it on the camera view and refresh the 3D map.
+function signRead(ob){
+  W.dirty.objs = true; if (M3.visible) M3.refreshObjs();
+  S.readLog = S.readLog || []; S.readLog.unshift({t: performance.now(), text: ob.label && ob.label!=='Sign' && ob.label!=='Highway sign' && ob.label!=='Warning sign' && ob.label!=='Info sign' ? ob.label : ob.text});
+  if (S.readLog.length > 4) S.readLog.length = 4;
+}
+
+// How a traffic light is built, from its box in the picture: which way the heads are stacked, how many
+// lamps, which one is lit (and its colour), and whether it hangs over the road (mast arm / span wire)
+// or stands on a pole at the roadside.
+const tlc = document.createElement('canvas'), tlg = tlc.getContext('2d', {willReadFrequently:true});
+function lightInfo(x, y, w, h, gp){
+  const orient = h >= w*1.25 ? 'vertical' : w >= h*1.25 ? 'horizontal' : 'square';
+  const long = Math.max(w, h), short = Math.max(1, Math.min(w, h));
+  const heads = orient==='square' ? 1 : Math.max(3, Math.min(5, Math.round(long/short*1.05)));
+  // sample along the stack: the lit lamp is the bright, saturated spot
+  const N = 24; tlc.width = orient==='horizontal' ? N : 6; tlc.height = orient==='horizontal' ? 6 : N;
+  let lit = null, pos = null;
+  try {
+    tlg.drawImage(video, x, y, w, h, 0, 0, tlc.width, tlc.height);
+    const d = tlg.getImageData(0, 0, tlc.width, tlc.height).data; let best = 0;
+    for (let i=0;i<N;i++){ let sr=0, sg=0, sb=0, n=0;
+      for (let j=0;j<6;j++){ const px = orient==='horizontal' ? (j*tlc.width + i) : (i*tlc.width + j), q = px*4; sr+=d[q]; sg+=d[q+1]; sb+=d[q+2]; n++; }
+      sr/=n; sg/=n; sb/=n; const mx = Math.max(sr,sg,sb), sat = mx - Math.min(sr,sg,sb), score = mx*0.6 + sat;
+      if (mx > 110 && sat > 45 && score > best){ best = score; pos = i/(N-1);
+        lit = sr > sg*1.35 && sr > sb*1.4 ? (sg > sr*0.55 ? 'yellow' : 'red') : (sg >= sr*0.9 || sb > sr) ? 'green' : 'yellow'; } }
+  } catch(e){}
+  const over = gp && Math.abs(gp.right) < 7 && gp.up > 4.2;      // hanging above the lanes
+  return {orient, heads, lit, pos, mount: over ? 'mast arm' : 'pole', arm: gp ? Math.max(3, Math.min(12, 7 - gp.right)) : 6, up: gp ? +gp.up.toFixed(1) : null, px: Math.round(long)};
+}
+
 // Scene mask -> ground votes, object sightings and point-cloud points.
 function integrate(r, cam, pose, base, canMap){
   const {lab, W:MW, H:MH} = r, sx = cam.vw/MW, sy = cam.vh/MH, marks = [], pts = [];
@@ -477,7 +508,7 @@ function integrate(r, cam, pose, base, canMap){
     const u = (b.bx+0.5)*sx, v = (b.y1+1)*sy, wpx = (b.x1-b.x0+1)*sx;
     let gp = null, w = 0, h = 0, hd = null, label = '', img = null;
     if (V.inGlare(u, Math.min(cam.vh-1, v), cam) || V.inGlare(u, ((b.y0+b.y1+1)/2)*sy, cam)) continue;   // seen through glare: don't trust it
-    let extra = null;
+    let extra = null, signBox = null;
     if (b.o==='sign'){
       const hpx = (b.y1-b.y0+1)*sy, cx = ((b.x0+b.x1+1)/2), cy = ((b.y0+b.y1+1)/2);
       if (V.nearVeh(lab, MW, MH, Math.min(MW-1,cx|0), Math.min(MH-1,cy|0), 1)) continue;           // on/next to a car: tail light, plate, bumper sticker
@@ -492,7 +523,7 @@ function integrate(r, cam, pose, base, canMap){
       hd = base.hd + Math.PI;                                       // the sign faces you
       if (wpx >= 26) img = V.snap(video, b.x0*sx, b.y0*sy, wpx, hpx);
       extra = {r: Math.max(2, d*0.15), label: K.label};
-      w = K.w;
+      w = K.w; signBox = {x:b.x0*sx, y:b.y0*sy, w:wpx, h:hpx, cat:K.kind, up:gp.up};
     } else {
       if (b.touchesBottom) continue;
       gp = V.toGround(u, v, cam, pose, b.o==='house' ? mode().maxO+10 : mode().maxO); if (!gp) continue;
@@ -523,7 +554,9 @@ function integrate(r, cam, pose, base, canMap){
     }
     if (canMap){
       const fast = set.mode!=='walk' ? Math.min(3, Math.max(1, (S.speed||0)/8)) : 1;   // at speed, each thing is seen only a couple of times
-      const wp = toWorld(gp, base); W.sight(b.o, wp.e, wp.n, w, h, false, hd, wN*fast, img, wpx, extra);
+      const wp = toWorld(gp, base), ob = W.sight(b.o, wp.e, wp.n, w, h, false, hd, wN*fast, img, wpx, extra);
+      if (ob && signBox){ if (!ob.cat) ob.cat = signBox.cat; ob.up = ob.up ? ob.up*0.8 + signBox.up*0.2 : signBox.up;
+        SR.offer(ob, video, signBox.x, signBox.y, signBox.w, signBox.h, signRead); }
       // vertical point columns for the point cloud
       const col = rgb((V.CLASSES[{tree:4,shrub:17,box:93,house:25,pole:93,light:87,sign:43,fence:32}[b.o]] || {col:[200,200,200]}).col);
       const n = b.o==='house' ? 40 : 14;
@@ -554,7 +587,8 @@ function integrateDet(dets, cam, pose, base, canMap){
         else gp = {fwd:(gp.fwd+byW.fwd)/2, right:(gp.right+byW.right)/2, dist:(gp.dist+dW)/2};
       }
     }
-    else { const dist = cam.f*spec.w/w; if (dist>1 && dist<40) gp = V.atDistance(x+w/2, y+h/2, dist, cam, pose); }
+    else { const side = spec.o==='tlight' ? Math.min(w, h) : w, dist = cam.f*spec.w/side;   // a light's housing is ~0.35 m across whichever way it's hung
+      if (dist>1 && dist<(spec.o==='tlight' ? 70 : 40)) gp = V.atDistance(x+w/2, y+h/2, dist, cam, pose); }
     out.push({x,y,w,h, text: spec.label + (gp?` · ${gp.dist.toFixed(1)} m`:''), kind: spec.agent ? 'agent' : spec.o==='stop' ? 'stop' : 'obj'});
     if (!gp || !canMap) continue;
     const wp = toWorld(gp, base);
@@ -566,7 +600,11 @@ function integrateDet(dets, cam, pose, base, canMap){
       agents.push({kind:spec.agent, e:wp.e+s*depth, n:wp.n+c*depth, hd: set.mode==='side' ? base.hd - yaw() : base.hd});
     } else {
       const img = (spec.o==='stop'||spec.o==='tlight') && w>=26 ? V.snap(video, x, y, w, h) : null;
-      W.sight(spec.o, wp.e, wp.n, 0, 0, false, base.hd+Math.PI, V.night.on?0.6:1, img, w);
+      const tl = spec.o==='tlight' ? lightInfo(x, y, w, h, gp) : null;
+      const ob = W.sight(spec.o, wp.e, wp.n, 0, 0, false, base.hd+Math.PI, V.night.on?0.6:1, img, w, tl ? {info: tl, r: Math.max(2, gp.dist*0.12)} : null);
+      if (ob && spec.o==='stop') SR.offer(ob, video, x, y, w, h, signRead);
+      if (tl){ const o2 = out[out.length-1]; o2.text = 'Traffic light · ' + [tl.lit, tl.heads>1 ? tl.heads+' lamps '+tl.orient : null, tl.mount].filter(Boolean).join(' · ') + ` · ${gp.dist.toFixed(0)} m`; o2.lit = tl.lit; }
+      if (ob && tl){ ob.up = ob.up ? ob.up*0.8 + gp.up*0.2 : gp.up; ob.lit = tl.lit; ob.litT = Date.now(); }
     }
   }
   if (agents.length) M3.setAgents(agents);
@@ -634,10 +672,13 @@ function draw(t){
     label(m.text, X(m.x0)+2*dpr, Y(m.y0)-5*dpr, c, '#05100a');
   }
   for (const d of S.dets){
-    const c = d.kind==='stop' ? '#ff3b4a' : d.kind==='agent' ? '#b18cff' : '#ffffff';
+    const c = d.lit==='red' ? '#ff3b4a' : d.lit==='yellow' ? '#ffd23c' : d.lit==='green' ? '#2ee88a' : d.kind==='stop' ? '#ff3b4a' : d.kind==='agent' ? '#b18cff' : '#ffffff';
     g.strokeStyle=c; g.lineWidth=2.5*dpr; corners(X(d.x), Y(d.y), d.w*R.s, d.h*R.s);
     label(d.text, X(d.x), Y(d.y)-6*dpr, c, d.kind==='stop'?'#fff':'#05100a');
   }
+  // signs just read: their words, briefly, under the tabs
+  if (S.readLog){ let yy = 64*dpr; for (const r of S.readLog){ const age = performance.now() - r.t; if (age > 5000 || !r.text) continue;
+    g.globalAlpha = Math.min(1, (5000-age)/800); label('Sign reads: ' + r.text, 14*dpr, yy, '#ff5ac8', '#fff'); yy += 26*dpr; } g.globalAlpha = 1; }
   const cal = set.mode==='car' && S.calH ? ` <span>· cam</span> <b>${S.calH.toFixed(1)} m</b>` : '';
   const lr = S.running && mode().lanes && S.laneMs ? ` <span>· lanes</span> <b>${Math.round(Math.min(S.camFps||60, 1000/Math.max(set.mode==='walk'?60:12, S.laneMs*2)))}/s</b>` : '';
   const gl = V.glare.frac > 0.03 ? ` <span>· glare</span> <b style="color:#ffb44a">${Math.round(V.glare.frac*100)}%</b>` : '';

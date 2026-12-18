@@ -77,9 +77,12 @@ W.sight = (o, e, n, w, h, manual, hd, wgt=1, img=null, imgSize=0, extra=null) =>
     best.e += (e-best.e)*k; best.n += (n-best.n)*k;
     if(w) best.w = best.w? best.w+(w-best.w)*k : w;
     if(h) best.h = best.h? best.h+(h-best.h)*k : h;
-    best.c+=wgt; best.t=now; if (extra?.label && (!best.label || imgSize>=(best.imgSize||0))) best.label = extra.label; if(img && imgSize>(best.imgSize||0)){ best.img=img; best.imgSize=imgSize; } if(manual) best.manual=true; if(hd!=null&&best.hd==null) best.hd=hd;
-  } else W.objs.push({id:W.nextId++, o, e, n, w:w||0, h:h||0, c: manual?99:wgt, t:now, manual:!!manual, hd: hd??null, img, imgSize, label: extra?.label||undefined});
-  W.dirty.objs = true;
+    best.c+=wgt; best.t=now; if (extra?.label && !best.text && (!best.label || imgSize>=(best.imgSize||0))) best.label = extra.label;
+    if (extra?.info && (!best.info || (extra.info.px||0) >= (best.info.px||0)*0.8)) best.info = extra.info; if(img && imgSize>(best.imgSize||0)){ best.img=img; best.imgSize=imgSize; } if(manual) best.manual=true; if(hd!=null&&best.hd==null) best.hd=hd;
+    W.dirty.objs = true; return best;
+  }
+  const ob = {id:W.nextId++, o, e, n, w:w||0, h:h||0, c: manual?99:wgt, t:now, manual:!!manual, hd: hd??null, img, imgSize, label: extra?.label||undefined, info: extra?.info||undefined};
+  W.objs.push(ob); W.dirty.objs = true; return ob;
 };
 W.real = () => W.objs.filter(ob => ob.c >= OBJ[ob.o].need);
 

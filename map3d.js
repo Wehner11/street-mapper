@@ -230,6 +230,54 @@ const box = (w,h,d,m,y) => { const o=new THREE.Mesh(new THREE.BoxGeometry(w,h,d)
 const cyl = (r,h,m,y,seg=8) => { const o=new THREE.Mesh(new THREE.CylinderGeometry(r,r,h,seg),m); o.position.y=y??h/2; return o; };
 const withEdges = (mesh) => { const e=new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry), edge); e.position.copy(mesh.position); e.rotation.copy(mesh.rotation); return e; };
 const signMat = ob => { const c = ob.cat||''; return c==='warning'?MAT.warn : c==='guide'||c==='street name'?MAT.guide : c==='highway marker'?MAT.hwy : c==='regulatory'?MAT.white : MAT.plate; };
+// A sign face drawn from what was read: the sign's own colours, its words in the sign's lettering colour.
+const faceCache = new Map();
+function faceMat(ob){
+  const txt = (ob.label && !/^(Sign|Highway sign|Warning sign|Info sign)$/.test(ob.label) ? ob.label : '') || ob.text || '';
+  const c = ob.cat||'', key = c + '|' + txt; if (faceCache.has(key)) return faceCache.get(key);
+  const [bg, fg] = c==='guide' ? ['#1f7a43','#ffffff'] : c==='warning' ? ['#ffd23c','#111111'] : c==='info' ? ['#2f5bd8','#ffffff'] : /^Stop$/.test(txt) ? ['#d61f2b','#ffffff'] : ['#f4f4f0','#111111'];
+  const cv = document.createElement('canvas'); cv.width = 256; cv.height = c==='guide' ? 150 : 256; const x = cv.getContext('2d');
+  x.fillStyle = bg; x.fillRect(0, 0, cv.width, cv.height); x.strokeStyle = fg; x.lineWidth = 6; x.strokeRect(8, 8, cv.width-16, cv.height-16);
+  x.fillStyle = fg; x.textAlign = 'center'; x.textBaseline = 'middle';
+  // speed limits are drawn the way they look: SPEED / LIMIT / big number
+  const sp = txt.match(/^(Speed limit|Minimum speed) (\d+)$/);
+  const lines = sp ? [sp[1]==='Speed limit' ? 'SPEED' : 'MINIMUM', sp[1]==='Speed limit' ? 'LIMIT' : 'SPEED', sp[2]] : wrap(x, txt.toUpperCase() || '?', cv.width - 30);
+  const n = lines.length, lh = (cv.height - 40)/Math.max(n, 1);
+  lines.forEach((t, i) => { const big = sp && i===2; x.font = `800 ${Math.min(big ? 110 : 64, lh*(big ? 1.1 : 0.8))}px Archivo, system-ui, sans-serif`;
+    x.fillText(t, cv.width/2, 20 + lh*(i+0.5), cv.width - 24); });
+  const t = new THREE.CanvasTexture(cv); t.minFilter = THREE.LinearFilter;
+  const m = new THREE.MeshBasicMaterial({map: t}); faceCache.set(key, m); return m;
+}
+function wrap(x, t, maxW){
+  x.font = '800 48px Archivo, system-ui, sans-serif'; const out = []; let line = '';
+  for (const w of t.split(/\s+/)){ const tryL = line ? line + ' ' + w : w; if (x.measureText(tryL).width > maxW && line){ out.push(line); line = w; } else line = tryL; }
+  if (line) out.push(line); return out.slice(0, 4);
+}
+// A traffic light as it's actually built: on a pole at the corner, or hung over the lanes from a mast arm;
+// the number of lamps, stacked up or across, and which one was lit.
+const LAMP = {red: new THREE.MeshBasicMaterial({color:0xff3030}), yellow: new THREE.MeshBasicMaterial({color:0xffc21a}), green: new THREE.MeshBasicMaterial({color:0x20f080}), off: lam(0x262b28)};
+function tlightModel(g, ob){
+  const I = ob.info || {}, heads = I.heads || 3, vert = I.orient !== 'horizontal', up = Math.max(3, Math.min(8, ob.up || I.up || 5.5));
+  const hw = 0.36, hl = heads*0.34;
+  const housing = vert ? box(hw, hl, 0.28, MAT.tl, up) : box(hl, hw, 0.28, MAT.tl, up);
+  g.add(housing);
+  const order = ['red','yellow','green','green','green'];
+  for (let i=0;i<heads;i++){
+    const col = order[i], on = ob.lit && (ob.lit === col) && (i < 3 || ob.lit==='green');
+    const s = new THREE.Mesh(new THREE.SphereGeometry(0.12, 12, 8), on ? LAMP[col] : LAMP.off);
+    const off = (i - (heads-1)/2)*0.34;
+    if (vert) s.position.set(0, up - off, -0.15); else s.position.set(off, up, -0.15);
+    g.add(s);
+    const visor = box(0.3, 0.04, 0.16, MAT.tl, vert ? up - off + 0.14 : up + 0.14); visor.position.z = -0.2; if (!vert) visor.position.x = off; g.add(visor);
+  }
+  if (I.mount === 'mast arm'){
+    // the pole stands at the roadside to your right; the arm reaches out over the lanes to the light
+    const arm = Math.max(3, Math.min(12, I.arm || 6));
+    const pole = cyl(0.16, up + 1, MAT.pole); pole.position.x = -arm; g.add(pole);
+    const a = box(arm, 0.12, 0.12, MAT.pole, up + (vert ? hl/2 : hw/2) + 0.1); a.position.x = -arm/2; g.add(a);
+    const hang = box(0.05, 0.25, 0.05, MAT.pole, up + (vert ? hl/2 : hw/2)); g.add(hang);
+  } else g.add(cyl(0.1, up - (vert ? hl/2 : hw/2), MAT.pole));
+}
 function model(ob){
   const g = new THREE.Group();
   switch(ob.o){
@@ -250,13 +298,18 @@ function model(ob){
     case 'box': g.add(box(0.6,Math.max(0.6,Math.min(1.6,ob.h||1)),0.5,MAT.pole)); break;
     case 'pole': { const h=Math.max(4,Math.min(12,ob.h||7)); g.add(cyl(0.1,h,MAT.pole)); break; }
     case 'light': { const h=Math.max(5,Math.min(12,ob.h||8)); g.add(cyl(0.1,h,MAT.pole)); const arm=box(1.4,0.08,0.08,MAT.pole,h); arm.position.x=0.6; g.add(arm); const l=box(0.6,0.15,0.3,MAT.cap,h-0.1); l.position.x=1.2; g.add(l); break; }
-    case 'sign': { g.add(cyl(0.04,2.2,MAT.pole)); const c=ob.cat;
-      if (c==='warning'){ const p=box(0.7,0.7,0.04,MAT.warn,2.55); p.rotation.z=Math.PI/4; g.add(p); }
-      else if (c==='highway marker'){ g.add(box(0.5,1.0,0.04,MAT.hwy,2.6)); }
-      else g.add(box(c==='guide'||c==='street name'?1.3:0.7, c==='street name'?0.3:0.8, 0.04, signMat(ob), 2.6));
+    case 'sign': { const c=ob.cat, big = c==='guide';
+      // size and mounting height as measured; the face carries the words that were read off it
+      const sw = big ? 3.6 : c==='street name' ? 1.3 : c==='info' ? 1.2 : 0.75, sh = big ? 2.1 : c==='street name' ? 0.3 : sw;
+      const up = Math.max(big ? 4.5 : 2, Math.min(big ? 7.5 : 4, ob.up || (big ? 5.5 : 2.4)));
+      g.add(cyl(big ? 0.12 : 0.04, up - sh/2, MAT.pole));
+      if (big){ const p2 = cyl(0.12, up - sh/2, MAT.pole); p2.position.x = sw*0.35; g.add(p2); g.children[0].position.x = -sw*0.35; }
+      if (c==='warning' && !ob.text){ const p=box(0.7,0.7,0.04,MAT.warn,up); p.rotation.z=Math.PI/4; g.add(p); }
+      else { g.add(box(sw, sh, 0.04, signMat(ob), up));
+        const f = new THREE.Mesh(new THREE.PlaneGeometry(sw*0.96, sh*0.96), faceMat(ob)); f.position.set(0, up, -0.025); f.rotation.y = Math.PI; g.add(f); }
       g.rotation.y=-(ob.hd||0); break; }
     case 'stop': { g.add(cyl(0.04,2.1,MAT.pole)); const s=new THREE.Mesh(new THREE.CylinderGeometry(0.4,0.4,0.05,8),MAT.stop); s.rotation.x=Math.PI/2; s.rotation.y=Math.PI/8; s.position.y=2.45; g.add(s); g.rotation.y=-(ob.hd||0); break; }
-    case 'tlight': { g.add(cyl(0.1,5,MAT.pole)); g.add(box(0.35,1,0.35,MAT.tl,5.2)); const r=new THREE.Mesh(new THREE.SphereGeometry(0.11,10,8),MAT.red); r.position.set(0,5.5,0.18); g.add(r); break; }
+    case 'tlight': { tlightModel(g, ob); g.rotation.y=-(ob.hd||0); break; }
     case 'hydrant': g.add(cyl(0.16,0.7,MAT.hyd,undefined,12)); g.add(cyl(0.1,0.12,MAT.hyd,0.76,12)); break;
     case 'bench': g.add(box(1.5,0.08,0.45,MAT.bench,0.45)); g.add(box(1.5,0.4,0.06,MAT.bench,0.7)); break;
     case 'meter': g.add(cyl(0.05,1.2,MAT.pole)); g.add(box(0.25,0.35,0.2,MAT.pole,1.35)); break;
@@ -286,7 +339,7 @@ function rebuildObjs(){
   const live = new Set(), lights = [];
   for (const ob of W.real()){
     live.add(ob.id);
-    const sig = [ob.o, Math.round(ob.w||0), Math.round(ob.h||0), ob.cat||'', ob.label||'', (ob.hd||0).toFixed(1), M.exag].join('|');
+    const sig = [ob.o, Math.round(ob.w||0), Math.round(ob.h||0), ob.cat||'', ob.label||'', ob.text||'', Math.round(ob.up||0), ob.lit||'', ob.info ? [ob.info.heads, ob.info.orient, ob.info.mount].join() : '', (ob.hd||0).toFixed(1), M.exag].join('|');
     let c = cache.get(ob.id);
     if (!c || c.sig !== sig){
       if (c){ objGroup.remove(c.m); if (c.l) labelGroup.remove(c.l); }
@@ -294,10 +347,12 @@ function rebuildObjs(){
       const r = ob.o==='house' ? 0 : ob.o==='tree' ? Math.min(8,Math.max(2,(ob.w||3.5)))*1.3 : 1.2;
       if (r){ const sh = new THREE.Mesh(shadowGeo, shadowMat); sh.scale.set(r,1,r); sh.position.y = 0.05; m.add(sh); }
       objGroup.add(m);
-      let l = null; if (ob.label){ l = textSprite(ob.label, ob.o==='stop'?'#ff8a94':'#e8f3ec'); labelGroup.add(l); }
+      const lt = ob.o==='tlight' && ob.info ? ['Traffic light', ob.info.heads>1 ? ob.info.heads+'-lamp' : '', ob.info.mount].filter(Boolean).join(' · ')
+        : ob.text && ob.label && /^(Sign|Highway sign|Warning sign|Info sign)$/.test(ob.label) ? ob.text.slice(0, 32) : ob.label;
+      let l = null; if (lt){ l = textSprite(lt, ob.o==='stop'?'#ff8a94':ob.o==='tlight'?'#ffd0d0':'#e8f3ec'); labelGroup.add(l); }
       c = {m, l, sig}; cache.set(ob.id, c);
     }
-    const y = UP(ob.e,ob.n); c.m.position.set(ob.e, y, -ob.n); if (c.l) c.l.position.set(ob.e, y+3.6, -ob.n);
+    const y = UP(ob.e,ob.n); c.m.position.set(ob.e, y, -ob.n); if (c.l) c.l.position.set(ob.e, y + Math.max(3.6, (ob.up||0) + 2), -ob.n);
     if (ob.o==='light' || ob.o==='tlight') lights.push(ob);
   }
   for (const [id,c] of cache) if (!live.has(id)){ objGroup.remove(c.m); if (c.l) labelGroup.remove(c.l); cache.delete(id); }
