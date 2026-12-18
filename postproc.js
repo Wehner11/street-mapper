@@ -89,7 +89,7 @@ P.lanes = (t, lanes, tNow, fallbackSpeed) => {
   if (!P.on || !P.pose) return;
   const t0 = performance.now(), fresh = [];
   for (const L of lanes){ if (L.seen !== tNow || (L.hits||1) < 2 || !(L.f1 - L.f0 > 3)) continue;
-    fresh.push({a:L.a, b:L.b, c:L.c, f0:L.f0, f1:L.f1, d:L.dashed?1:0, y:L.yellow?1:0, n:L.n,
+    fresh.push({a:L.a, b:L.b, c:L.c, f0:L.f0, f1:L.f1, d:L.dashed && !L.curb?1:0, y:L.yellow?1:0, k:L.curb?1:0, n:L.n,
       paint: L.paint ? L.paint.map(p=>[Math.round(p[0]*100)/100, Math.round(p[1]*100)/100]) : null}); }
   if (P.cur && P.source !== 'video' && t - P.cur.t < 0.1) t = P.cur.t;   // live: about ten motion steps a second
   if (!P.cur || P.cur.t !== t){ if (P.cur) finish(P.cur, fallbackSpeed); P.cur = {t, lines: fresh}; }
@@ -153,7 +153,7 @@ P.capture = (video, r, cam, pose, base, t, minGap) => {
   const nk = Object.keys(V.CLASSES).length;
   if (!kinds || kindsN !== nk){ kindsN = nk; kinds = new Uint8Array(256);
     for (const k in V.CLASSES){ const c = V.CLASSES[k]; if (c && c.kind==='veh') kinds[k] = 1; else if (c && c.kind==='ground') kinds[k] = 2; } }
-  const G = V.glare, msg = {type:'img', t, sc, cam:{vw:cam.vw, vh:cam.vh, f:cam.f}, pose:{h:pose.h, pitch:pose.pitch, roll:pose.roll||0},
+  const G = V.glare, msg = {type:'img', t, sc, cam:{vw:cam.vw, vh:cam.vh, f:cam.f, k1:cam.k1||0}, pose:{h:pose.h, pitch:pose.pitch, roll:pose.roll||0},
     base:{e:base.e, n:base.n, hd:base.hd}, yaw: P.yaw, dash: V.dashProf ? Float32Array.from(V.dashProf) : null, dashV: V.dashV||0,
     pillars: V.pillars ? V.pillars.map(x=>x?1:0) : null, glare: G && G.m ? {m: G.m.slice(), W: G.W, H: G.H} : null,
     lab: r && r.lab && !V.vehFlood ? r.lab.slice() : null,   // when the AI calls the whole view "car" its labels mean nothing

@@ -248,8 +248,15 @@ V.segment = async (src, blend, cutV, square=false) => {
     prevIn.set(d); cx.putImageData(im,0,0);
   } else prevIn = null;
   // the AI only saw rows 0..keep: give back a full-frame mask, with the dashboard rows marked "unknown" (255)
-  const full = (lab, MW, MH) => { const FH = Math.max(MH, Math.round(MH*vh/keep)); if (FH===MH) return {lab, W:MW, H:MH};
-    const L = new Uint8Array(MW*FH).fill(255); L.set(lab); return {lab:L, W:MW, H:FH}; };
+  // brightness of the picture under each mask cell (same layout as the mask): lets walking tell the light
+  // concrete sidewalk from dark asphalt, which the scene AI lumps together as "road" when you stand on it
+  const cellLum = (MW, MH, FH) => { const Lm = new Uint8Array(MW*FH), bx = w/MW, by = h/MH;
+    for (let y=0;y<MH;y++) for (let x=0;x<MW;x++){ let t=0, n=0;
+      for (let yy=Math.floor(y*by); yy<Math.min(h, Math.floor((y+1)*by)); yy+=2) for (let xx=Math.floor(x*bx); xx<Math.min(w, Math.floor((x+1)*bx)); xx+=2){ const p=(yy*w+xx)*4; t += d[p]*0.3 + d[p+1]*0.59 + d[p+2]*0.11; n++; }
+      Lm[y*MW+x] = n ? Math.round(t/n) : 0; }
+    return Lm; };
+  const full = (lab, MW, MH) => { const FH = Math.max(MH, Math.round(MH*vh/keep)), lum = cellLum(MW, MH, FH); if (FH===MH) return {lab, W:MW, H:MH, lum};
+    const L = new Uint8Array(MW*FH).fill(255); L.set(lab); return {lab:L, W:MW, H:FH, lum}; };
   if (V.worker){
     const id = ++wid, px = d.buffer.slice(0);
     const r = await new Promise((res, rej) => { pend.set(id, {res, rej}); V.worker.postMessage({type:'run', id, px, w, h}, [px]); });
@@ -424,7 +431,9 @@ V.lanes = (src, seg, cam, pose, maxD=30) => {
         const on = x < LW && V.lanePaint(x*sc, y*sc, 0) >= 128;
         if (on){ if (!run) x0 = x; run++; continue; }
         if (run){ const xc = x0 + (run>>1), wm = run*mpp, u = xc*sc, v = y*sc;
-          if (wm <= 1.0 && !row.some(o => Math.abs(o.x - xc) <= Math.max(3, run)) && !V.inGlare(u, v, cam)){
+          // walking: paint only counts on the road itself (the lane AI also likes sidewalk seams and edges)
+          const onRoad = !V.laneStrict || !seg || (() => { const mx=Math.min(seg.W-1, Math.floor(u/cam.vw*seg.W)), my=Math.min(seg.H-1, Math.floor(v/cam.vh*seg.H)); return ROAD.has(seg.lab[my*seg.W+mx]); })();
+          if (onRoad && wm <= 1.0 && !row.some(o => Math.abs(o.x - xc) <= Math.max(3, run)) && !V.inGlare(u, v, cam)){
             const gp = V.toGround(u, v, cam, pose, maxD);
             if (gp){ let r=0, gg=0, b=0, n=0; for (let xx=Math.max(0,x0); xx<x0+run; xx++){ const q=(y*LW+xx)*4; r+=d[q]; gg+=d[q+1]; b+=d[q+2]; n++; } r/=n; gg/=n; b/=n;
               const bg = Math.max(Y[Math.max(0, x0-4)], Y[Math.min(LW-1, x0+run+3)]);
@@ -760,8 +769,15 @@ V.maskImage = (lab, W, H) => {
 
 // Camera geometry. pose: {h (m), pitch (rad, down positive), roll (rad)}; cam: {vw, vh, f}
 // Ray for video pixel (u,v) -> {fwd, right, down} components in level body frame.
+// Lens: wide-angle cameras (most dashcams, GoPros) bend straight lines near the edges of the picture. cam.k1 is
+// the radial correction: an ideal (straight-line) point is the pixel's offset from the centre times (1 + k1·r²).
+// 0 for a normal phone camera; estimated from the lane lines for videos (see App: lens()).
+const undistN = (x, y, k) => { if (!k) return [x, y]; const m = 1 + k*(x*x + y*y); return [x*m, y*m]; };
+const distN = (x, y, k) => { if (!k) return [x, y]; let a = x, b = y; for (let i=0;i<6;i++){ const m = 1 + k*(a*a + b*b); a = x/m; b = y/m; } return [a, b]; };
+V.undist = (u, v, cam) => { const [x, y] = undistN((u-cam.vw/2)/cam.f, (v-cam.vh/2)/cam.f, cam.k1||0); return {u: cam.vw/2 + x*cam.f, v: cam.vh/2 + y*cam.f}; };
+V.undistN = undistN;
 function ray(u, v, cam, pose){
-  let x=(u-cam.vw/2)/cam.f, y=(v-cam.vh/2)/cam.f;
+  let [x, y] = undistN((u-cam.vw/2)/cam.f, (v-cam.vh/2)/cam.f, cam.k1||0);
   const cr=Math.cos(pose.roll), sr=Math.sin(pose.roll);
   const xr = x*cr - y*sr, yr = x*sr + y*cr; x=xr; y=yr;
   const c=Math.cos(pose.pitch), s=Math.sin(pose.pitch);
@@ -796,8 +812,8 @@ V.project = (fwd, right, cam, pose) => {
   if (zc < 0.2) return null;
   let x = right/zc, y = yc/zc;
   const cr=Math.cos(-pose.roll), sr=Math.sin(-pose.roll);
-  const xr = x*cr - y*sr, yr = x*sr + y*cr;
-  return {u: cam.vw/2 + xr*cam.f, v: cam.vh/2 + yr*cam.f};
+  const xr = x*cr - y*sr, yr = x*sr + y*cr, [xd, yd] = distN(xr, yr, cam.k1||0);
+  return {u: cam.vw/2 + xd*cam.f, v: cam.vh/2 + yd*cam.f};
 };
 
 // Connected blobs of object classes in the mask.

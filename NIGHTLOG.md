@@ -152,3 +152,29 @@ video mode in a headless browser (same code as the phone).
   - Drawn test: centre barrier within 0.1 m, median centre within 0.15 m and width within 0.7 m, edge barrier within 0.1 m.
   - Drawn in 3D as a real Jersey profile or a curbed strip, and exported.
 - **Videos: stopped in traffic.** Videos have no speed. When the view ahead stands still for most of 2 s, the car is now treated as stopped (no fake distance), and it ramps back up when moving. On the daytime four-way clip, 14 s of waiting at the light had become 150 m of fake road.
+
+## Dec 18 night — walking mode rebuilt from the live walk upload (cul-de-sac + boulevard)
+What the upload showed (95 frames, iPhone, walk mode):
+- The scene AI labelled the concrete sidewalk under the walker "road" (sidewalk was 1–10% of the picture), so the
+  sidewalk and cul-de-sac were mapped as road.
+- The lane finder took sidewalk joints and edges as lane lines (34,505 junk paint votes); the real white edge
+  line and yellow centre on the boulevard were missed, and walk mode never turned votes into lines at all.
+- The start of the recording drew a 7.5 km fake walk: a stale position from an earlier map slid toward the GPS.
+Fixes:
+- walk.js `surface()`: per-cell brightness from the scene-AI input; the light paved area joined to the bottom of
+  the picture is relabelled sidewalk (Otsu split, 128 fallback). Asphalt past a curb, rocks or grass stays road.
+- Walking lane paint (both the brightness scan and the lane AI) only counts on road; reach 25 m.
+- walk.js `gridLines()`: robust straight-line fit of the paint votes → perfectly straight white/yellow lines,
+  dashed by coverage (needs 2+ dashes), double yellow split into its two stripes. Runs in walk-worker.js.
+- walk.js `curbs()`: road↔sidewalk/grass/rock edges traced into curb lines (grey, raised, never paint);
+  straight pieces made exactly straight, curves smoothed, split at corners.
+- World.findWalkBulbs(): a 70°+ steady turn on an 8–25 m circle with road inside = cul-de-sac bulb; curb circle
+  from where the sidewalk starts; bulb paved round, curb ring (unseen part flagged inferred). Street corners are
+  rejected (road must be seen inside the turn).
+- Walking sidewalk strip: from the sidewalk cells across the (smoothed) walk; one width per run (30th
+  percentile, 1.2–2.2 m); exactly straight where straight. Drawn as tan slabs, 15 cm, curb faces, joints every 1.5 m.
+- GPS: a position > 40 m (or 3× accuracy) from a fix snaps to the fix.
+- Lens auto-correction is now off by default (it ran away to k1 = 0.75 on day07).
+Checked: tests/walk_lines.js (synthetic lines, double yellow, curbs, cul-de-sac, surface) passes; ix tests pass;
+replay of the uploaded walk renders a round paved cul-de-sac with curb, tan slab sidewalks, no corner false bulb.
+Not checked: new lane paint on a real walk video (the upload has stills only).

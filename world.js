@@ -124,7 +124,7 @@ W.consolidate = (final) => {
 
 // ---- lane markings as clean lines (built by the post-processing worker) ----
 let frozen = [], pathStart = 0;
-const plainLine = L => ({id:L.id, guide:L.guide||undefined, pts:Array.from(L.pts, v=>Math.round(v*100)/100), paint:Array.from(L.paint||[]), inf:Array.from(L.inf||[]), yellow:!!L.yellow, dashed:!!L.dashed, ev:L.ev||1, conf:L.conf!=null?L.conf:1, inferred:L.inferred||null});
+const plainLine = L => ({id:L.id, guide:L.guide||undefined, pts:Array.from(L.pts, v=>Math.round(v*100)/100), paint:Array.from(L.paint||[]), inf:Array.from(L.inf||[]), yellow:!!L.yellow, dashed:!!L.dashed, curb:!!L.curb, ev:L.ev||1, conf:L.conf!=null?L.conf:1, inferred:L.inferred||null, grid:L.grid||undefined, double:L.double||undefined});
 // A drive starts: what's on the map already stays; this drive's lines are added on top.
 W.freezeLines = () => { frozen = W.lines.map(plainLine); W.lines = frozen.slice(); liveL.clear(); pathStart = W.path.length; };
 W.frozenLines = () => frozen;
@@ -139,6 +139,8 @@ W.marks = [];
 W.setMarks = (list) => {
   const near = (k) => list.some(q => Math.hypot(q.e - k.e, q.n - k.n) < 25);
   W.marks = W.marks.filter(k => !near(k)).concat(list.map(k => ({...k, id: 'M' + (W.nextId++)}))); W.dirty.marks = true; };
+// walking: lines and curbs refitted from the whole vote grid replace the previous fit (drive lines stay)
+W.setGridLines = (list) => { W.lines = W.lines.filter(L => !L.grid).concat(list.map(L => plainLine({...L, id: 'G' + (W.nextId++)}))); frozen = W.lines.slice(); liveL.clear(); W.dirty.lines = true; };
 W.setImprovedLines = (list, absorbed) => { const gone = new Set(absorbed||[]); W.lines = frozen.filter(L => !gone.has(L.id)).concat(list.map(plainLine)); frozen = W.lines.slice(); liveL.clear(); W.dirty.lines = true; };
 // Video drives: the route as worked out over the whole drive replaces the one drawn while it ran.
 W.setRoute = (pts) => { W.path.length = Math.min(W.path.length, pathStart); let last = null;
@@ -201,8 +203,9 @@ W.trimAtIntersections = () => {
 // gaps up to 14 m (driveways, a car parked over the view, a side street's corner) are bridged, longer ones aren't.
 W.sidewalks = [];
 W.cellAt = (e, n) => { const v = W.cells.get(Math.floor(e/CELL)+','+Math.floor(n/CELL)); return v ? W.cellType(v) : null; };
-W.findSidewalks = () => {
+W.findSidewalks = (opt) => {
   const X = (typeof IX !== 'undefined') ? IX : (self.IX || null); if (!X) return W.sidewalks;
+  if (opt && opt.walk) return walkSidewalks(X);
   const segs = []; let cur = [];
   for (const p of W.path){ const q = cur[cur.length-1]; if (q && Math.hypot(p[0]-q[0], p[1]-q[1]) > 30){ segs.push(cur); cur = []; } cur.push([p[0], p[1]]); }
   segs.push(cur);
@@ -238,6 +241,47 @@ W.findSidewalks = () => {
   const near = (a) => out.some(b => { for (let i=0;i<b.pts.length;i+=8) if (Math.hypot(b.pts[i] - a.pts[0], b.pts[i+1] - a.pts[1]) < 15) return true; return false; });
   W.sidewalks = W.sidewalks.filter(a => !near(a)).concat(out); W.dirty.sidewalks = true; return W.sidewalks;
 };
+
+// a polyline that is nearly straight (within 0.35 m) becomes exactly straight; otherwise it is kept as smoothed
+function WALK_straighten(C){
+  const n = C.length, a = C[0], b = C[n-1], L = Math.hypot(b[0]-a[0], b[1]-a[1]) || 1, ue = (b[0]-a[0])/L, un = (b[1]-a[1])/L;
+  let dev = 0; for (const p of C) dev = Math.max(dev, Math.abs(-(p[0]-a[0])*un + (p[1]-a[1])*ue));
+  if (dev < 0.35){ const k = Math.max(1, Math.round(L/1)), out = []; for (let i=0;i<=k;i++) out.push(+(a[0] + ue*L*i/k).toFixed(2), +(a[1] + un*L*i/k).toFixed(2)); return out; }
+  return C.flatMap(p => [+p[0].toFixed(2), +p[1].toFixed(2)]);
+}
+// Walking: the sidewalk is the one under the walk. At each station the sidewalk cells across the path give its
+// two edges (the GPS wanders a metre or two, so the walk itself is only the starting guess).
+function walkSidewalks(X){
+  const segs = []; let cur = [];
+  for (const p of W.path){ const q = cur[cur.length-1]; if (q && Math.hypot(p[0]-q[0], p[1]-q[1]) > 30){ segs.push(cur); cur = []; } cur.push([p[0], p[1]]); }
+  segs.push(cur);
+  const out = [], med = a => { const b = a.slice().sort((x, y) => x - y); return b[b.length >> 1]; };
+  // GPS wanders a metre or two when walking: smooth the walk before taking its direction
+  const smooth = (A, r) => A.map((_, i) => { let e = 0, n = 0, k = 0; for (let j=Math.max(0, i-r); j<=Math.min(A.length-1, i+r); j++){ e += A[j][0]; n += A[j][1]; k++; } return [e/k, n/k]; });
+  for (const sg of segs){ if (sg.length < 6) continue; const P = X.resample(smooth(sg, 4)), st = [];
+    for (let i=0;i<P.length;i++){ const p = P[i], ce = Math.cos(p.hd), cn = -Math.sin(p.hd);   // across, to the right
+      const at = d => W.cellAt(p.e + ce*d, p.n + cn*d);
+      let c = null; for (let k=0; k<=8 && c == null; k++) for (const d of k ? [k*0.5, -k*0.5] : [0]) if (at(d) === 'sidewalk'){ c = d; break; }
+      if (c == null){ st.push(null); continue; }
+      let a = c, b = c, miss = 0; for (let d=c-0.5; d>=c-6; d-=0.5){ if (at(d) === 'sidewalk'){ a = d; miss = 0; } else if (++miss > 1) break; }
+      miss = 0; for (let d=c+0.5; d<=c+6; d+=0.5){ if (at(d) === 'sidewalk'){ b = d; miss = 0; } else if (++miss > 1) break; }
+      st.push({i, s: p.s, a: a - 0.25, b: b + 0.25}); }
+    // smooth both edges (median of 7): a sidewalk keeps its width; an odd station is a driveway or a stray cell
+    const sm = st.map((q, k) => { if (!q) return null; const nb = st.slice(Math.max(0, k-3), k+4).filter(Boolean); if (nb.length < 3) return null;
+      const a = med(nb.map(x => x.a)), b = med(nb.map(x => x.b)); return b - a < 0.8 ? null : {...q, a, b: Math.min(b, a + 4)}; });
+    let run = [];
+    const flush = () => { if (run.length >= 6 && run[run.length-1].s - run[0].s >= 6){
+        // one width for the run (sidewalks are built to a standard width), the centre smoothed, and straight
+        // where it runs straight: slabs in a clean line, not following every wobble of the GPS
+        const ws = run.map(q => q.b - q.a).sort((x, y) => x - y), wd = Math.max(1.2, Math.min(2.2, ws[Math.floor(ws.length*0.3)]));   // GPS smear only ever widens it
+        let C = smooth(run.map(q => { const p = P[q.i], ce = Math.cos(p.hd), cn = -Math.sin(p.hd), m = (q.a + q.b)/2; return [p.e + ce*m, p.n + cn*m]; }), 6);
+        const pts = WALK_straighten(C), w = new Array(pts.length/2).fill(+wd.toFixed(2));
+        out.push({id: 'S' + (W.nextId++), side: 'walk', pts, w, curb: 0, len: Math.round(run[run.length-1].s - run[0].s)}); } run = []; };
+    for (const q of sm){ if (!q){ flush(); continue; } const l = run[run.length-1]; if (l && (q.s - l.s > 4 || Math.abs((q.a + q.b) - (l.a + l.b)) > 3)) flush(); run.push(q); }
+    flush(); }
+  const near = (a) => out.some(b => { for (let i=0;i<b.pts.length;i+=8) if (Math.hypot(b.pts[i] - a.pts[0], b.pts[i+1] - a.pts[1]) < 15) return true; return false; });
+  W.sidewalks = W.sidewalks.filter(a => !near(a)).concat(out); W.dirty.sidewalks = true; return W.sidewalks;
+}
 
 // ---- dividers between the two directions (and barriers along the road edge) ----
 // W.bar: where walls / barriers meet the ground (0.5 m grid). After a drive, each side of the route is searched for
@@ -292,6 +336,51 @@ W.findDividers = () => {
   W.dividers = W.dividers.filter(a => !near(a)).concat(out); W.dirty.dividers = true; return W.dividers;
 };
 
+// Walking round a cul-de-sac you usually cover only part of the bulb, on the sidewalk outside its curb. A steady
+// turn of 70°+ on a circle of 8-25 m with road on the inside is a bulb: the curb circle is where the sidewalk
+// starts on the way out from the centre, and the rest of the circle is filled in (it's round by design).
+W.findWalkBulbs = () => {
+  const P = W.path, out = []; if (P.length < 12) return out;
+  const sm = P.map((_, i) => { let e = 0, n = 0, k = 0; for (let j=Math.max(0, i-3); j<=Math.min(P.length-1, i+3); j++){ e += P[j][0]; n += P[j][1]; k++; } return [e/k, n/k]; });
+  const fit = pts => { let mx=0, my=0; for (const p of pts){ mx+=p[0]; my+=p[1]; } mx/=pts.length; my/=pts.length;
+    let suu=0,svv=0,suv=0,suuu=0,svvv=0,suvv=0,svuu=0;
+    for (const p of pts){ const u=p[0]-mx, v=p[1]-my; suu+=u*u; svv+=v*v; suv+=u*v; suuu+=u*u*u; svvv+=v*v*v; suvv+=u*v*v; svuu+=v*u*u; }
+    const det = suu*svv - suv*suv; if (Math.abs(det) < 1e-6) return null;
+    const bu = (suuu+suvv)/2, bv = (svvv+svuu)/2, uc = (bu*svv - bv*suv)/det, vc = (suu*bv - suv*bu)/det, e = mx+uc, n = my+vc;
+    const d = pts.map(p => Math.hypot(p[0]-e, p[1]-n)), r = d.reduce((a, b) => a + b, 0)/d.length, sd = Math.sqrt(d.reduce((a, x) => a + (x-r)**2, 0)/d.length);
+    return {e, n, r, sd}; };
+  const hd = (a, b) => Math.atan2(b[0]-a[0], b[1]-a[1]);
+  for (let i=0; i<sm.length-8; i++){
+    let turn = 0, len = 0, j = i + 1, best = null;
+    for (; j<sm.length-1 && len < 90; j++){
+      const t = Math.atan2(Math.sin(hd(sm[j], sm[j+1]) - hd(sm[j-1], sm[j])), Math.cos(hd(sm[j], sm[j+1]) - hd(sm[j-1], sm[j])));
+      if (Math.abs(t) > 0.8) break;   // a sharp corner, not a bulb
+      turn += t; len += Math.hypot(sm[j][0]-sm[j-1][0], sm[j][1]-sm[j-1][1]);
+      if (Math.abs(turn) >= 1.2 && len >= 12){ const c = fit(sm.slice(i, j+1));
+        if (c && c.r >= 8 && c.r <= 25 && c.sd < Math.max(0.8, c.r*0.07) && len >= Math.abs(turn)*c.r*0.7) best = {c, j, turn}; } }
+    if (!best) continue;
+    const {c} = best, pts = sm.slice(i, best.j + 1);
+    // road on the inside, and the curb: walk in from each point toward the centre until the sidewalk ends
+    let road = 0, seen = 0; const rc = [];
+    for (const p of pts){ const de = (c.e - p[0])/c.r, dn = (c.n - p[1])/c.r; let edge = null;
+      for (let d=0; d<=Math.min(8, c.r - 2); d+=0.5){ const t = W.cellAt(p[0] + de*d, p[1] + dn*d); if (t === 'sidewalk') edge = d + 0.25; else if (edge != null && t) break; }
+      for (let d=3; d<=Math.min(12, c.r - 1); d+=1){ const t = W.cellAt(p[0] + de*d, p[1] + dn*d); if (t){ seen++; if (t === 'road') road++; } }
+      if (edge != null) rc.push(c.r - edge); }
+    // the road must be seen inside the turn: round a street corner the road is outside it and a yard is inside
+    if (seen < 4 || road < seen*0.6){ i = best.j; continue; }
+    const r = rc.length >= 4 ? rc.sort((a, b) => a - b)[rc.length >> 1] : c.r - 1.5;
+    const a0 = Math.atan2(pts[0][0] - c.e, pts[0][1] - c.n), turnDir = Math.sign(best.turn);
+    out.push({e: c.e, n: c.n, r: Math.max(6, r), a0, span: Math.abs(best.turn), dir: turnDir, walk: true});
+    i = best.j;
+  }
+  return out;
+};
+// curb ring for a bulb: the part walked past is solid; the rest (inferred, it's a circle) is flagged as such
+W.bulbCurb = (b) => { const pts = [], inf = []; const K = 96;
+  for (let k=0;k<=K;k++){ const a = b.a0 + b.dir*k/K*Math.PI*2, rel = k/K*Math.PI*2;
+    pts.push(+(b.e + Math.sin(a)*b.r).toFixed(2), +(b.n + Math.cos(a)*b.r).toFixed(2)); inf.push(rel > b.span + 0.15 && rel < Math.PI*2 - 0.15 ? 1 : 0); }
+  return {pts, inf, paint: null, curb: true, yellow: false, dashed: false, grid: true, bulb: true}; };
+
 // Cul-de-sacs: the route loops around a bulb at the end of a street (driving or walking). Fit a circle to the
 // loop; the paved bulb is that circle grown by about half a road width.
 W.findCulDeSacs = () => {
@@ -320,6 +409,7 @@ W.findCulDeSacs = () => {
     if (!out.some(o => Math.hypot(o.e-c.e, o.n-c.n) < o.r)) out.push(c);
     i = j;
   }
+  for (const b of (W.walkBulbs || [])) if (!out.some(o => Math.hypot(o.e-b.e, o.n-b.n) < o.r)) out.push(b);
   W.culs = out; return out;
 };
 
@@ -457,7 +547,7 @@ W.geojson = () => {
   for (const m of W.findMedians()) F.push({type:'Feature',properties:{kind:'median', fill:m.fills.join(' + '), area_m2:Math.round(m.area), trees:m.trees, island_circle:m.round},geometry:{type:'Point',coordinates:ll(m.e,m.n)}});
   // lane markings: one line per painted marking; observed and inferred stretches are separate features
   for (const L of W.lines){ const n=L.pts.length/2; let run=null;
-    const push=()=>{ if(run && run.c.length>1) F.push({type:'Feature',properties:{kind:'lane marking', color:L.yellow?'yellow':'white', style:L.dashed?'dashed':'solid', inferred:!!run.inf, inferred_as:run.inf?(L.inferred||'gap fill'):null, confidence:L.conf, evidence:L.ev, in_intersection_guide:!!L.guide},geometry:{type:'LineString',coordinates:run.c}}); };
+    const push=()=>{ if(run && run.c.length>1) F.push({type:'Feature',properties:{kind:L.curb?'curb':'lane marking', color:L.curb?null:(L.yellow?'yellow':'white'), style:L.curb?'curb edge (no paint)':(L.dashed?'dashed':'solid'), inferred:!!run.inf, inferred_as:run.inf?(L.inferred||'gap fill'):null, confidence:L.conf, evidence:L.ev, in_intersection_guide:!!L.guide},geometry:{type:'LineString',coordinates:run.c}}); };
     for (let i=0;i<n;i++){ const inf=!!(L.inf&&L.inf[i]); if(!run||run.inf!==inf){ const keep=run&&run.c.length?run.c[run.c.length-1]:null; push(); run={inf,c:keep?[keep]:[]}; } run.c.push(ll(L.pts[i*2],L.pts[i*2+1])); }
     push(); }
   for (const k of W.marks) F.push({type:'Feature',properties:{kind:'road marking', marking:k.kind, direction:k.sub||null, text:k.text||null, color:k.yellow?'yellow':'white', length_m:k.ls, width_m:k.ld, heading_deg:Math.round(((k.hd*180/Math.PI)%360+360)%360)},geometry:{type:'Point',coordinates:ll(k.e,k.n)}});

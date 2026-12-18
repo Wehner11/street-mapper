@@ -10,7 +10,7 @@ let dvGroup, swGroup, ixGroup, markGroup, lineGroup, tileGroup, terrain, groundT
 const TER = {size: 360, step: 3, cx: 0, cn: 0, res: 0.25};
 const UP = (e,n) => W.elev(e,n) * M.exag;
 const pos = {e:0, n:0, hd:0};
-const COL = {road:'#465059', sidewalk:'#e9f1ee', grass:'#3f9a4c', mulch:'#7a4c2c', rock:'#8d8b86', plants:'#1d7a3f'};
+const COL = {road:'#465059', sidewalk:'#cdb994', grass:'#3f9a4c', mulch:'#7a4c2c', rock:'#8d8b86', plants:'#1d7a3f'};
 
 // ---- terrain shader: height-tinted green ground, contour lines, a fine grid, and the painted map layer ----
 const terrainMat = () => new THREE.ShaderMaterial({
@@ -168,8 +168,8 @@ function paintGround(){
   cctx.globalAlpha = 1;
   gctx.imageSmoothingEnabled = true; gctx.imageSmoothingQuality = 'high';
   gctx.drawImage(ccan, 0, 0, px, px);
-  // curb edges: sidewalk cells next to road get a bright rim
-  gctx.globalAlpha = 1; gctx.fillStyle = '#ffffff';
+  // curb edges: sidewalk cells next to road get a grey concrete rim (a curb, not paint)
+  gctx.globalAlpha = 1; gctx.fillStyle = '#9da29c';
   for (const [key,v] of W.cells){
     if (W.cellType(v)!=='sidewalk') continue;
     const [i,j] = key.split(',').map(Number);
@@ -199,9 +199,9 @@ function paintGround(){
       if (!set.has(i+','+(j-1))) { gctx.beginPath(); gctx.moveTo(x,y+cs); gctx.lineTo(x+cs,y+cs); gctx.stroke(); }
     }
   }
-  // cul-de-sac bulbs
-  gctx.strokeStyle = '#e9f1ee'; gctx.lineWidth = 2; gctx.globalAlpha = 0.8;
-  for (const c of W.findCulDeSacs()){ gctx.beginPath(); gctx.arc((c.e - x0)*k, (n1 - c.n)*k, c.r*k, 0, Math.PI*2); gctx.stroke(); }
+  // cul-de-sac bulbs: the round end of the street is paved, edge to edge (its curb is drawn as a raised curb line)
+  gctx.fillStyle = COL.road; gctx.globalAlpha = 0.85;
+  for (const c of W.findCulDeSacs()){ gctx.beginPath(); gctx.arc((c.e - x0)*k, (n1 - c.n)*k, c.r*k, 0, Math.PI*2); gctx.fill(); }
   gctx.globalAlpha = 1;
   groundTex.needsUpdate = true;
   rebuildMedianLabels();
@@ -485,21 +485,22 @@ function rebuildMedianLabels(){
 // ---- lane markings: clean ribbons along each marking's polyline; dashed ones only where the paint is ----
 const LMAT = {};
 function lineMat(yellow, inf){ const k = (yellow?'y':'w') + (inf?'i':'o'); if (!LMAT[k]) LMAT[k] = new THREE.MeshBasicMaterial({color: yellow ? 0xffd23c : 0xffffff, transparent: true, opacity: inf ? 0.42 : 1, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4}); return LMAT[k]; }
+const CURBMAT = new THREE.MeshBasicMaterial({color: 0xaeb3ad, side: THREE.DoubleSide});   // curb: the road's concrete edge (no paint)
 function rebuildLines(){
   while (lineGroup.children.length){ const c = lineGroup.children.pop(); c.geometry.dispose(); }
   const buf = {};
   const add = (L, run) => {
-    if (run.length < 2) return; const key = (L.yellow?'y':'w') + (run.inf?'i':'o'), B = buf[key] || (buf[key] = {v:[], idx:[]});
-    const half = L.yellow && !L.dashed ? 0.11 : 0.08, base = B.v.length/3, P = run.p;
+    if (run.length < 2) return; const key = (L.curb ? 'c' : L.yellow?'y':'w') + (run.inf?'i':'o'), B = buf[key] || (buf[key] = {v:[], idx:[]});
+    const half = L.curb ? 0.15 : L.yellow && !L.dashed ? 0.11 : 0.08, base = B.v.length/3, P = run.p, lift = L.curb ? 0.16 : 0;
     for (let i=0;i<P.length;i++){ const a = P[Math.max(0,i-1)], b = P[Math.min(P.length-1,i+1)]; let de = b[0]-a[0], dn = b[1]-a[1]; const l = Math.hypot(de,dn)||1; de/=l; dn/=l;
-      const y = UP(P[i][0], P[i][1]) + 0.09, re = dn*half, rn = -de*half;
+      const y = UP(P[i][0], P[i][1]) + 0.09 + lift, re = dn*half, rn = -de*half;
       B.v.push(P[i][0]-re, y, -(P[i][1]-rn), P[i][0]+re, y, -(P[i][1]+rn)); }
     for (let i=0;i<P.length-1;i++){ const q = base + i*2; B.idx.push(q, q+1, q+2, q+1, q+3, q+2); }
   };
   for (const L of W.lines){
     const n = L.pts.length/2; let run = null;
     for (let i=0;i<n;i++){
-      const inf = !!(L.inf && L.inf[i]), on = (!L.paint || L.paint[i] !== 0) && (M.inferred || !inf), pt = [L.pts[i*2], L.pts[i*2+1]];
+      const inf = !!(L.inf && L.inf[i]), on = (L.curb || !L.paint || L.paint[i] !== 0) && (M.inferred || !inf), pt = [L.pts[i*2], L.pts[i*2+1]];
       if (!on){ if (run) add(L, run); run = null; continue; }
       if (run && run.inf !== inf){ run.p.push(pt); add(L, run); run = null; }
       if (!run) run = {inf, p: []};
@@ -509,7 +510,7 @@ function rebuildLines(){
   }
   for (const key in buf){ const B = buf[key]; if (!B.idx.length) continue;
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(B.v, 3)); g.setIndex(B.idx);
-    const m = new THREE.Mesh(g, lineMat(key[0]==='y', key[1]==='i')); m.renderOrder = 3; lineGroup.add(m); }
+    const m = new THREE.Mesh(g, key[0]==='c' ? CURBMAT : lineMat(key[0]==='y', key[1]==='i')); m.renderOrder = 3; lineGroup.add(m); }
 }
 // ---- painted road markings: arrows, stop lines, crosswalks, hatched areas as clean paint; words and shields as painted decals ----
 // Shapes are laid out in the marking's own frame: a = metres across (right +), b = metres along (ahead +).
@@ -574,27 +575,34 @@ function rebuildMarks(){
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(B.v, 3)); g.setIndex(B.idx);
     const m = new THREE.Mesh(g, lineMat(key === 'y', false)); m.renderOrder = 4; markGroup.add(m); }
 }
-// ---- sidewalks: a raised concrete strip (15 cm) with its curb face toward the road ----
-const SWMAT = {top: new THREE.MeshLambertMaterial({color: 0xc9ccc6}), face: new THREE.MeshLambertMaterial({color: 0x9a9d97})};
+const SWMAT = {top: new THREE.MeshLambertMaterial({color: 0xa88f68}), face: new THREE.MeshLambertMaterial({color: 0x7d6a4c}), joint: new THREE.MeshBasicMaterial({color: 0x6e5d43})};
+// ---- sidewalks: tan concrete slabs, raised 15 cm, with a curb face toward the road and a joint every 1.5 m ----
 function rebuildSidewalks(){
   while (swGroup.children.length){ const c = swGroup.children.pop(); c.geometry.dispose(); }
-  const top = [], ti = [], face = [], fi = [];
-  for (const w of (W.sidewalks || [])){ const n = w.pts.length/2; if (n < 2) continue; const base = top.length/3, fb = face.length/3;
+  const top = [], ti = [], face = [], fi = [], jv = [], ji = [];
+  const quadFace = (p, q, yp, yq) => { const f = face.length/3; face.push(p[0], yp, -p[1], q[0], yq, -q[1], p[0], yp - 0.17, -p[1], q[0], yq - 0.17, -q[1]); fi.push(f, f+2, f+1, f+1, f+2, f+3); };
+  for (const w of (W.sidewalks || [])){ const n = w.pts.length/2; if (n < 2) continue; const base = top.length/3; let prev = null, sAcc = 0, nextJ = 1.5;
     for (let i=0;i<n;i++){ const a = Math.max(0, i-1), b = Math.min(n-1, i+1), de = w.pts[b*2] - w.pts[a*2], dn = w.pts[b*2+1] - w.pts[a*2+1], L = Math.hypot(de, dn) || 1;
       const pe = dn/L, pn = -de/L, hw = (w.w[i] || 1.5)/2, e = w.pts[i*2], nn = w.pts[i*2+1];
       const l = [e - pe*hw, nn - pn*hw], r = [e + pe*hw, nn + pn*hw], yl = UP(l[0], l[1]) + 0.15, yr = UP(r[0], r[1]) + 0.15;
       top.push(l[0], yl, -l[1], r[0], yr, -r[1]);
-      // curb face: on the road side (right-of-route sidewalks have the road on their left, and the other way round)
-      const c = w.side === 'right' ? l : r, yc = w.side === 'right' ? yl : yr; face.push(c[0], yc, -c[1], c[0], yc - 0.17, -c[1]);
-      if (i){ const k = base + i*2; ti.push(k-2, k, k-1, k-1, k, k+1); const f = fb + i*2; fi.push(f-2, f, f-1, f-1, f, f+1); } } }
+      if (i){ const k = base + i*2; ti.push(k-2, k, k-1, k-1, k, k+1);
+        // curb faces: toward the road for a sidewalk seen from the car; both edges for the one you walked
+        if (w.side !== 'right') quadFace(prev.r, r, prev.yr, yr);
+        if (w.side !== 'left') quadFace(prev.l, l, prev.yl, yl);
+        sAcc += Math.hypot(e - w.pts[(i-1)*2], nn - w.pts[(i-1)*2+1]);
+        if (sAcc >= nextJ){ nextJ += 1.5; const j = jv.length/3, dd = 0.03; const ue = de/L, un = dn/L;
+          jv.push(l[0] - ue*dd, yl + 0.005, -(l[1] - un*dd), r[0] - ue*dd, yr + 0.005, -(r[1] - un*dd), l[0] + ue*dd, yl + 0.005, -(l[1] + un*dd), r[0] + ue*dd, yr + 0.005, -(r[1] + un*dd));
+          ji.push(j, j+2, j+1, j+1, j+2, j+3); } }
+      prev = {l, r, yl, yr}; } }
   const mk = (v, idx, mat) => { if (!idx.length) return; const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(v, 3)); g.setIndex(idx); g.computeVertexNormals();
     const m = new THREE.Mesh(g, mat); m.material.side = THREE.DoubleSide; swGroup.add(m); };
-  mk(top, ti, SWMAT.top); mk(face, fi, SWMAT.face);
+  mk(top, ti, SWMAT.top); mk(face, fi, SWMAT.face); mk(jv, ji, SWMAT.joint);
 }
 // ---- dividers: concrete (Jersey) barriers swept along their line; raised medians as a curbed strip in their fill ----
 const DVMAT = {conc: new THREE.MeshLambertMaterial({color: 0xb9bbb5, side: THREE.DoubleSide}), curb: new THREE.MeshLambertMaterial({color: 0xd6d8d2, side: THREE.DoubleSide}),
   grass: new THREE.MeshLambertMaterial({color: 0x4f9a46, side: THREE.DoubleSide}), plants: new THREE.MeshLambertMaterial({color: 0x2f7a3c, side: THREE.DoubleSide}),
-  mulch: new THREE.MeshLambertMaterial({color: 0x7a5236, side: THREE.DoubleSide}), rock: new THREE.MeshLambertMaterial({color: 0x9a978f, side: THREE.DoubleSide}), sidewalk: new THREE.MeshLambertMaterial({color: 0xc9ccc6, side: THREE.DoubleSide})};
+  mulch: new THREE.MeshLambertMaterial({color: 0x7a5236, side: THREE.DoubleSide}), rock: new THREE.MeshLambertMaterial({color: 0x9a978f, side: THREE.DoubleSide}), sidewalk: new THREE.MeshLambertMaterial({color: 0xcdb995, side: THREE.DoubleSide})};
 // Jersey barrier cross-section (across, up), 0.6 m base, 0.81 m tall
 const JERSEY = [[-0.3,0], [-0.3,0.08], [-0.2,0.25], [-0.08,0.81], [0.08,0.81], [0.2,0.25], [0.3,0.08], [0.3,0]];
 function sweep(pts, prof, widthAt){
