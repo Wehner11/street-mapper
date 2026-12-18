@@ -305,7 +305,10 @@ function laneLoop(){
     const dots = V.lanes(video, S.seg, cam, pose, set.mode==='walk' ? 18 : 28), pts = [];
     const lanes = V.fitLanes(dots), inLane = new Set();
     for (const L of lanes) if (L.pts && L.seen === lanes[0]?.seen) for (const d of L.pts) inLane.add(d);
-    if (S.fix){ const w = V.night.on ? 0.7 : 1;
+    // at speed each spot is seen only a few times, so each sighting counts more
+    if (S.fix){ const w = (V.night.on ? 0.7 : 1) * Math.min(4, Math.max(1, (S.speed||0)/6));
+      // the ground right under the car is road — you're driving on it
+      if (set.mode==='car' && (S.speed||0) > 3) for (let f=0.5; f<=4; f+=0.5) for (let r=-1; r<=1; r+=0.5){ const p = toWorld({fwd:f, right:r}, base); W.voteGround(p.e, p.n, 'road', 0.5); }
       for (const d of dots){ const p = toWorld(d.gp, base), k = inLane.has(d) ? 1 : 0.25;   // stray specks count much less
         W.voteLane(p.e, p.n, d.yellow, k*w/(1+d.gp.dist/10)); if (k===1 && pts.length<120) pts.push([p.e,p.n,0.06, 1, d.yellow?0.82:1, d.yellow?0.24:1]); } }
     if (pts.length) M3.addPoints(pts);
@@ -323,7 +326,9 @@ function integrate(r, cam, pose, base, canMap){
       const c = V.CLASSES[lab[y*MW+x]]; if (!c || c.kind!=='ground') continue;
       if (V.inGlare((x+0.5)*sx, (y+0.5)*sy, cam)) continue;
       const gp = V.toGround((x+0.5)*sx, (y+0.5)*sy, cam, pose, maxG); if (!gp) continue;
-      const w = toWorld(gp, base), fillK = night && c.g!=='road' && c.g!=='sidewalk' ? 0.25 : 1; W.voteGround(w.e, w.n, c.g, wN*fillK/(1+gp.dist/4));
+      // from a car, shiny asphalt (and the hood's reflection) looks like "water" to the AI: near the car it's road
+      let g = c.g; if (set.mode!=='walk' && g==='water' && gp.dist < 20) g = 'road';
+      const w = toWorld(gp, base), fillK = night && g!=='road' && g!=='sidewalk' ? 0.25 : 1; W.voteGround(w.e, w.n, g, wN*fillK/(1+gp.dist/4));
       if ((x+y)%4===1) { const k = rgb(c.col), j = gp.dist*0.03; pts.push([w.e+(Math.random()-0.5)*j*4, w.n+(Math.random()-0.5)*j*4, 0.06, k[0]*0.55, k[1]*0.55, k[2]*0.55]); }
     }
   }
@@ -620,17 +625,20 @@ function renderCounts(force){
 
 // ---------- recording for Claude: snapshots + numbers, exported as one file to upload in chat ----------
 const REC = (() => {
-  const R = {on:false, frames:[], fixes:[], errors:[], t0:0, last:0};
+  // On by default: always keeps the latest snapshots, saved on the phone so a page reload doesn't lose them.
+  const R = {on:true, frames:[], fixes:[], errors:[], t0:Date.now(), last:0};
+  W.kvGet('rec').then(d => { if (d && d.frames && !R.frames.length){ R.frames = d.frames; R.fixes = d.fixes||[]; R.errors = d.errors||[]; } });
   const tc = document.createElement('canvas'), tg = tc.getContext('2d');
   const enc = (lab) => { let out='', prev=-1, n=0; for (let i=0;i<=lab.length;i++){ const v = i<lab.length?lab[i]:-2; if (v===prev && n<999) n++; else { if (prev>=0) out += prev.toString(36)+'.'+n.toString(36)+','; prev=v; n=1; } } return out; };
   const shot = () => { const vw=video.videoWidth, vh=video.videoHeight, k=320/Math.max(vw,vh); tc.width=Math.round(vw*k); tc.height=Math.round(vh*k); tg.drawImage(video,0,0,tc.width,tc.height); return tc.toDataURL('image/jpeg',0.62); };
   addEventListener('error', e => { if (R.errors.length<50) R.errors.push({t:Date.now(), msg:String(e.message).slice(0,300), at:(e.filename||'').split('/').pop()+':'+e.lineno}); });
   addEventListener('unhandledrejection', e => { if (R.errors.length<50) R.errors.push({t:Date.now(), msg:String(e.reason?.message||e.reason).slice(0,300)}); });
-  R.gps = (f) => { if (R.on && R.fixes.length < 5000) R.fixes.push(f); };
+  R.gps = (f) => { if (!R.on) return; R.fixes.push(f); if (R.fixes.length > 6000) R.fixes.shift(); };
   R.frame = (cam, pose, base) => {
     if (!R.on || !S.seg) return;
     const now = Date.now(), every = set.mode==='walk' ? 2000 : 1000;
-    if (now - R.last < every || R.frames.length >= 300) return; R.last = now;
+    if (now - R.last < every) return; R.last = now;
+    if (R.frames.length >= 300) R.frames.splice(0, R.frames.length - 299);   // keep the most recent
     const ll = W.origin ? W.toLatLon(base.e, base.n) : null, r = S.seg;
     R.frames.push({ t: now - R.t0, mode:set.mode, side:set.mode==='side'?set.side:undefined, source:S.source, videoTime: S.source==='video'? +video.currentTime.toFixed(2) : undefined,
       img: shot(), video:[cam.vw, cam.vh], focal_px:Math.round(cam.f),
@@ -643,9 +651,10 @@ const REC = (() => {
       dets:S.dets.map(d=>({text:d.text, kind:d.kind, box:[d.x,d.y,d.w,d.h].map(Math.round)})),
       laneDots:S.laneDots.length, glare_pct:Math.round(V.glare.frac*100), dash_cut_pct: V.dashV ? Math.round((1-V.dashV/cam.vh)*100) : 0,
       lanes:(S.lanes||[]).map(L=>({offset_m:+L.a.toFixed(2), angle:+L.b.toFixed(3), curve:+L.c.toFixed(4), from_m:+L.f0.toFixed(1), to_m:+L.f1.toFixed(1), yellow:L.yellow, dashed:L.dashed, points:L.n})) });
-    $('recNote').textContent = `Recording: ${R.frames.length} snapshots${R.frames.length>=300?' (full)':''}.`;
+    $('recNote').textContent = `Recording: ${R.frames.length} snapshots (keeps the latest 300).`;
+    if (R.frames.length % 15 === 0) W.kvPut('rec', {frames:R.frames, fixes:R.fixes, errors:R.errors});
   };
-  R.start = () => { R.on = true; R.frames=[]; R.fixes=[]; R.t0 = Date.now(); R.last = 0; };
+  R.start = () => { R.on = true; R.frames=[]; R.fixes=[]; R.t0 = Date.now(); R.last = 0; W.kvPut('rec', null); };
   R.file = () => ({ kind:'street-mapper-debug', version:3, exported:new Date().toString(),
     device:{ua:navigator.userAgent, screen:[screen.width, screen.height], dpr:devicePixelRatio, webgpu:!!navigator.gpu, cores:navigator.hardwareConcurrency||null, memoryGB:navigator.deviceMemory||null},
     settings:set, classes:Object.fromEntries(Object.entries(V.CLASSES).map(([k,c])=>[k,c.name])), maskFormat:'rle = comma list of classId.runLength (base 36), row by row',
@@ -654,9 +663,10 @@ const REC = (() => {
     map:W.serialize() });
   return R;
 })();
+$('rec').textContent='Stop recording'; $('rec').setAttribute('aria-pressed',true);
 $('rec').onclick = e => { e.preventDefault();
   if (REC.on){ REC.on=false; $('rec').textContent='Start recording'; $('rec').setAttribute('aria-pressed',false); $('recNote').textContent=`Stopped with ${REC.frames.length} snapshots. Tap Export for Claude.`; }
-  else { REC.start(); $('rec').textContent='Stop recording'; $('rec').setAttribute('aria-pressed',true); $('recNote').textContent='Recording. Start mapping (or keep mapping) and snapshots will collect here.'; } };
+  else { REC.start(); $('rec').textContent='Stop recording'; $('rec').setAttribute('aria-pressed',true); $('recNote').textContent='Recording again from scratch. Snapshots collect while you map.'; } };
 $('recExp').onclick = async e => { e.preventDefault();
   if (!REC.frames.length && !W.objs.length){ say('Nothing recorded yet. Tap Start recording, then map for a while.'); return; }
   const txt = JSON.stringify(REC.file());

@@ -64,7 +64,7 @@ W.voteLane = (e, n, yellow, wgt) => {
   let v = W.lanes.get(key); if(!v){ v=[0,0]; W.lanes.set(key,v); }
   v[yellow?1:0] += wgt; W.dirty.lanes = true;
 };
-W.laneType = v => (v[0]+v[1] >= 1.5) ? (v[1] > v[0]*0.6 ? 'yellow' : 'white') : null;
+W.laneType = v => (v[0]+v[1] >= 1.0) ? (v[1] > v[0]*0.6 ? 'yellow' : 'white') : null;
 
 // Object sightings: merge into the nearest existing object of the same kind.
 W.sight = (o, e, n, w, h, manual, hd, wgt=1, img=null, imgSize=0) => {
@@ -185,6 +185,8 @@ function idb(){ return new Promise((res,rej)=>{ const r=indexedDB.open(DB,1); r.
 W.serialize = () => ({v:1, lanes:[...W.lanes].map(([k,v])=>[k,[Math.round(v[0]*10)/10,Math.round(v[1]*10)/10]]), origin:W.origin, nextId:W.nextId, objs:W.objs, path:W.path, alts:W.alts,
   cells:[...W.cells].map(([k,v])=>[k, Array.from(v, x=>Math.round(x*10)/10)])});
 W.save = async () => { try{ const db=await idb(); await new Promise((res,rej)=>{const tx=db.transaction(ST,'readwrite'); tx.objectStore(ST).put(W.serialize(),W.key||'walk'); tx.oncomplete=res; tx.onerror=()=>rej(tx.error);}); }catch(e){} };
+W.kvPut = async (k, v) => { try{ const db=await idb(); await new Promise((res,rej)=>{const tx=db.transaction(ST,'readwrite'); tx.objectStore(ST).put(v,k); tx.oncomplete=res; tx.onerror=()=>rej(tx.error);}); }catch(e){} };
+W.kvGet = async (k) => { try{ const db=await idb(); return await new Promise((res,rej)=>{const r=db.transaction(ST).objectStore(ST).get(k); r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error);}); }catch(e){ return null; } };
 W.restore = (d) => {
     W.origin=d.origin; W.nextId=d.nextId||1; W.objs=d.objs||[]; W.path=d.path||[]; W.alts=d.alts||[];
     W.cells=new Map((d.cells||[]).map(([k,v])=>{ const a=new Float32Array(GTYPES.length); a.set(v.slice(0,GTYPES.length)); return [k,a]; })); W.lanes=new Map(d.lanes||[]);
