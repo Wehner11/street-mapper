@@ -248,6 +248,11 @@ V.findGlare = (src, cam, pose, moving) => {
   const d = ggx.getImageData(0,0,GW,GH).data, Y = new Float32Array(N), clip = new Uint8Array(N);
   for (let i=0;i<N;i++){ const r=d[i*4], g=d[i*4+1], b=d[i*4+2]; Y[i]=r*0.3+g*0.59+b*0.11; clip[i] = Math.min(r,g,b) >= 236 ? 1 : 0; }
   if (!gPrev || gPrev.length!==N){ gPrev = Y.slice(); gStat = new Float32Array(N).fill(20); gEdge = new Float32Array(N); gLum = Y.slice(); V.glare.n = 0; }
+  // Stopped (at a light, in traffic)? Then the whole outside view is as still as the dash, and learning
+  // "what stays still" would paint the road as dashboard. Check the upper part of the picture.
+  if (moving && gPrev){ let inf = 0, still = 0;
+    for (let y=0;y<Math.floor(GH*0.55);y++) for (let x=0;x<GW;x++){ const i=y*GW+x; if (gEdge[i] > 4 || gLum[i] > 28){ inf++; if (Math.abs(Y[i]-gPrev[i]) < 1.2) still++; } }
+    V.glare.stopped = inf > 30 && still/inf > 0.75; if (V.glare.stopped) moving = false; }
   let ms = 0;
   for (let y=0;y<GH;y++) for (let x=0;x<GW;x++){
     const i=y*GW+x, e=(x<GW-1 ? Math.abs(Y[i]-Y[i+1]) : 0) + (y<GH-1 ? Math.abs(Y[i]-Y[i+GW]) : Math.abs(Y[i]-Y[i-GW]));
@@ -326,10 +331,10 @@ V.lanes = (src, seg, cam, pose, maxD=30) => {
     // yellow paint is dim in plain brightness; lift it by its red+green strength
     for (let x=0;x<LW;x++){ const p=(y*LW+x)*4, r=d[p], gg=d[p+1], b=d[p+2]; Y[x]=Math.max(r*0.3+gg*0.59+b*0.11, (r+gg)*0.47 - b*0.15); }
     const k = Math.max(2, Math.min(18, Math.round(0.4/mpp)));
-    const row = []; let run = 0, con = 0; const st = V._st || (V._st = {runs:0, width:0, glare:0, seg:0, veh:0});
+    const row = []; let run = 0, con = 0, cr = 0, cg = 0, cb = 0; const st = V._st || (V._st = {runs:0, width:0, glare:0, seg:0, veh:0});
     for (let x=k; x<LW-k; x++){
       const bg = Math.max(Y[x-k], Y[x+k]), T = Math.max(night?10:11, bg*(night?0.3:0.13));
-      if (Y[x]-bg > T){ run++; con += Y[x]-bg; continue; }
+      if (Y[x]-bg > T){ run++; con += Y[x]-bg; const q=(y*LW+x)*4; cr += d[q]; cg += d[q+1]; cb += d[q+2]; continue; }
       if (run>0){
         const wm = run*mpp, xc = x - (run>>1) - 1; st.runs++; if (!(wm >= 0.04 && wm <= 0.8)) st.width++;
         if (wm >= 0.04 && wm <= 0.8){
@@ -345,13 +350,13 @@ V.lanes = (src, seg, cam, pose, maxD=30) => {
             if (ok && V.nearVeh(seg.lab, seg.W, seg.H, mx, my, 1)) ok = false;
           }
           if (ok){
-            const p=(y*LW+xc)*4, r=d[p], gg=d[p+1], b=d[p+2];
+            const r = cr/run, gg = cg/run, b = cb/run;   // the stripe's average colour
             const gp = V.toGround(u, v, cam, pose, maxD);
-            if (gp) row.push({x:xc, y, u, v, gp, yellow: (r+gg)/2 - b > 38 && r > gg*0.75, k, ri: rows.length, con: con/run});
+            if (gp) row.push({x:xc, y, u, v, gp, yellow: b < Math.min(r, gg)*0.72 && Math.max(r, gg) > 20 && r > gg*0.7 && gg > r*(Math.max(r, gg) > 110 ? 0.75 : 0.6), k, ri: rows.length, con: con/run, c: [r|0, gg|0, b|0]});
           }
         }
       }
-      run = 0; con = 0;
+      run = 0; con = 0; cr = cg = cb = 0;
     }
     rows.push(row);
   }
@@ -418,13 +423,14 @@ V.fitLanes = (dots, now=performance.now(), cam=null, pose=null) => {
   // smoothing is by time, not by update count, so running faster doesn't make lines jumpier
   const dt = Math.min(0.5, Math.max(0.005, (now - (prevT||now-140))/1000)); prevT = now;
   const kPos = 1 - Math.exp(-dt/0.18), kDash = 1 - Math.exp(-dt/0.55);
-  const fresh = [];
+  const fresh = [], DROP = V.laneDrop || (V.laneDrop = {short:0, vp:0, par:0, curve:0, faint:0, inner:0});
   if (dots.length >= 4){
     // 1. find the road direction: the angle that makes the points line up into the sharpest columns
     let best = {s:-1, th:0};
     for (let th=-0.45; th<=0.45; th+=0.02){
       const t = Math.tan(th), H = new Map(); let s = 0;
-      for (const p of dots){ const k = Math.round((p.gp.right - p.gp.fwd*t)/0.25); const v=(H.get(k)||0)+1; H.set(k, v); }
+      // dots right in front of the hood count less: that's where reflections and the hood's own edges show up
+      for (const p of dots){ const k = Math.round((p.gp.right - p.gp.fwd*t)/0.25); const v=(H.get(k)||0)+(p.gp.fwd < 6.5 ? 0.35 : 1); H.set(k, v); }
       for (const v of H.values()) s += v*v;
       if (s > best.s) best = {s, th, H};
     }
@@ -440,7 +446,7 @@ V.fitLanes = (dots, now=performance.now(), cam=null, pose=null) => {
       if (pts.length < 4) continue;
       // 3. least squares fit (curve only when the line is long enough to show one)
       let f0=1e9, f1=-1e9; for (const p of pts){ f0=Math.min(f0,p.gp.fwd); f1=Math.max(f1,p.gp.fwd); }
-      if (f1 - f0 < 2.5) continue;                     // a lane line runs along the road, not a speck or a crosswalk bar
+      if (f1 - f0 < 2.5){ DROP.short++; continue; }                     // a lane line runs along the road, not a speck or a crosswalk bar
       const quad = f1 - f0 > 14 && pts.length >= 10;
       const fit = lsq(pts.map(p=>p.gp.fwd), pts.map(p=>p.gp.right), quad ? 2 : 1);
       if (!fit) continue;
@@ -456,7 +462,7 @@ V.fitLanes = (dots, now=performance.now(), cam=null, pose=null) => {
         pf = q.gp.fwd; pr = q.ri;
       }
       paint.push([s0, pf]);
-      const yellow = pts.filter(p=>p.yellow).length > pts.length*0.5;
+      const yellow = pts.filter(p=>p.yellow).length > pts.length*0.4;
       // Coverage: step along the fitted line from 5 to 18 m; at every spot the camera can actually see
       // (in frame, not under the dash or glare) ask "was paint found here?". Solid ≈ 0.9+, dashed ≈ 0.3–0.6.
       let seen = 0, covered = 0;
@@ -484,24 +490,26 @@ V.fitLanes = (dots, now=performance.now(), cam=null, pose=null) => {
       const p1 = V.project(5, L.a + L.b*5 + L.c*25, cam, pose), p2 = V.project(14, L.a + L.b*14 + L.c*196, cam, pose);
       if (!p1 || !p2 || Math.abs(p2.v - p1.v) < 2) continue;
       const uh = p1.u + (p2.u - p1.u)*(hv - p1.v)/(p2.v - p1.v);
-      if (Math.abs(uh - V.vpU) > cam.vw*0.18) fresh.splice(i,1); } }
+      if (Math.abs(uh - V.vpU) > cam.vw*0.18){ fresh.splice(i,1); DROP.vp++; } } }
   // 3b. real lane lines run side by side: drop any "line" that isn't parallel to the best one
   //     (reflections on the windshield, cracks and tar seams cut across at odd angles and curves)
   if (fresh.length > 1){
-    const ref = fresh.reduce((a,b)=> b.n > a.n ? b : a);
+    // the reference is the line with the most support along the most length (a fake near-hood line is short)
+    const sc = L => L.n * Math.min(20, L.f1 - L.f0), ref = fresh.reduce((a,b)=> sc(b) > sc(a) ? b : a);
+    const tolB = V.vpU != null && V.vpCheck !== false ? 0.08 : 0.045;   // the vanishing-point test already did most of this job
     for (let i=fresh.length-1;i>=0;i--){ const L = fresh[i]; if (L===ref) continue;
-      if (Math.abs(L.b-ref.b) > 0.045 || Math.abs(L.c-ref.c) > 0.003) fresh.splice(i,1); }
+      if (Math.abs(L.b-ref.b) > tolB || Math.abs(L.c-ref.c) > 0.004){ fresh.splice(i,1); DROP.par++; } }
   }
-  for (let i=fresh.length-1;i>=0;i--) if (Math.abs(fresh[i].c) > 0.012) fresh.splice(i,1);
+  for (let i=fresh.length-1;i>=0;i--) if (Math.abs(fresh[i].c) > 0.012){ fresh.splice(i,1); DROP.curve++; }
   // faint ghosts: a reflection of the dash or a tar seam is much dimmer than the real paint beside it
   if (fresh.length > 1){ const top = Math.max(...fresh.map(L=>L.con||0));
-    for (let i=fresh.length-1;i>=0;i--) if ((fresh[i].con||0) < top*(V.night.on ? 0.33 : 0.22)) fresh.splice(i,1); }   // tighter than any highway or street bend
+    for (let i=fresh.length-1;i>=0;i--) if ((fresh[i].con||0) < top*(V.night.on ? 0.33 : 0.22)*(fresh[i].yellow ? 0.5 : 1)){ fresh.splice(i,1); DROP.faint++; } }   // yellow paint is darker than white   // tighter than any highway or street bend
   // nothing is painted inside a lane: a short line sitting between two long lines one lane apart is
   // a hood reflection, a crack or a skid mark
   { const longL = fresh.filter(L => L.f1 - L.f0 > 10).sort((x,y)=>x.a-y.a);
     for (let i=fresh.length-1;i>=0;i--){ const L = fresh[i]; if (L.f1 - L.f0 > 10) continue;
       for (let j=0;j+1<longL.length;j++){ const l=longL[j], r=longL[j+1];
-        if (r.a - l.a < 5 && L.a > l.a + 0.6 && L.a < r.a - 0.6){ fresh.splice(i,1); break; } } } }
+        if (r.a - l.a < 5 && L.a > l.a + 0.6 && L.a < r.a - 0.6){ fresh.splice(i,1); DROP.inner++; break; } } } }
   // 4. match to last frame's lines and blend; keep a line alive briefly if it's missed
   const next = [];
   for (const L of fresh){

@@ -267,7 +267,9 @@ function findDash(r, cam){
         let g = 0; for (let j=yy; j>yy-4 && j>=0; j--){ const k = V.CLASSES[lab[j*MW+mx]]; if (k && k.kind==='ground') g++; }
         if (g >= 3) gb = (MH-1-yy)/MH; } }
     S.dashG[i] = S.dashG[i]*0.8 + gb*0.2;                         // must hold for a while, not one frame
+    // your hood is there all the time; a car crossing right in front is gone in a second or two
     want[i] = Math.min(0.65, Math.max(still, band, Math.min(S.dashG[i], gb)));
+    if (i % 4 === 0){ (V._cues = V._cues || {})[i/4] = [+still.toFixed(2), +band.toFixed(2), +gb.toFixed(2), +S.dashG[i].toFixed(2), groundCue?1:0]; }
     pil[i] = still > 0.55 ? 1 : 0;                                   // frozen nearly top to bottom: a windshield pillar or the mount
   }
   // pillars: ignore those strips completely, and carry the dash edge across underneath them from the neighbours
