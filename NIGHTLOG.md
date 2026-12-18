@@ -50,3 +50,23 @@ video mode in a headless browser (same code as the phone).
 ### Phone on the dash called a "Sign"
 - Signs that stay in the same spot of the picture while driving (real signs drift past) and anything sitting
   on the dash edge are no longer signs.
+
+### Later in the night
+- **Yellow lines at night.** Yellow is now judged by the stripe's average colour (little blue compared with red
+  and green), so dim yellow paint close to the truck counts. The yellow centre line went from ~50% of its
+  dots recognised as yellow to 80–95%; white lines stay at 0%. Yellow mapped on the night clip: 45 m → 283 m.
+- **Lane line choice.** Dots right in front of the hood count less (reflections live there); the longest,
+  best-supported line is the reference for "parallel"; yellow lines aren't dropped as "too faint" (yellow paint
+  is darker than white).
+- **Stopped at a light.** When the whole outside view stands still, the dash detector stops learning
+  (otherwise the road ahead looked like dashboard).
+- **Daylight cab view: own lane found 38% → 81% of the time.** By day the cab (dash, pillars, roof) is much
+  darker than the road and sky, so it's traced as the dashboard/pillars directly. Gauges and phone screens
+  are small bright gaps that don't break the trace.
+- **Road surface.** Between two lane lines one lane apart is road, even when the scene AI can't tell at night.
+  Road mapped on the night clip: 10 m² → 570 m².
+- **Camera at 1080p** so signs have enough pixels to read (a speed limit sign at 30 m goes from 18 px to 27 px
+  wide). The object detector still gets a small copy, so it's no slower.
+- **Your own cab** filling the whole picture is no longer reported as a truck ahead.
+- Note: signs in the test video are only 5–15 px (it's 360p), so sign reading was tested on drawn signs
+  (speed limit 60 px tall → "Speed limit 65", guide sign → "Exit 182 · Castle Rock", 0.2–0.6 s each).
