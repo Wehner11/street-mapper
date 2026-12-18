@@ -317,9 +317,10 @@ function tlightModel(g, ob){
     const visor = box(0.3, 0.04, 0.16, MAT.tl, vert ? up - off + 0.14 : up + 0.14); visor.position.z = -0.2; if (!vert) visor.position.x = off; g.add(visor);
   }
   if (I.mount === 'mast arm'){
-    // the pole stands at the roadside to your right; the arm reaches out over the lanes to the light
-    const arm = Math.max(3, Math.min(12, I.arm || 6));
-    const pole = cyl(0.16, up + 1, MAT.pole); pole.position.x = -arm; g.add(pole);
+    // the pole stands at the roadside to your right; the arm reaches out over the lanes to the light.
+    // Several heads on one arm share one pole and one arm: the head furthest out draws them.
+    const sh = ob.share, arm = sh ? sh.arm : Math.max(3, Math.min(12, I.arm || 6));
+    if (!sh || sh.owner){ const pole = cyl(0.16, up + 1, MAT.pole); pole.position.x = -arm; g.add(pole); }
     const a = box(arm, 0.12, 0.12, MAT.pole, up + (vert ? hl/2 : hw/2) + 0.1); a.position.x = -arm/2; g.add(a);
     const hang = box(0.05, 0.25, 0.05, MAT.pole, up + (vert ? hl/2 : hw/2)); g.add(hang);
   } else g.add(cyl(0.1, up - (vert ? hl/2 : hw/2), MAT.pole));
@@ -401,13 +402,26 @@ function armAttach(all){
       out.set(S.id, best); } }
   return out;
 }
+// Signal heads facing the same way within 14 m of each other across the road hang from one mast arm.
+function shareArms(all){
+  const L = all.filter(o => o.o === 'tlight' && o.info && o.info.mount === 'mast arm'), used = new Set();
+  for (const o of L) o.share = null;
+  for (const a of L){ if (used.has(a)) continue; const hd = a.hd || 0, ce = Math.cos(hd), cn = Math.sin(hd);
+    // position along the arm (towards the pole = +) and along the road
+    const g = L.filter(b => !used.has(b) && Math.abs(((b.hd||0) - hd + Math.PI*3) % (Math.PI*2) - Math.PI) < 0.35 && Math.abs((b.e-a.e)*cn + (b.n-a.n)*ce) < 3 && Math.abs((b.e-a.e)*ce - (b.n-a.n)*cn) < 14);
+    if (g.length < 2) continue; g.forEach(b => used.add(b));
+    const x = b => -((b.e-a.e)*ce - (b.n-a.n)*cn);   // distance towards the pole side
+    const poleX = Math.max(...g.map(b => x(b) + Math.max(3, Math.min(12, b.info.arm || 6))));
+    const far = g.reduce((m, b) => x(b) < x(m) ? b : m);
+    for (const b of g) b.share = {arm: Math.max(1, poleX - x(b)), owner: b === far}; }
+}
 function rebuildObjs(){
-  const live = new Set(), lights = [], all = W.real(), att = armAttach(all);
+  const live = new Set(), lights = [], all = W.real(), att = armAttach(all); shareArms(all);
   for (const ob of all){
     if (ob.o === 'house') continue;                 // the map is about the road
     live.add(ob.id);
     const at = att.get(ob.id); ob.att = at || null;
-    const sig = [at ? 'arm'+at.light+':'+at.e.toFixed(1)+','+at.n.toFixed(1) : '', ob.o, Math.round(ob.w||0), Math.round(ob.h||0), ob.cat||'', ob.label||'', ob.text||'', Math.round(ob.up||0), ob.mutcd||'', ob.shape||'', ob.lit||'', ob.info ? [ob.info.heads, ob.info.orient, ob.info.mount].join() : '', (ob.hd||0).toFixed(1), M.exag].join('|');
+    const sig = [ob.share ? 'sh'+ob.share.arm.toFixed(1)+(ob.share.owner?'o':'') : '', at ? 'arm'+at.light+':'+at.e.toFixed(1)+','+at.n.toFixed(1) : '', ob.o, Math.round(ob.w||0), Math.round(ob.h||0), ob.cat||'', ob.label||'', ob.text||'', Math.round(ob.up||0), ob.mutcd||'', ob.shape||'', ob.lit||'', ob.info ? [ob.info.heads, ob.info.orient, ob.info.mount].join() : '', (ob.hd||0).toFixed(1), M.exag].join('|');
     let c = cache.get(ob.id);
     if (!c || c.sig !== sig){
       if (c){ objGroup.remove(c.m); if (c.l) labelGroup.remove(c.l); }
@@ -417,7 +431,7 @@ function rebuildObjs(){
       objGroup.add(m);
       const lt = ob.o==='tlight' && ob.info ? ['Traffic light', ob.info.heads>1 ? ob.info.heads+'-lamp' : '', ob.info.mount].filter(Boolean).join(' · ')
         : ob.text && ob.label && /^(Sign|Highway sign|Warning sign|Info sign)$/.test(ob.label) ? ob.text.slice(0, 32) : ob.label;
-      let l = null; if (lt){ l = textSprite(lt, ob.o==='stop'?'#ff8a94':ob.o==='tlight'?'#ffd0d0':'#e8f3ec'); labelGroup.add(l); }
+      let l = null; if (lt && !(ob.share && !ob.share.owner)){ l = textSprite(lt, ob.o==='stop'?'#ff8a94':ob.o==='tlight'?'#ffd0d0':'#e8f3ec'); labelGroup.add(l); }
       c = {m, l, sig}; cache.set(ob.id, c);
     }
     const pe = at ? at.e : ob.e, pn = at ? at.n : ob.n, y = UP(pe,pn); c.m.position.set(pe, y, -pn); if (c.l) c.l.position.set(pe, y + Math.max(3.6, (ob.up||0) + 2), -pn);
