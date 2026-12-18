@@ -1,0 +1,139 @@
+// US road signs (MUTCD codes) the reader can recognise from the words on them, with the shape and colours
+// each one has, so the map draws it the way it really looks. A sign with words that match nothing here is
+// kept as what it says (a business, a street name, a place) rather than forced into a category.
+// Entry: [code, name, test (regex on the read words, upper case), shape, background, letters, kind]
+// shapes: octagon, triangle (yield, points down), diamond, rect (taller), wide (wider), pentagon, circle, shield, pennant, cross
+var SIGNDB = (() => {
+  const R = 'regulatory', W = 'warning', G = 'guide', S = 'school', C = 'construction', I = 'info', B = 'business';
+  const red = '#c8202b', wht = '#f4f4f0', blk = '#111111', yel = '#ffd23c', grn = '#1f7a43', blu = '#1f4fa8', org = '#f58a1f', brn = '#6b3e1f', fyg = '#cfe82a';
+  const T = [
+    ['R1-1', 'Stop', /^STOP$|\bSTOP\b(?!.*AHEAD)/, 'octagon', red, wht, R],
+    ['R1-2', 'Yield', /\bYIELD\b(?!.*(AHEAD|GREEN|PED))/, 'triangle', wht, red, R],
+    ['R1-3P', 'All way', /\bALL ?WAY\b|\b4 ?WAY\b/, 'wide', red, wht, R],
+    ['R2-1', 'Speed limit', /SPEED\s*LIMIT/, 'rect', wht, blk, R],
+    ['R2-4', 'Minimum speed', /MINIMUM\s*SPEED/, 'rect', wht, blk, R],
+    ['R2-3P', 'Night speed limit', /\bNIGHT\b.*\bLIMIT\b/, 'rect', blk, wht, R],
+    ['R2-6P', 'Fines higher', /FINES\s*(HIGHER|DOUBLE)/, 'wide', wht, blk, R],
+    ['R3-1', 'No right turn', /NO\s*RIGHT\s*TURN/, 'rect', wht, blk, R],
+    ['R3-2', 'No left turn', /NO\s*LEFT\s*TURN/, 'rect', wht, blk, R],
+    ['R3-4', 'No U-turn', /NO\s*U[ -]?TURN/, 'rect', wht, blk, R],
+    ['R3-3', 'No turns', /NO\s*TURNS/, 'rect', wht, blk, R],
+    ['R3-7', 'Lane must turn', /LANE\s*MUST\s*TURN/, 'rect', wht, blk, R],
+    ['R3-5', 'Lane use', /\bONLY\b/, 'rect', wht, blk, R],
+    ['R3-9a', 'Center lane left turn only', /CENTER\s*LANE/, 'rect', wht, blk, R],
+    ['R4-1', 'Do not pass', /DO\s*NOT\s*PASS/, 'rect', wht, blk, R],
+    ['R4-3', 'Slower traffic keep right', /SLOWER\s*TRAFFIC/, 'rect', wht, blk, R],
+    ['R4-7', 'Keep right', /KEEP\s*RIGHT/, 'rect', wht, blk, R],
+    ['R4-8', 'Keep left', /KEEP\s*LEFT/, 'rect', wht, blk, R],
+    ['R5-1', 'Do not enter', /DO\s*NOT\s*ENTER/, 'circle', red, wht, R],
+    ['R5-1a', 'Wrong way', /WRONG\s*WAY/, 'wide', red, wht, R],
+    ['R5-2', 'No trucks', /NO\s*TRUCKS/, 'rect', wht, blk, R],
+    ['R6-1', 'One way', /ONE\s*WAY/, 'wide', blk, wht, R],
+    ['R6-3', 'Divided highway', /DIVIDED/, 'rect', wht, blk, R],
+    ['R7-1', 'No parking', /NO\s*PARKING/, 'rect', wht, red, R],
+    ['R7-4', 'No stopping', /NO\s*STOPPING/, 'rect', wht, red, R],
+    ['R7-8', 'Accessible parking', /RESERVED\s*PARKING|ACCESSIBLE/, 'rect', wht, blu, R],
+    ['R7-108', 'Parking time limit', /\b\d\s*HOUR\s*PARKING\b|\bPARKING\b.*\bHOUR/, 'rect', wht, grn, R],
+    ['R7-201', 'Tow away zone', /TOW\s*AWAY/, 'rect', wht, red, R],
+    ['R8-3', 'No parking (symbol)', /^P$/, 'rect', wht, red, R],
+    ['R9-6', 'Bike lane', /BIKE\s*LANE/, 'rect', wht, blk, R],
+    ['R9-3', 'No pedestrian crossing', /NO\s*PED/, 'rect', wht, blk, R],
+    ['R10-11', 'No turn on red', /NO\s*TURN\s*ON\s*RED/, 'rect', wht, blk, R],
+    ['R10-12', 'Left turn yield on green', /YIELD\s*ON\s*GREEN|LEFT\s*TURN\s*YIELD/, 'rect', wht, blk, R],
+    ['R10-6', 'Stop here on red', /STOP\s*HERE/, 'rect', wht, blk, R],
+    ['R10-3', 'Push button for walk', /PUSH\s*BUTTON|PUSH\s*TO/, 'rect', wht, blk, R],
+    ['R10-15', 'Turning vehicles yield to pedestrians', /YIELD\s*TO\s*PED/, 'rect', wht, blk, R],
+    ['R10-7', 'Do not block intersection', /DO\s*NOT\s*BLOCK|KEEP\s*CLEAR/, 'rect', wht, blk, R],
+    ['R11-2', 'Road closed', /ROAD\s*CLOSED/, 'wide', wht, blk, R],
+    ['R11-4', 'Road closed to thru traffic', /CLOSED\s*TO\s*THRU|LOCAL\s*TRAFFIC\s*ONLY/, 'wide', wht, blk, R],
+    ['R12-1', 'Weight limit', /WEIGHT\s*LIMIT/, 'rect', wht, blk, R],
+    ['R14-1', 'Truck route', /TRUCK\s*ROUTE/, 'wide', wht, blk, R],
+    ['R16-1', 'Seat belt law', /BUCKLE\s*UP|SEAT\s*BELT/, 'rect', wht, blk, R],
+    ['R3-17', 'HOV lane', /\bHOV\b|CARPOOL/, 'rect', wht, blk, R],
+    ['R10-20a', 'Photo enforced', /PHOTO\s*ENFORCED|RED\s*LIGHT\s*CAMERA/, 'rect', wht, blk, R],
+    ['W3-1', 'Stop ahead', /STOP\s*AHEAD/, 'diamond', yel, blk, W],
+    ['W3-2', 'Yield ahead', /YIELD\s*AHEAD/, 'diamond', yel, blk, W],
+    ['W3-3', 'Signal ahead', /SIGNAL\s*AHEAD/, 'diamond', yel, blk, W],
+    ['W3-4', 'Be prepared to stop', /PREPARED\s*TO\s*STOP/, 'diamond', yel, blk, W],
+    ['W3-5', 'Reduced speed ahead', /REDUCED\s*SPEED|SPEED\s*ZONE\s*AHEAD/, 'diamond', yel, blk, W],
+    ['W4-2', 'Lane ends', /LANE\s*ENDS|RIGHT\s*LANE\s*ENDS|LEFT\s*LANE\s*ENDS/, 'diamond', yel, blk, W],
+    ['W4-1', 'Merge', /\bMERGE\b/, 'diamond', yel, blk, W],
+    ['W4-3', 'Added lane', /ADDED\s*LANE/, 'diamond', yel, blk, W],
+    ['W5-2', 'Narrow bridge', /NARROW\s*BRIDGE/, 'diamond', yel, blk, W],
+    ['W6-1', 'Divided highway begins', /DIVIDED\s*HIGHWAY\s*BEGINS|DIVIDED\s*HWY/, 'diamond', yel, blk, W],
+    ['W6-3', 'Two way traffic', /TWO\s*WAY\s*TRAFFIC/, 'diamond', yel, blk, W],
+    ['W8-1', 'Bump', /\bBUMP\b/, 'diamond', yel, blk, W],
+    ['W8-2', 'Dip', /\bDIP\b/, 'diamond', yel, blk, W],
+    ['W8-5', 'Slippery when wet', /SLIPPERY/, 'diamond', yel, blk, W],
+    ['W8-13', 'Bridge ices before road', /BRIDGE\s*ICES/, 'diamond', yel, blk, W],
+    ['W11-2', 'Pedestrian crossing', /\bPED\b|PEDESTRIAN|\bXING\b/, 'diamond', fyg, blk, W],
+    ['W11-3', 'Deer crossing', /\bDEER\b/, 'diamond', yel, blk, W],
+    ['W11-8', 'Fire station', /FIRE\s*STATION|EMERGENCY\s*VEHICLES/, 'diamond', yel, blk, W],
+    ['W11-10', 'Truck crossing', /TRUCK\s*CROSSING|TRUCKS\s*ENTERING/, 'diamond', yel, blk, W],
+    ['W12-1', 'Double arrow', /^<?->?$/, 'diamond', yel, blk, W],
+    ['W12-2', 'Low clearance', /LOW\s*CLEARANCE|\d+\s*FT\s*\d+\s*IN/, 'diamond', yel, blk, W],
+    ['W13-1P', 'Advisory speed', /^\d{2}\s*M\.?P\.?H\.?$/, 'rect', yel, blk, W],
+    ['W13-2', 'Exit speed', /EXIT\s*\d{2}\s*MPH|RAMP\s*\d{2}/, 'rect', yel, blk, W],
+    ['W14-1', 'Dead end', /DEAD\s*END/, 'diamond', yel, blk, W],
+    ['W14-2', 'No outlet', /NO\s*OUTLET/, 'diamond', yel, blk, W],
+    ['W14-3', 'No passing zone', /NO\s*PASSING/, 'pennant', yel, blk, W],
+    ['W1-8', 'Chevron', /^[<>]+$/, 'rect', yel, blk, W],
+    ['W16-7P', 'Arrow plaque', /^(<-|->)$/, 'wide', yel, blk, W],
+    ['W10-1', 'Railroad crossing ahead', /\bR\s*R\b|RAILROAD/, 'circle', yel, blk, W],
+    ['R15-1', 'Railroad crossing', /RAILROAD\s*CROSSING/, 'cross', wht, blk, R],
+    ['W20-1', 'Road work ahead', /ROAD\s*WORK|WORK\s*ZONE/, 'diamond', org, blk, C],
+    ['W20-3', 'Road closed ahead', /CLOSED\s*AHEAD/, 'diamond', org, blk, C],
+    ['W20-5', 'Lane closed ahead', /LANE\s*CLOSED/, 'diamond', org, blk, C],
+    ['W20-7', 'Flagger ahead', /FLAGGER/, 'diamond', org, blk, C],
+    ['W21-5', 'Shoulder work', /SHOULDER\s*(WORK|CLOSED)/, 'diamond', org, blk, C],
+    ['G20-2', 'End road work', /END\s*ROAD\s*WORK/, 'wide', org, blk, C],
+    ['M4-8', 'Detour', /DETOUR/, 'wide', org, blk, C],
+    ['S1-1', 'School crossing', /\bSCHOOL\b(?!.*(SPEED|ZONE))/, 'pentagon', fyg, blk, S],
+    ['S5-1', 'School speed limit', /SCHOOL.*(SPEED|ZONE)|WHEN\s*FLASHING|WHEN\s*CHILDREN/, 'rect', wht, blk, S],
+    ['E5-1', 'Exit', /\bEXIT\s*\d{1,3}[A-C]?\b|^EXIT$/, 'wide', grn, wht, G],
+    ['E1-5', 'Exit only', /EXIT\s*ONLY/, 'wide', yel, blk, G],
+    ['D10-1', 'Mile marker', /\bMILE\s*\d{1,3}\b/, 'rect', grn, wht, G],
+    ['D9-2', 'Hospital', /\bHOSPITAL\b|^H$/, 'rect', blu, wht, I],
+    ['D9-18', 'Rest area', /REST\s*AREA/, 'wide', blu, wht, I],
+    ['D9-7', 'Gas / food / lodging', /\bGAS\b|\bFOOD\b|\bLODGING\b/, 'wide', blu, wht, I],
+    ['I-5', 'Airport', /AIRPORT/, 'wide', grn, wht, G],
+    ['D1-1', 'Destination', /\bNORTH\b|\bSOUTH\b|\bEAST\b|\bWEST\b|\bDOWNTOWN\b|\bCITY\s*CENTER\b|\bNEXT\s*EXIT\b/, 'wide', grn, wht, G],
+    ['M1-1', 'Interstate shield', /\bI-?\s?\d{1,3}\b|\bINTERSTATE\b/, 'shield', blu, wht, G],
+    ['M1-4', 'US route shield', /\bUS\s?\d{1,3}\b/, 'shield', wht, blk, G],
+    ['M1-5', 'State route', /\b(SR|SH|STATE|CO|HWY|ROUTE)\s?-?\d{1,3}\b/, 'circle', wht, blk, G],
+    ['D3-1', 'Street name', /\b(ST|STREET|AVE|AVENUE|RD|ROAD|DR|DRIVE|BLVD|LN|LANE|WAY|CT|PKWY|PL|CIR|HWY|TRL|PKY)\b\.?/, 'wide', grn, wht, G],
+    ['D11-1', 'Bike route', /BIKE\s*ROUTE/, 'rect', grn, wht, G],
+  ];
+  // Business and place signs: words that aren't traffic instructions. A few common chains help the reader
+  // fix a bad letter or two (e.g. "STARBUCKS" read as "STARBUCKE").
+  const CHAINS = ['MCDONALDS','STARBUCKS','TACO BELL','WENDYS','BURGER KING','SUBWAY','CHICK-FIL-A','CHIPOTLE','SONIC','DOMINOS','PIZZA HUT','KFC','ARBYS','DUNKIN','DAIRY QUEEN','JACK IN THE BOX','PANDA EXPRESS','IN-N-OUT','WHATABURGER','CULVERS','FIVE GUYS','POPEYES','LITTLE CAESARS','PANERA','DENNYS','IHOP','APPLEBEES','OLIVE GARDEN','WALMART','TARGET','COSTCO','WALGREENS','CVS','SAFEWAY','KING SOOPERS','HOME DEPOT','LOWES','SHELL','CONOCO','PHILLIPS 66','EXXON','CHEVRON','7-ELEVEN','CIRCLE K','QUIKTRIP','MAVERIK','LOVES','PILOT','FLYING J','AUTOZONE','O REILLY','CHASE','WELLS FARGO','BANK OF AMERICA','KING SOOPERS','SPROUTS','WHOLE FOODS','TRADER JOES','ALBERTSONS','KROGER','PUBLIX','HOLIDAY INN','HAMPTON','MARRIOTT','HILTON','BEST WESTERN','MOTEL 6','LA QUINTA'];
+  function lev(a, b){ const m = a.length, n = b.length, d = Array.from({length: m+1}, (_, i) => [i]); for (let j=1;j<=n;j++) d[0][j] = j;
+    for (let i=1;i<=m;i++) for (let j=1;j<=n;j++) d[i][j] = Math.min(d[i-1][j]+1, d[i][j-1]+1, d[i-1][j-1] + (a[i-1]===b[j-1]?0:1)); return d[m][n]; }
+  // match(text, colour hint) -> {code, name, shape, bg, fg, kind, value} or null
+  function match(text, hint){
+    const U = ' ' + String(text||'').toUpperCase().replace(/[^A-Z0-9<>\- ]+/g, ' ').replace(/\s+/g, ' ').trim() + ' ';
+    if (U.trim().length < 1) return null;
+    const num = U.match(/\b(\d{2})\b/);
+    // the entry whose words cover the most of what was read wins ("EXIT ONLY" over "ONLY", "STOP HERE ON RED" over "STOP")
+    const hits = [];
+    for (const e of T){ const mm = U.trim().match(e[2]) || U.match(e[2]); if (mm) hits.push([mm[0].trim().length, e]); }
+    hits.sort((a, b) => b[0] - a[0]);
+    for (const [, [code, name, re, shape, bg, fg, kind]] of hits){
+      // a speed limit needs a believable number
+      if (code === 'R2-1' || code === 'R2-4' || code === 'S5-1'){ if (!num || +num[1] % 5 || +num[1] > 85) continue; return {code, name: name + ' ' + num[1], shape, bg, fg, kind, value: +num[1]}; }
+      const m = code === 'E5-1' ? U.match(/EXIT (\d{1,3}[A-C]?)/) : code === 'D10-1' ? U.match(/MILE (\d{1,3})/) : code === 'M1-1' ? U.match(/I-? ?(\d{1,3})/) : code === 'M1-4' ? U.match(/US ?(\d{1,3})/) : code === 'M1-5' ? U.match(/(?:SR|SH|STATE|CO|HWY|ROUTE) ?-?(\d{1,3})/) : null;
+      const label = code === 'D3-1' ? String(text).trim().split(/\s+/).slice(0, 4).join(' ') : m ? ({'E5-1':'Exit ','D10-1':'Mile marker ','M1-1':'I-','M1-4':'US ','M1-5':'Route '}[code] + m[1]) : name;
+      return {code, name: label, shape, bg, fg, kind, value: m ? m[1] : null};
+    }
+    // a lone 15..85 multiple of 5 on a white sign is a speed limit too far to read the words
+    if (/^ \d{2} $/.test(U) && +U % 5 === 0 && +U >= 15 && +U <= 85 && hint !== 'yellow') return {code: 'R2-1', name: 'Speed limit ' + (+U), shape: 'rect', bg: wht, fg: blk, kind: R, value: +U};
+    // businesses: close to a known name, or several real words that aren't traffic instructions
+    const flat = U.trim().replace(/[^A-Z0-9 ]/g, '');
+    for (const c of CHAINS){ const cc = c.replace(/[^A-Z0-9 ]/g, ''); if (flat.includes(cc) || (flat.length >= 4 && Math.abs(flat.length - cc.length) <= 2 && lev(flat, cc) <= Math.max(1, Math.floor(cc.length/6))))
+      return {code: 'business', name: c.split(' ').map(w => w[0] + w.slice(1).toLowerCase()).join(' '), shape: 'wide', bg: null, fg: null, kind: B}; }
+    if (/[A-Z]{4,}/.test(U) && (U.match(/[A-Z0-9]/g) || []).length >= 6) return {code: 'business', name: String(text).trim().slice(0, 40), shape: 'wide', bg: null, fg: null, kind: B};
+    return null;
+  }
+  return {match, list: T.map(([code, name, , shape, bg, fg, kind]) => ({code, name, shape, bg, fg, kind}))};
+})();
+if (typeof module !== 'undefined') module.exports = SIGNDB;

@@ -6,7 +6,7 @@ const M = {exag: 2, follow: true, top: false, visible: false, mode: 'walk', onFr
   inferred: true,       // show lines filled in by road common sense (drawn fainter)
   roadPhoto: true};     // the road photo mosaic (arrows, words, shields as painted)
 let renderer, scene, cam, ctl, el;
-let lineGroup, tileGroup, terrain, groundTex, gctx, gcan, ccan, cctx, sky, pts, agentsG, pathMesh, walker, carIcon, walkIcon, ring, objGroup, labelGroup, medGroup;
+let markGroup, lineGroup, tileGroup, terrain, groundTex, gctx, gcan, ccan, cctx, sky, pts, agentsG, pathMesh, walker, carIcon, walkIcon, ring, objGroup, labelGroup, medGroup;
 const TER = {size: 360, step: 3, cx: 0, cn: 0, res: 0.25};
 const UP = (e,n) => W.elev(e,n) * M.exag;
 const pos = {e:0, n:0, hd:0};
@@ -114,7 +114,7 @@ M.init = (container) => {
 
   objGroup = new THREE.Group(); labelGroup = new THREE.Group(); medGroup = new THREE.Group(); agentsG = new THREE.Group();
   scene.add(objGroup, labelGroup, medGroup, agentsG);
-  tileGroup = new THREE.Group(); lineGroup = new THREE.Group(); scene.add(tileGroup, lineGroup);
+  tileGroup = new THREE.Group(); lineGroup = new THREE.Group(); markGroup = new THREE.Group(); scene.add(tileGroup, lineGroup, markGroup);
 
   // live point cloud (what the camera saw in the last half minute)
   const NP = 40000, pg = new THREE.BufferGeometry();
@@ -149,7 +149,7 @@ function rebuildTerrain(){
   }
   p.needsUpdate = true; g.computeBoundingSphere();
   const u = terrain.material.uniforms; u.uOrigin.value.set(TER.cx, TER.cn); u.uExag.value = M.exag; u.uLo.value = lo; u.uHi.value = hi;
-  W.dirty.cells = W.dirty.lanes = W.dirty.objs = W.dirty.path = W.dirty.lines = true; updateTiles(true);
+  W.dirty.cells = W.dirty.lanes = W.dirty.objs = W.dirty.path = W.dirty.lines = W.dirty.marks = true; updateTiles(true);
 }
 
 // Paint sidewalks, road, fills and lane lines onto the terrain's map layer.
@@ -237,32 +237,63 @@ const box = (w,h,d,m,y) => { const o=new THREE.Mesh(new THREE.BoxGeometry(w,h,d)
 const cyl = (r,h,m,y,seg=8) => { const o=new THREE.Mesh(new THREE.CylinderGeometry(r,r,h,seg),m); o.position.y=y??h/2; return o; };
 const withEdges = (mesh) => { const e=new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry), edge); e.position.copy(mesh.position); e.rotation.copy(mesh.rotation); return e; };
 const signMat = ob => { const c = ob.cat||''; return c==='warning'?MAT.warn : c==='guide'||c==='street name'?MAT.guide : c==='highway marker'?MAT.hwy : c==='regulatory'?MAT.white : MAT.plate; };
-// A sign face drawn from what was read: the sign's own colours, its words in the sign's lettering colour.
+// Real face sizes (m) by shape, from the MUTCD conventional-road sizes.
+const SHAPE_SIZE = {octagon:[0.75,0.75], triangle:[0.9,0.8], diamond:[0.9,0.9], circle:[0.75,0.75], rect:[0.6,0.75], wide:[0.9,0.3], pentagon:[0.75,0.75], shield:[0.6,0.6], pennant:[0.9,0.6], cross:[1.2,1.2]};
+function signSize(ob){
+  if (ob.cat === 'business') return [3, 1.6];
+  if (ob.cat === 'guide' && ob.shape !== 'shield') return [3.6, 2.1];
+  if (ob.cat === 'street name') return [1.3, 0.3];
+  if (ob.shape && SHAPE_SIZE[ob.shape]) return SHAPE_SIZE[ob.shape];
+  const c = ob.cat||''; const sw = c==='info' ? 1.2 : 0.75; return [sw, sw];
+}
+// the sign's outline on a canvas of w x h
+function shapePath(x, shape, w, h, inset){
+  const i = inset, W = w - i, H = h - i; x.beginPath();
+  if (shape === 'octagon'){ const r = (w/2 - i), cx = w/2, cy = h/2; for (let k=0;k<8;k++){ const a = Math.PI/8 + k*Math.PI/4; x.lineTo(cx + r*Math.cos(a), cy + r*Math.sin(a)); } }
+  else if (shape === 'triangle'){ x.moveTo(i, i); x.lineTo(W, i); x.lineTo(w/2, H); }
+  else if (shape === 'diamond'){ x.moveTo(w/2, i); x.lineTo(W, h/2); x.lineTo(w/2, H); x.lineTo(i, h/2); }
+  else if (shape === 'circle'){ x.arc(w/2, h/2, w/2 - i, 0, Math.PI*2); }
+  else if (shape === 'pentagon'){ x.moveTo(w/2, i); x.lineTo(W, h*0.42); x.lineTo(W, H); x.lineTo(i, H); x.lineTo(i, h*0.42); }
+  else if (shape === 'pennant'){ x.moveTo(i, i); x.lineTo(W, h/2); x.lineTo(i, H); }
+  else if (shape === 'shield'){ x.moveTo(i, h*0.12); x.lineTo(W, h*0.12); x.lineTo(W, h*0.55); x.quadraticCurveTo(w/2, H*1.05, i, h*0.55); }
+  else if (shape === 'cross'){ const t = 0.18; x.save(); x.translate(w/2, h/2); for (const a of [Math.PI/4, -Math.PI/4]){ x.save(); x.rotate(a); x.rect(-w*0.68, -h*t/2, w*1.36, h*t); x.restore(); } x.restore(); }
+  else { const r = Math.min(w, h)*0.06; x.moveTo(i+r, i); x.arcTo(W, i, W, H, r); x.arcTo(W, H, i, H, r); x.arcTo(i, H, i, i, r); x.arcTo(i, i, W, i, r); }
+  x.closePath();
+}
+// A sign face drawn from what was read: its real outline and colours, and its words in the sign's lettering colour.
 const faceCache = new Map();
 function faceMat(ob){
   const txt = (ob.label && !/^(Sign|Highway sign|Warning sign|Info sign)$/.test(ob.label) ? ob.label : '') || ob.text || '';
   const rl = (ob.lines||[]).filter(l => l.t), read = rl.map(l => l.t).join('/');
-  const c = ob.cat||'', key = c + '|' + txt + '|' + read; if (faceCache.has(key)) return faceCache.get(key);
-  const [bg, fg] = c==='guide' ? ['#1f7a43','#ffffff'] : c==='warning' ? ['#ffd23c','#111111'] : c==='info' ? ['#2f5bd8','#ffffff'] : /^Stop$/.test(txt) ? ['#d61f2b','#ffffff'] : ['#f4f4f0','#111111'];
-  const cv = document.createElement('canvas'); cv.width = 256; cv.height = c==='guide' ? 150 : 256; const x = cv.getContext('2d');
-  x.fillStyle = bg; x.fillRect(0, 0, cv.width, cv.height); x.strokeStyle = fg; x.lineWidth = 6; x.strokeRect(8, 8, cv.width-16, cv.height-16);
-  x.fillStyle = fg; x.textAlign = 'center'; x.textBaseline = 'middle';
+  const c = ob.cat||'', shape = ob.shape || (c==='warning' ? 'diamond' : 'rect'), key = c + '|' + shape + '|' + (ob.mutcd||'') + '|' + txt + '|' + read; if (faceCache.has(key)) return faceCache.get(key);
+  let [bg, fg] = ob.sbg ? [ob.sbg, ob.sfg] : c==='guide' || c==='street name' ? ['#1f7a43','#ffffff'] : c==='warning' ? ['#ffd23c','#111111'] : c==='info' ? ['#2f5bd8','#ffffff'] : /^Stop$/.test(txt) ? ['#d61f2b','#ffffff'] : ['#f4f4f0','#111111'];
+  if (c === 'business' && !ob.sbg){ [bg, fg] = ['#262a33', '#ffffff']; }
+  const [mw, mh] = signSize(ob), cv = document.createElement('canvas'); cv.width = 256; cv.height = Math.max(64, Math.min(512, Math.round(256*mh/mw))); const x = cv.getContext('2d');
+  shapePath(x, shape, cv.width, cv.height, 2); x.fillStyle = shape === 'cross' ? fg : bg; x.fill();
+  if (shape !== 'cross'){ shapePath(x, shape, cv.width, cv.height, 10); x.strokeStyle = fg; x.lineWidth = 6; x.stroke(); }
+  x.save(); shapePath(x, shape, cv.width, cv.height, 14); x.clip();
+  x.fillStyle = shape === 'cross' ? bg : fg; x.textAlign = 'center'; x.textBaseline = 'middle';
+  const top = shape === 'triangle' ? 0.08 : shape === 'diamond' || shape === 'octagon' || shape === 'circle' ? 0.22 : 0.1, bot = shape === 'triangle' ? 0.5 : shape === 'diamond' || shape === 'octagon' || shape === 'circle' ? 0.78 : 0.9;
+  const Y0 = cv.height*top, Y1 = cv.height*bot, TW = cv.width*(shape === 'diamond' ? 0.62 : shape === 'triangle' ? 0.7 : 0.86);
   // speed limits are drawn the way they look: SPEED / LIMIT / big number
-  const sp = txt.match(/^(Speed limit|Minimum speed) (\d+)$/);
-  if (!sp && rl.length && !/^Stop$/.test(txt)){
+  const sp = txt.match(/^(Speed limit|Minimum speed|School speed limit) (\d+)$/);
+  if (!sp && rl.length && !/^(Stop|Yield)$/.test(txt) && !ob.mutcd?.startsWith('R5')){
     // letter it the way it was read: each line where it sits on the real sign, in its size, upper/lower case kept
-    const y0 = Math.min(...rl.map(l => l.y)), y1 = Math.max(...rl.map(l => l.y + l.h)), k = (cv.height - 40)/Math.max(0.05, y1 - y0);
-    for (const l of rl){ const hpx = Math.max(14, Math.min(90, l.h*k*0.62)); x.font = `700 ${hpx}px Archivo, system-ui, sans-serif`;
-      x.fillText(l.t, cv.width/2, 20 + (l.y + l.h/2 - y0)*k, cv.width - 24); }
+    const y0 = Math.min(...rl.map(l => l.y)), y1 = Math.max(...rl.map(l => l.y + l.h)), k = (Y1 - Y0)/Math.max(0.05, y1 - y0);
+    for (const l of rl){ const hpx = Math.max(12, Math.min(90, l.h*k*0.62)); x.font = `700 ${hpx}px Archivo, system-ui, sans-serif`;
+      x.fillText(l.t, cv.width/2, Y0 + (l.y + l.h/2 - y0)*k, TW); }
   } else {
-  const lines = sp ? [sp[1]==='Speed limit' ? 'SPEED' : 'MINIMUM', sp[1]==='Speed limit' ? 'LIMIT' : 'SPEED', sp[2]] : wrap(x, txt.toUpperCase() || '?', cv.width - 30);
-  const n = lines.length, lh = (cv.height - 40)/Math.max(n, 1);
-  lines.forEach((t, i) => { const big = sp && i===2; x.font = `800 ${Math.min(big ? 110 : 64, lh*(big ? 1.1 : 0.8))}px Archivo, system-ui, sans-serif`;
-    x.fillText(t, cv.width/2, 20 + lh*(i+0.5), cv.width - 24); });
+    const lines = sp ? [sp[1]==='Minimum speed' ? 'MINIMUM' : 'SPEED', sp[1]==='Minimum speed' ? 'SPEED' : 'LIMIT', sp[2]] : wrap(x, (/^(Stop|Yield)$/.test(txt) ? txt : txt).toUpperCase() || '?', TW);
+    const n = lines.length, lh = (Y1 - Y0)/Math.max(n, 1);
+    lines.forEach((t, i) => { const big = sp && i===2; x.font = `800 ${Math.min(big ? 120 : 70, lh*(big ? 1.1 : 0.8))}px Archivo, system-ui, sans-serif`;
+      x.fillText(t, cv.width/2, Y0 + lh*(i+0.5), TW); });
   }
+  x.restore();
   const t = new THREE.CanvasTexture(cv); t.minFilter = THREE.LinearFilter;
-  const m = new THREE.MeshBasicMaterial({map: t}); faceCache.set(key, m); return m;
+  const m = new THREE.MeshBasicMaterial({map: t, transparent: true, alphaTest: 0.5}); m.userData.size = [mw, mh]; faceCache.set(key, m); return m;
 }
+const backMats = new Map();
+function backMat(fm){ if (!backMats.has(fm)) backMats.set(fm, new THREE.MeshBasicMaterial({color: 0x3a3f44, map: fm.map, transparent: true, alphaTest: 0.5})); return backMats.get(fm); }
 function wrap(x, t, maxW){
   x.font = '800 48px Archivo, system-ui, sans-serif'; const out = []; let line = '';
   for (const w of t.split(/\s+/)){ const tryL = line ? line + ' ' + w : w; if (x.measureText(tryL).width > maxW && line){ out.push(line); line = w; } else line = tryL; }
@@ -313,15 +344,17 @@ function model(ob){
     case 'box': g.add(box(0.6,Math.max(0.6,Math.min(1.6,ob.h||1)),0.5,MAT.pole)); break;
     case 'pole': { const h=Math.max(4,Math.min(12,ob.h||7)); g.add(cyl(0.1,h,MAT.pole)); break; }
     case 'light': { const h=Math.max(5,Math.min(12,ob.h||8)); g.add(cyl(0.1,h,MAT.pole)); const arm=box(1.4,0.08,0.08,MAT.pole,h); arm.position.x=0.6; g.add(arm); const l=box(0.6,0.15,0.3,MAT.cap,h-0.1); l.position.x=1.2; g.add(l); break; }
-    case 'sign': { const c=ob.cat, big = c==='guide';
-      // size and mounting height as measured; the face carries the words that were read off it
-      const sw = big ? 3.6 : c==='street name' ? 1.3 : c==='info' ? 1.2 : 0.75, sh = big ? 2.1 : c==='street name' ? 0.3 : sw;
-      const up = Math.max(big ? 4.5 : 2, Math.min(big ? 7.5 : 4, ob.up || (big ? 5.5 : 2.4)));
-      g.add(cyl(big ? 0.12 : 0.04, up - sh/2, MAT.pole));
-      if (big){ const p2 = cyl(0.12, up - sh/2, MAT.pole); p2.position.x = sw*0.35; g.add(p2); g.children[0].position.x = -sw*0.35; }
+    case 'sign': { const c=ob.cat, biz = c==='business', big = c==='guide' && ob.shape !== 'shield' || biz;
+      // size and mounting height as measured; the face carries the words that were read off it, in the sign's real outline
+      const [sw, sh] = signSize(ob);
+      const at = ob.att, up = at ? at.armY - 0.12 - sh/2 : biz ? Math.max(4, Math.min(12, ob.up || 6)) : Math.max(big ? 4.5 : 2, Math.min(big ? 7.5 : 4, ob.up || (big ? 5.5 : 2.4)));
+      if (at){ g.add(box(0.03, 0.14, 0.03, MAT.pole, at.armY - 0.07)); }   // hung from the mast arm: two short clamps, no post
+      else g.add(cyl(big ? 0.12 : 0.04, up - sh/2, MAT.pole));
+      if (big && !at){ const p2 = cyl(0.12, up - sh/2, MAT.pole); p2.position.x = sw*0.35; g.add(p2); g.children[0].position.x = -sw*0.35; }
       if (c==='warning' && !ob.text){ const p=box(0.7,0.7,0.04,MAT.warn,up); p.rotation.z=Math.PI/4; g.add(p); }
-      else { g.add(box(sw, sh, 0.04, signMat(ob), up));
-        const f = new THREE.Mesh(new THREE.PlaneGeometry(sw*0.96, sh*0.96), faceMat(ob)); f.position.set(0, up, -0.025); f.rotation.y = Math.PI; g.add(f); }
+      else { // the face in its real outline; the back is plain grey metal in the same outline
+        const fm = faceMat(ob), f = new THREE.Mesh(new THREE.PlaneGeometry(sw, sh), fm); f.position.set(0, up, -0.025); f.rotation.y = Math.PI; g.add(f);
+        const bk = new THREE.Mesh(new THREE.PlaneGeometry(sw, sh), backMat(fm)); bk.position.set(0, up, 0.0); g.add(bk); }
       g.rotation.y=-(ob.hd||0); break; }
     case 'stop': { g.add(cyl(0.04,2.1,MAT.pole)); const s=new THREE.Mesh(new THREE.CylinderGeometry(0.4,0.4,0.05,8),MAT.stop); s.rotation.x=Math.PI/2; s.rotation.y=Math.PI/8; s.position.y=2.45; g.add(s); g.rotation.y=-(ob.hd||0); break; }
     case 'tlight': { tlightModel(g, ob); g.rotation.y=-(ob.hd||0); break; }
@@ -350,12 +383,31 @@ const shadowTex = (() => { const c=document.createElement('canvas'); c.width=c.h
 const shadowMat = new THREE.MeshBasicMaterial({map:shadowTex, transparent:true, depthWrite:false});
 const shadowGeo = new THREE.PlaneGeometry(1,1).rotateX(-Math.PI/2);
 const cache = new Map();
+// Signs hung on a signal's mast arm (no turn on red, no U-turn, one way, street names): snap them onto the arm
+// so the signal is drawn as it's built, instead of a light and a separate floating sign.
+function armAttach(all){
+  const out = new Map(), arms = [];
+  for (const L of all){ if (L.o !== 'tlight' || !L.info || L.info.mount !== 'mast arm') continue;
+    const I = L.info, up = Math.max(3, Math.min(8, L.up || I.up || 5.5)), vert = I.orient !== 'horizontal', hl = (I.heads||3)*0.34, arm = Math.max(3, Math.min(12, I.arm || 6));
+    const armY = up + (vert ? hl/2 : 0.18) + 0.1, hd = L.hd || 0;
+    arms.push({L, armY, a: {e: L.e, n: L.n}, b: {e: L.e - arm*Math.cos(hd), n: L.n + arm*Math.sin(hd)}}); }
+  if (!arms.length) return out;
+  for (const S of all){ if (S.o !== 'sign' || S.cat === 'guide') continue; if (S.up != null && S.up < 2.6) continue;   // low signs stand on their own post
+    let best = null, bd = 3.5;
+    for (const A of arms){ const ve = A.b.e - A.a.e, vn = A.b.n - A.a.n, l2 = ve*ve + vn*vn || 1, k = Math.max(-0.15, Math.min(1, ((S.e-A.a.e)*ve + (S.n-A.a.n)*vn)/l2));
+      const pe = A.a.e + ve*k, pn = A.a.n + vn*k, d = Math.hypot(S.e - pe, S.n - pn); if (d < bd){ bd = d; best = {e: pe, n: pn, armY: A.armY, light: A.L.id, k}; } }
+    if (best){ // keep it off the signal head itself
+      if (best.k < 0.12){ const A = arms.find(a => a.L.id === best.light), ve = A.b.e - A.a.e, vn = A.b.n - A.a.n; best.e = A.a.e + ve*0.15; best.n = A.a.n + vn*0.15; }
+      out.set(S.id, best); } }
+  return out;
+}
 function rebuildObjs(){
-  const live = new Set(), lights = [];
-  for (const ob of W.real()){
+  const live = new Set(), lights = [], all = W.real(), att = armAttach(all);
+  for (const ob of all){
     if (ob.o === 'house') continue;                 // the map is about the road
     live.add(ob.id);
-    const sig = [ob.o, Math.round(ob.w||0), Math.round(ob.h||0), ob.cat||'', ob.label||'', ob.text||'', Math.round(ob.up||0), ob.lit||'', ob.info ? [ob.info.heads, ob.info.orient, ob.info.mount].join() : '', (ob.hd||0).toFixed(1), M.exag].join('|');
+    const at = att.get(ob.id); ob.att = at || null;
+    const sig = [at ? 'arm'+at.light+':'+at.e.toFixed(1)+','+at.n.toFixed(1) : '', ob.o, Math.round(ob.w||0), Math.round(ob.h||0), ob.cat||'', ob.label||'', ob.text||'', Math.round(ob.up||0), ob.mutcd||'', ob.shape||'', ob.lit||'', ob.info ? [ob.info.heads, ob.info.orient, ob.info.mount].join() : '', (ob.hd||0).toFixed(1), M.exag].join('|');
     let c = cache.get(ob.id);
     if (!c || c.sig !== sig){
       if (c){ objGroup.remove(c.m); if (c.l) labelGroup.remove(c.l); }
@@ -368,7 +420,7 @@ function rebuildObjs(){
       let l = null; if (lt){ l = textSprite(lt, ob.o==='stop'?'#ff8a94':ob.o==='tlight'?'#ffd0d0':'#e8f3ec'); labelGroup.add(l); }
       c = {m, l, sig}; cache.set(ob.id, c);
     }
-    const y = UP(ob.e,ob.n); c.m.position.set(ob.e, y, -ob.n); if (c.l) c.l.position.set(ob.e, y + Math.max(3.6, (ob.up||0) + 2), -ob.n);
+    const pe = at ? at.e : ob.e, pn = at ? at.n : ob.n, y = UP(pe,pn); c.m.position.set(pe, y, -pn); if (c.l) c.l.position.set(pe, y + Math.max(3.6, (ob.up||0) + 2), -pn);
     if (ob.o==='light' || ob.o==='tlight') lights.push(ob);
   }
   for (const [id,c] of cache) if (!live.has(id)){ objGroup.remove(c.m); if (c.l) labelGroup.remove(c.l); cache.delete(id); }
@@ -445,6 +497,69 @@ function rebuildLines(){
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(B.v, 3)); g.setIndex(B.idx);
     const m = new THREE.Mesh(g, lineMat(key[0]==='y', key[1]==='i')); m.renderOrder = 3; lineGroup.add(m); }
 }
+// ---- painted road markings: arrows, stop lines, crosswalks, hatched areas as clean paint; words and shields as painted decals ----
+// Shapes are laid out in the marking's own frame: a = metres across (right +), b = metres along (ahead +).
+function markShapes(k){
+  const P = [], L = Math.max(0.6, Math.min(k.kind === 'arrow' ? 9 : 80, k.ls || 7.3)), Wd = Math.max(0.6, Math.min(40, k.ld || 1));
+  const rect = (a0, b0, a1, b1) => P.push([[a0,b0],[a1,b0],[a1,b1],[a0,b1]]);
+  const tri = (a, b, dir, len=1.4, half=0.5) => { const [da, db] = dir, pa = -db, pb = da;   // tip at (a,b)+dir*len
+    P.push([[a + pa*half, b + pb*half], [a + da*len, b + db*len], [a - pa*half, b - pb*half]]); };
+  if (k.kind === 'arrow'){
+    const sub = k.sub || 'straight', b0 = -L/2, sh = 0.13, st = sub.includes('straight'), lt = sub.includes('left'), rt = sub.includes('right');
+    if (st || (!lt && !rt)){ rect(-sh, b0, sh, L/2 - 1.4); tri(0, L/2 - 1.4, [0, 1]); }
+    else rect(-sh, b0, sh, L/2 - 1.6);
+    for (const [on, sg] of [[lt, -1], [rt, 1]]) if (on){ const bt = st ? L/2 - 2.6 : L/2 - 1.0, reach = Math.min(1.1, Math.max(0.6, Wd/2 - 0.2));
+      rect(Math.min(0, sg*reach), bt - sh, Math.max(0, sg*reach), bt + sh); if (!st) rect(-sh, L/2 - 1.6, sh, bt + sh); tri(sg*reach, bt, [sg, 0], 1.0, 0.45); }
+  } else if (k.kind === 'stop line'){ rect(-Wd/2, -0.3, Wd/2, 0.3); }
+  else if (k.kind === 'crosswalk'){
+    if (k.sub === 'two lines'){ rect(-Wd/2, -L/2, Wd/2, -L/2 + 0.3); rect(-Wd/2, L/2 - 0.3, Wd/2, L/2); }
+    else for (let a = -Wd/2 + 0.3; a <= Wd/2 - 0.3; a += 1.2) rect(a - 0.3, -L/2, a + 0.3, L/2);
+  } else if (k.kind === 'hatched area'){
+    const sg = k.sub === 'chevron left' ? -1 : 1;
+    for (let c = -Wd/2 - L; c <= Wd/2 + L; c += 1.8){ const bl = (-Wd/2 - c)*sg, bh = (Wd/2 - c)*sg, lo = Math.min(bl, bh), hi = Math.max(bl, bh);
+      const b1 = Math.max(-L/2, lo), b2 = Math.min(L/2, hi); if (b2 - b1 < 0.4) continue; const a1 = c + sg*b1, a2 = c + sg*b2;
+      P.push([[a1 - 0.2, b1], [a2 - 0.2, b2], [a2 + 0.2, b2], [a1 + 0.2, b1]]); }
+  }
+  return P;
+}
+const markTex = new Map();
+function markDecal(k){
+  const key = k.kind + '|' + (k.text||'') + '|' + (k.yellow?1:0); if (markTex.has(key)) return markTex.get(key);
+  const c = document.createElement('canvas'); c.width = 256; c.height = 256; const x = c.getContext('2d');
+  if (k.kind === 'shield'){
+    // the painted route shield: blue body, red crown for interstates, white number
+    const num = (k.text||'').match(/\d+/); x.fillStyle = '#1f3fa8'; x.beginPath(); x.moveTo(28,40); x.lineTo(228,40); x.lineTo(228,150); x.quadraticCurveTo(128,250,28,150); x.closePath(); x.fill();
+    if (/Interstate/.test(k.text||'')){ x.fillStyle = '#c4202a'; x.fillRect(28,14,200,40); }
+    x.strokeStyle = '#fff'; x.lineWidth = 8; x.stroke(); x.fillStyle = '#fff'; x.font = '800 110px Archivo, system-ui, sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(num ? num[0] : '', 128, 130, 190);
+  } else {
+    x.fillStyle = k.yellow ? '#ffd23c' : '#ffffff'; x.font = '800 200px Archivo, system-ui, sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
+    // tall, narrow letters, as they're painted (stretched along the road)
+    const words = (k.text||'').replace(/^Speed /, '').split(' ').slice(0, 2), lh = 256/Math.max(1, words.length);
+    words.forEach((w, i) => { x.save(); x.translate(128, lh*(i+0.5)); x.scale(1, lh/200); x.fillText(w, 0, 6, 240); x.restore(); });
+  }
+  const t = new THREE.CanvasTexture(c); t.anisotropy = 4; const m = new THREE.MeshBasicMaterial({map: t, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4});
+  markTex.set(key, m); return m;
+}
+function rebuildMarks(){
+  while (markGroup.children.length){ const c = markGroup.children.pop(); c.geometry.dispose(); }
+  const buf = {w: {v:[], idx:[]}, y: {v:[], idx:[]}};
+  for (const k of (W.marks || [])){
+    const sn = Math.sin(k.hd||0), cs = Math.cos(k.hd||0), y = UP(k.e, k.n) + 0.1;
+    const to = (a, b) => [k.e + b*sn + a*cs, k.n + b*cs - a*sn];
+    if (k.kind === 'word' || k.kind === 'shield' || k.kind === 'speed'){
+      // a flat decal, far end of the word ahead
+      const L = k.kind === 'shield' ? Math.max(3, Math.min(6, k.ls||4)) : Math.max(1.8, Math.min(5, (k.ls||2.4)*(k.text && k.text.split(' ').length > 1 ? 1 : 1))), Wd = Math.max(1.2, Math.min(3.2, k.ld||2));
+      const c = [to(-Wd/2, -L/2), to(Wd/2, -L/2), to(Wd/2, L/2), to(-Wd/2, L/2)], g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(c.flatMap(([e, n]) => [e, y, -n]), 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute([0,0, 1,0, 1,1, 0,1], 2)); g.setIndex([0,1,2, 0,2,3]);
+      const m = new THREE.Mesh(g, markDecal(k)); m.renderOrder = 4; markGroup.add(m); continue; }
+    const B = k.yellow ? buf.y : buf.w;
+    for (const poly of markShapes(k)){ const base = B.v.length/3, tris = THREE.ShapeUtils.triangulateShape(poly.map(([a,b]) => new THREE.Vector2(a, b)), []);
+      for (const [a, b] of poly){ const [e, n] = to(a, b); B.v.push(e, y, -n); } for (const t of tris) B.idx.push(base + t[0], base + t[1], base + t[2]); }
+  }
+  for (const key of ['w', 'y']){ const B = buf[key]; if (!B.idx.length) continue;
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(B.v, 3)); g.setIndex(B.idx);
+    const m = new THREE.Mesh(g, lineMat(key === 'y', false)); m.renderOrder = 4; markGroup.add(m); }
+}
 // ---- road photo tiles: the actual pavement, warped to a top-down view (arrows, words, shields as painted) ----
 const tileMesh = new Map();
 function tileGeo(t){
@@ -481,6 +596,7 @@ function loop(t){
   else if (W.dirty.objs && t-lastObj > 1000){ lastObj=t; W.dirty.objs=false; rebuildObjs(); }
   else if (W.dirty.path){ W.dirty.path=false; rebuildPath(); }
   else if (W.dirty.lines && t-lastLines > 800){ lastLines=t; W.dirty.lines=false; rebuildLines(); }
+  else if (W.dirty.marks){ W.dirty.marks=false; rebuildMarks(); }
   else if (W.dirty.tiles){ W.dirty.tiles=false; updateTiles(false); }
   fadeAgents(t);
   const y = UP(pos.e,pos.n);

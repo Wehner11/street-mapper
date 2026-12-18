@@ -1,6 +1,7 @@
 // Map post-processing worker: lane-marking fusion, road photo mosaic, forward speed from the road texture,
 // keyframe storage, and the detailed "Improve map" pass with road common sense. Runs off the main thread.
 'use strict';
+try { importScripts('markings.js'); } catch(e){}
 
 // ---------------- storage (same IndexedDB as the app) ----------------
 const DB = 'street-mapper', ST = 'map';
@@ -595,10 +596,50 @@ async function improve(m){
   // tiles the live route touched but the refined one didn't: back to how they were
   for (const k of (S.resetPending || [])){ const [i, j] = k.split(',').map(Number); await tileGet(i, j, 'tilebak:'); const T = tiles.get(k); T.dirty = true; T.unsaved = true; await saveTile(T, false); }
   S.resetPending = null; await flushTiles(null, false);
+  // 5. road markings (arrows, words, stop lines, crosswalks, hatched areas, shields) off the finished road photo
+  let marks = [];
+  if (self.Marks && poses.length > 1){ prog(0.97, 'Improving map: reading the road markings'); await sleep0();
+    try { marks = await findMarks(R, M, poses[poses.length-1].s); stats.marks = marks.length; } catch(e){ stats.marksErr = String(e && e.message); } }
   await delRange('tilebak:'+S.key+':'); S.touched = new Set();
   stats.ms = Math.round(performance.now() - t0); stats.lines = out.length; stats.inferredLines = out.filter(L => L.inferred).length;
   stats.vMed = ctx.vMed != null ? +ctx.vMed.toFixed(1) : null;
-  return {lines: out.map(L => pack(L, {inferred: L.inferred})), absorbed, stats, route: poses.map(p => [+p.e.toFixed(2), +p.n.toFixed(2)])};
+  const tr = marks.filter(k => k.crop).map(k => k.crop.px.buffer);
+  postMessage({type:'reply', id: m.id, lines: out.map(L => pack(L, {inferred: L.inferred})), absorbed, stats, marks, route: poses.map(p => [+p.e.toFixed(2), +p.n.toFixed(2)])}, tr);
+  return null;
+}
+// Straighten the road photo along the route (rows: 10 cm steps along it, columns: 10 cm steps across, ±12 m)
+// in 100 m pieces, and look for paint that isn't a lane line.
+// a saved tile, read only (no backup copy, not marked as touched)
+const roTiles = new Map();
+async function tileRO(i, j){
+  const k = i+','+j; if (roTiles.has(k)) return roTiles.get(k);
+  let T = null; const saved = await get('tile:'+S.key+':'+k);
+  if (saved && saved.blob){ try { const bm = await createImageBitmap(saved.blob), c = new OffscreenCanvas(TP, TP), x = c.getContext('2d', {willReadFrequently:true}); x.drawImage(bm, 0, 0); bm.close(); T = {rgba: x.getImageData(0, 0, TP, TP).data}; } catch(e){} }
+  roTiles.set(k, T); if (roTiles.size > 30) roTiles.delete(roTiles.keys().next().value); return T;
+}
+async function findMarks(R, M, sEnd){
+  const res = RES, DH = 12, Wd = Math.round(2*DH/res), CH = 100, OV = 10, out = [];
+  const lineFns = M.map(m => (s) => { const k = Math.round(s), p = m.st.get(k); if (p) return p.d; const a = m.st.get(Math.floor(s)), b = m.st.get(Math.ceil(s)); return a ? a.d : b ? b.d : null; });
+  for (let sA = -5; sA < sEnd + 20; sA += CH - OV){
+    const Hn = Math.round(CH/res), px = new Uint8ClampedArray(Wd*Hn*4);
+    let any = 0;
+    for (let y=0;y<Hn;y++){ const s = sA + y*res;
+      for (let x=0;x<Wd;x++){ const d = -DH + (x+0.5)*res, p = refPoint(R, s, d), ti = Math.floor(p.e/TS), tj = Math.floor(p.n/TS);
+        const T = tiles.get(ti+','+tj) || await tileRO(ti, tj); if (!T) continue;
+        const ix = Math.floor((p.e - ti*TS)/RES), iy = Math.floor(((tj+1)*TS - p.n)/RES); if (ix < 0 || iy < 0 || ix >= TP || iy >= TP) continue;
+        const q = (iy*TP + ix)*4; if (!T.rgba[q+3]) continue; const o = (y*Wd + x)*4;
+        px[o] = T.rgba[q]; px[o+1] = T.rgba[q+1]; px[o+2] = T.rgba[q+2]; px[o+3] = 255; any++; } }
+    if (any < 2000) continue;
+    const r = Marks.find(px, Wd, Hn, res, {d0: -DH, s0: sA, lines: lineFns});
+    for (const k of r.marks){
+      if (k.s < sA + (sA > -5 ? OV/2 : -1e9) || k.s > sA + CH - OV/2) continue;   // each overlap belongs to one piece
+      const c = refPoint(R, k.s, k.d), a = refPoint(R, k.s - 1, k.d), b = refPoint(R, k.s + 1, k.d);
+      const mk = {kind: k.kind, sub: k.sub || null, e: +c.e.toFixed(2), n: +c.n.toFixed(2), hd: +Math.atan2(b.e - a.e, b.n - a.n).toFixed(3), ls: k.ls, ld: k.ld, yellow: k.yellow, s: +k.s.toFixed(1), d: +k.d.toFixed(2)};
+      if (k.read) mk.crop = Marks.crop(px, Wd, Hn, k.box, res);
+      out.push(mk); }
+    await sleep0();
+  }
+  return out;
 }
 
 // ---------------- messages ----------------
@@ -626,7 +667,7 @@ async function handle(m){
     case 'kfList': postMessage({type:'reply', id: m.id, list: S.kf.map(k => ({t: k.t}))}); break;
     case 'kfGet': { const r = S.kf[m.i] ? await get(S.kf[m.i].k) : null; postMessage({type:'reply', id: m.id, blob: r && r.blob, meta: r && {...r.meta, grid: undefined}}); break; }
     case 'flush': await paintPending(true); emitLive(true); await flushTiles(null, false); break;
-    case 'improve': { await paintPending(true); emitLive(true); const r = await improve(m); postMessage({type:'reply', id: m.id, ...r}); break; }
+    case 'improve': { await paintPending(true); emitLive(true); const r = await improve(m); if (r) postMessage({type:'reply', id: m.id, ...r}); break; }
     case 'loadTiles': {
       const ks = await keys('tile:'+m.key+':'); const out = [], tr = [];
       for (const k of ks.slice(0, 400)){ const r = await get(k); if (!r || !r.blob) continue; try { const bm = await createImageBitmap(r.blob); out.push({key: r.i+','+r.j, i: r.i, j: r.j, size: r.size || TS, bm}); tr.push(bm); } catch(e){} }

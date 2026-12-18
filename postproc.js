@@ -202,6 +202,22 @@ P.improve = async () => {
     const r = await ask({type:'improve', old, analyzed: !!an, oncoming: P.oncoming, vGps: P.gpsV && P.gpsV.length ? med(P.gpsV) : null, osm: P.source !== 'video', origin: W.origin});
     if (r && r.lines){ W.setImprovedLines(r.lines, r.absorbed || []); }
     if (r && r.route && P.source === 'video' && r.route.length > 1) W.setRoute(r.route);
+    if (r && r.marks){
+      // read the words and shields painted on the road (PaddleOCR), then put every marking on the map
+      const out = [], toRead = r.marks.filter(k => k.crop), night = !!(window.Vision && Vision.night && Vision.night.on);
+      for (let i=0;i<r.marks.length;i++){ const k = r.marks[i];
+        if (k.crop){ progress(0.97 + 0.03*(toRead.indexOf(k)+1)/toRead.length, 'Improving map: reading words on the road');
+          let L = null; try { L = window.SR && SR.readPixels ? await SR.readPixels(k.crop.px, k.crop.W, k.crop.H) : null; } catch(e){}
+          const text = L && L.length ? L.map(l => l.text).join(' ') : '', mean = text ? Marks.meaning(text, {kind: k.kind, blue: k.kind==='shield' ? 0.3 : 0, red: 0}) : null;
+          delete k.crop;
+          if (mean){ k.kind = mean.kind; k.text = mean.text; k.raw = text.slice(0, 40); }
+          else continue;   // an unreadable blob of paint (or a shield with no number) isn't worth drawing
+        }
+        // at night the headlight beam is a bright patch that rides along in your own lane: no shapes trusted there
+        else if (night && Math.abs(k.d) < 1.2) continue;
+        out.push(k); }
+      W.setMarks(out);
+    }
     W.consolidate(true);
     await W.save();
     P.improved = {ms: Math.round(performance.now()-t0), ...(r && r.stats || {})};

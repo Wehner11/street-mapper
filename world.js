@@ -132,6 +132,12 @@ const liveL = new Map();
 W.setLiveLines = (changed, ids) => { for (const L of changed) liveL.set(L.id, L); const keep = new Set(ids); for (const k of liveL.keys()) if (!keep.has(k)) liveL.delete(k);
   W.lines = frozen.concat([...liveL.values()]); W.dirty.lines = true; };
 // The detailed pass is done: its lines replace this drive's live ones and the earlier lines it merged in.
+// ---- painted road markings found by the detailed pass: {kind, sub, text, e, n, hd, ls, ld, yellow} ----
+// A new pass replaces the markings it covers (within 25 m of its route) and keeps those elsewhere.
+W.marks = [];
+W.setMarks = (list) => {
+  const near = (k) => list.some(q => Math.hypot(q.e - k.e, q.n - k.n) < 25);
+  W.marks = W.marks.filter(k => !near(k)).concat(list.map(k => ({...k, id: 'M' + (W.nextId++)}))); W.dirty.marks = true; };
 W.setImprovedLines = (list, absorbed) => { const gone = new Set(absorbed||[]); W.lines = frozen.filter(L => !gone.has(L.id)).concat(list.map(plainLine)); frozen = W.lines.slice(); liveL.clear(); W.dirty.lines = true; };
 // Video drives: the route as worked out over the whole drive replaces the one drawn while it ran.
 W.setRoute = (pts) => { W.path.length = Math.min(W.path.length, pathStart); let last = null;
@@ -269,7 +275,7 @@ W.elev = (e, n, raw) => {
 // ---- Save / load (IndexedDB on this device) ----
 const DB='street-mapper', ST='map';
 function idb(){ return new Promise((res,rej)=>{ const r=indexedDB.open(DB,1); r.onupgradeneeded=()=>r.result.createObjectStore(ST); r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error); }); }
-W.serialize = () => ({v:1, lines:W.lines.map(plainLine), lanes:[...W.lanes].map(([k,v])=>[k,[Math.round(v[0]*10)/10,Math.round(v[1]*10)/10]]), origin:W.origin, nextId:W.nextId, objs:W.objs, path:W.path, alts:W.alts,
+W.serialize = () => ({v:1, lines:W.lines.map(plainLine), marks:W.marks, lanes:[...W.lanes].map(([k,v])=>[k,[Math.round(v[0]*10)/10,Math.round(v[1]*10)/10]]), origin:W.origin, nextId:W.nextId, objs:W.objs, path:W.path, alts:W.alts,
   cells:[...W.cells].map(([k,v])=>[k, Array.from(v, x=>Math.round(x*10)/10)])});
 W.save = async () => { try{ const db=await idb(); await new Promise((res,rej)=>{const tx=db.transaction(ST,'readwrite'); tx.objectStore(ST).put(W.serialize(),W.key||'walk'); tx.oncomplete=res; tx.onerror=()=>rej(tx.error);}); }catch(e){} };
 W.kvPut = async (k, v) => { try{ const db=await idb(); await new Promise((res,rej)=>{const tx=db.transaction(ST,'readwrite'); tx.objectStore(ST).put(v,k); tx.oncomplete=res; tx.onerror=()=>rej(tx.error);}); }catch(e){} };
@@ -278,7 +284,8 @@ W.restore = (d) => {
     W.origin=d.origin; W.nextId=d.nextId||1; W.objs=d.objs||[]; W.path=d.path||[]; W.alts=d.alts||[];
     W.cells=new Map((d.cells||[]).map(([k,v])=>{ const a=new Float32Array(GTYPES.length); a.set(v.slice(0,GTYPES.length)); return [k,a]; })); W.lanes=new Map(d.lanes||[]);
     W.lines=Array.isArray(d.lines)?d.lines:[]; frozen=W.lines.slice(); pathStart=W.path.length;
-    W.dirty={cells:true,objs:true,path:true,terrain:true,lanes:true,lines:true,tiles:true}; W.rebucket();
+    W.marks=Array.isArray(d.marks)?d.marks:[];
+    W.dirty={cells:true,objs:true,path:true,terrain:true,lanes:true,lines:true,tiles:true,marks:true}; W.rebucket();
 };
 W.load = async () => {
   W.lines = []; frozen = []; liveL.clear(); pathStart = 0; for (const t of W.tiles.values()) t.bm?.close?.(); W.tiles.clear(); W.clearTiles = true; W.dirty.lines = true;
@@ -289,9 +296,9 @@ W.load = async () => {
     W.restore(d); return true;
   }catch(e){ return false; }
 };
-W.clear = () => { W.lines=[]; frozen=[]; pathStart=0; for (const t of W.tiles.values()) t.bm?.close?.(); W.tiles.clear(); W.tileQ=null; W.clearTiles=true; W.culs=[];
+W.clear = () => { W.marks=[]; W.dirty.marks=true; W.lines=[]; frozen=[]; pathStart=0; for (const t of W.tiles.values()) t.bm?.close?.(); W.tiles.clear(); W.tileQ=null; W.clearTiles=true; W.culs=[];
   (async()=>{ try{ const db=await idb(); const tx=db.transaction(ST,'readwrite'); tx.objectStore(ST).delete(IDBKeyRange.bound('tile:'+(W.key||'walk')+':','tile:'+(W.key||'walk')+':\uffff')); }catch(e){} })();
-  W.origin=null; W.cells.clear(); W.lanes.clear(); W.medians=[]; W.objs=[]; W.path=[]; W.alts=[]; altGrid.clear(); W.nextId=1; offset=null; base0=null; W.dirty={cells:true,objs:true,path:true,terrain:true,lanes:true}; W.save(); };
+  W.origin=null; W.cells.clear(); W.lanes.clear(); W.medians=[]; W.objs=[]; W.path=[]; W.alts=[]; altGrid.clear(); W.nextId=1; offset=null; base0=null; W.dirty={cells:true,objs:true,path:true,terrain:true,lanes:true,lines:true,marks:true}; W.save(); };
 
 // GeoJSON export with real latitude/longitude.
 W.geojson = () => {
@@ -305,6 +312,7 @@ W.geojson = () => {
     const push=()=>{ if(run && run.c.length>1) F.push({type:'Feature',properties:{kind:'lane marking', color:L.yellow?'yellow':'white', style:L.dashed?'dashed':'solid', inferred:!!run.inf, inferred_as:run.inf?(L.inferred||'gap fill'):null, confidence:L.conf, evidence:L.ev},geometry:{type:'LineString',coordinates:run.c}}); };
     for (let i=0;i<n;i++){ const inf=!!(L.inf&&L.inf[i]); if(!run||run.inf!==inf){ const keep=run&&run.c.length?run.c[run.c.length-1]:null; push(); run={inf,c:keep?[keep]:[]}; } run.c.push(ll(L.pts[i*2],L.pts[i*2+1])); }
     push(); }
+  for (const k of W.marks) F.push({type:'Feature',properties:{kind:'road marking', marking:k.kind, direction:k.sub||null, text:k.text||null, color:k.yellow?'yellow':'white', length_m:k.ls, width_m:k.ld, heading_deg:Math.round(((k.hd*180/Math.PI)%360+360)%360)},geometry:{type:'Point',coordinates:ll(k.e,k.n)}});
   for (const c of W.findCulDeSacs()) F.push({type:'Feature',properties:{kind:'cul-de-sac', radius_m:+c.r.toFixed(1)},geometry:{type:'Point',coordinates:ll(c.e,c.n)}});
   if (!W.lines.length) for (const [k,v] of W.lanes){ const t=W.laneType(v); if(!t) continue; const [i,j]=k.split(',').map(Number); F.push({type:'Feature',properties:{kind:'lane line',color:t},geometry:{type:'Point',coordinates:ll((i+.5)*LANE,(j+.5)*LANE)}}); }
   for (const ob of W.real()) F.push({type:'Feature',properties:{kind:ob.o, name:ob.label||null, text:ob.text||null, width_m:+(+ob.w).toFixed(2), height_m:+(+ob.h).toFixed(2), sightings:ob.c, tagged_by_hand:ob.manual},geometry:{type:'Point',coordinates:ll(ob.e,ob.n)}});

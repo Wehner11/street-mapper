@@ -100,3 +100,19 @@ video mode in a headless browser (same code as the phone).
 - Buildings are no longer mapped.
 - **Map post-processing merged** (helper's branch). Lane markings in the 3D map are now continuous lines, dashed where the paint is dashed, instead of dot clouds. The road surface is built from the camera picture, and the route follows the curves read from the lane lines. Signs and lights are merged to one object each. An "Improve map" pass runs after each drive and fills gaps where common sense allows. The other direction of a road is mirrored only on confirmed two-way roads. OpenStreetMap is used for a highway lane-count check only, and only after the drive.
   - Merged code: c12 88%, d01 79% own lane found, no errors.
+
+## 21:30 UTC — road markings, US sign database, signs on mast arms
+- **Road markings.** After a drive, the Improve-map pass straightens the road photo along the route (10 cm per pixel, ±12 m) and finds paint that isn't a lane line. It then sorts it into arrows (straight, left, right and combinations), words, stop lines, crosswalks (ladder or two lines), hatched/chevron areas and painted route shields. Words and shields are read with PaddleOCR (letters are un-stretched first), e.g. "ONLY", "Interstate 25". They're drawn in the 3D map as clean paint and exported in GeoJSON.
+  - Drawn test road: 9 of 9 markings found, classified and read, in about 20 ms per 100 m.
+  - Real clips (360p): d01 went from 25 false markings to 0 after adding these rules:
+    - arrows need a head at least 2.2× the shaft width;
+    - arrows, words and shields must sit mid-lane, never on a lane line;
+    - shields must be at least 1.5 × 0.9 m with a number read on them;
+    - hatched areas need 3 or more parallel stripes;
+    - at night, nothing is trusted in your own lane (the headlight beam).
+  - Not yet seen on a real marking: the test clips are too low resolution. The phone's 1080p drives are the real test.
+- **US sign database (MUTCD), signdb.js.** About 95 standard signs (stop, yield, speed limits, no turn on red, no U-turn, one way, do not enter, signal ahead, lane ends, school, road work, exits, shields, street names, services) with their codes, shapes and colours. The read words pick the best match, and the longest phrase wins ("EXIT ONLY" over "ONLY").
+  - Everything else with real words is kept as a business sign; close misreads of common chains are corrected ("STARBUCKE" → Starbucks). A green, yellow or blue sign is never called a business.
+  - 27 of 27 test phrases matched correctly.
+- **3D signs in their real shape**: octagon stop, downward triangle yield, diamond warnings, pentagon school, round, shield, pennant and crossbuck. Each has its real colours, the words as read, and a grey back. Business signs stand on a tall pylon.
+- **Signs on signal mast arms.** A sign 2.6 m or higher within 3.5 m of a signal's mast arm (no turn on red, no U-turn, street names) is hung from the arm instead of floating on its own post.

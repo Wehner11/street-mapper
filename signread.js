@@ -128,7 +128,13 @@ const SR = (() => {
     keep(job, words.text, words.conf, null);
   }
   function keep(job, text, conf, lines){
-    const ob = job.ob, label = interpret(text), words = {text, conf};
+    let db = self.SIGNDB ? SIGNDB.match(text) : null;
+    // the sign's colour outranks a guess of "business": green is a guide sign, yellow a warning, blue services
+    if (db && db.kind === 'business' && /guide|warning|info/.test(job.ob.cat||'')){ const k = job.ob.cat;
+      db = {code: k==='guide' ? 'D1-1' : k==='warning' ? 'W-text' : 'D9-text', name: text.trim().slice(0, 40), shape: k==='warning' ? 'diamond' : 'wide', bg: k==='guide' ? '#1f7a43' : k==='warning' ? '#ffd23c' : '#1f4fa8', fg: k==='warning' ? '#111111' : '#ffffff', kind: k}; }
+    const ob = job.ob, label = db ? db.name : interpret(text), words = {text, conf};
+    if (db){ ob.mutcd = db.code; ob.shape = db.shape; ob.sbg = db.bg; ob.sfg = db.fg;
+      ob.cat = {regulatory:'regulatory', warning:'warning', construction:'warning', school:'warning', guide: db.code==='D3-1' ? 'street name' : 'guide', info:'info', business:'business'}[db.kind] || ob.cat; }
     // a fragment like "Fas" or "4" is noise, not something worth writing on the map
     const alnum = (words.text.match(/[A-Za-z0-9]/g) || []).length;
     if (!label && !(alnum >= 6 && /[A-Za-z]{4,}/.test(words.text))) return;
@@ -158,6 +164,15 @@ const SR = (() => {
 
   return {
     stats,
+    // Read any picture (RGBA pixels) with PaddleOCR: road words, shields. Resolves to [{text, conf, box}] or null.
+    async readPixels(px, W, H){
+      const w = await paddle(); if (!w) return null;
+      // tiny crops read badly: blow them up so letters are ~40 px tall
+      const k = Math.max(1, Math.min(4, 120/Math.min(W, H))), c = document.createElement('canvas'); c.width = Math.round(W*k); c.height = Math.round(H*k);
+      const t = document.createElement('canvas'); t.width = W; t.height = H; t.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(px), W, H), 0, 0);
+      const g = c.getContext('2d', {willReadFrequently:true}); g.imageSmoothingQuality = 'high'; g.drawImage(t, 0, 0, c.width, c.height);
+      const r = await paddleRead(w, c); return (r.lines || []).filter(l => l.conf >= 0.5);
+    },
     // Offer a view of sign `ob` (box x,y,w,h in camera pixels). Only bigger views than the one already read are used.
     offer(ob, src, x, y, w, h, done){
       if (!ob || failed) return;
