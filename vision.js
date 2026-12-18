@@ -294,6 +294,13 @@ V.dashProf = null;   // per column (64 across): camera row where the dashboard s
 V.dashAt = (u, cam) => { const P = V.dashProf; if (!P) return V.dashV || Infinity; const x = Math.max(0, Math.min(P.length-1, Math.floor(u/cam.vw*P.length))); return P[x]; };
 V.pillars = null;   // per column (64 across): true where a windshield pillar / phone mount blocks the view
 V.inGlare = (u, v, cam) => { if (V.pillars && V.pillars[Math.max(0, Math.min(63, Math.floor(u/cam.vw*64)))]) return true; if (V.dashProf ? v >= V.dashAt(u, cam) : (V.dashV && v >= V.dashV)) return true; const G=V.glare; if (!G.m) return false; const x=Math.floor(u/cam.vw*G.W), y=Math.floor(v/cam.vh*G.H); return x>=0&&y>=0&&x<G.W&&y<G.H && G.m[y*G.W+x]>0; };
+// Has this box of the picture stayed frozen while driving? (part of the car: the phone, a mount, the dash)
+V.isFrozen = (u0, v0, u1, v1, cam) => {
+  const G = V.glare; if (!gStat || !G.H || G.n < 20 || !(G.ms > 1.5)) return false;
+  const x0 = Math.max(0, Math.floor(u0/cam.vw*GW)), x1 = Math.min(GW-1, Math.floor(u1/cam.vw*GW)), y0 = Math.max(0, Math.floor(v0/cam.vh*G.H)), y1 = Math.min(G.H-1, Math.floor(v1/cam.vh*G.H));
+  let n = 0, f = 0; for (let y=y0;y<=y1;y++) for (let x=x0;x<=x1;x++){ n++; if (gStat[y*GW+x] < G.ms*0.3) f++; }
+  return n > 0 && f/n > 0.6;
+};
 V.resetGlare = () => { gPrev = null; V.glare.m = null; V.glare.frac = 0; V.glare.n = 0; V.glare.rowStatic = null; };
 
 // ---------- lane markings ----------
@@ -349,6 +356,30 @@ V.lanes = (src, seg, cam, pose, maxD=30) => {
     rows.push(row);
   }
   V.laneStats = {raw: rows.reduce((n,r)=>n+r.length,0)};
+  // Night signal lamps: small, intensely coloured red or green spots clearly above the horizon (tail lights
+  // are lower than the camera, so they sit below it). Green is unmistakable at night; red is only kept when
+  // it isn't one of a row of lamps (truck clearance lights come in rows of three).
+  V.lampDots = [];
+  if (night && V.lampScan){
+    const top = Math.min(LH, Math.max(0, Math.floor(hvl + cam.f*Math.tan(2.5*Math.PI/180)/sc))), cand = [];
+    for (let y=2; y<top; y++) for (let x=1; x<LW-1; x++){
+      const p=(y*LW+x)*4, r=d[p], gg=d[p+1], b=d[p+2], mx=Math.max(r,gg,b), mn=Math.min(r,gg,b);
+      if (mx < 120 || mx - mn < 60) continue;
+      // only green for now: streetlights are yellow-orange and plenty of shops, beacons and tail lights are red
+      const col = gg >= r*1.25 && gg >= b*0.8 && gg - r > 50 ? 'green' : null;
+      if (!col) continue;
+      // a local peak: brighter than its 4 neighbours (one hit per lamp)
+      const L = (q) => Math.max(d[q], d[q+1], d[q+2]);
+      if (mx < L(p-4) || mx < L(p+4) || mx < L(p-LW*4) || mx < L(p+LW*4)) continue;
+      cand.push({x, y, col, mx});
+    }
+    for (const c of cand){
+      if (cand.filter(o => o !== c && o.col === c.col && Math.abs(o.y - c.y) <= 2 && Math.abs(o.x - c.x) <= 10).length >= 1 && c.col !== 'green') continue;
+      if (cand.filter(o => o !== c && Math.abs(o.x - c.x) <= 3 && Math.abs(o.y - c.y) <= 3).length) { if (cand.some(o => o !== c && Math.abs(o.x - c.x) <= 3 && Math.abs(o.y - c.y) <= 3 && o.mx > c.mx)) continue; }
+      V.lampDots.push({u: c.x*sc, v: c.y*sc, col: c.col});
+    }
+    if (V.lampDots.length > 6) V.lampDots.length = 0;   // a whole field of coloured lights: a town's signs, not signals
+  }
   // Calibration scan: bright thin stripes found in picture terms only (no road geometry), from high in the
   // picture down to where the main scan starts. Used to find the horizon point when the camera's tilt is
   // still unknown (a wrong guess hides the far paint from the main scan above).

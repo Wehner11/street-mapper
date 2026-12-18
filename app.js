@@ -439,7 +439,7 @@ function laneLoop(){
 function laneStep(){
   if (mode().lanes && video.readyState>=2 && S.seg){
     const cam = camModel(), pose = poseNow(), base = baseNow();
-    V.laneStrict = set.mode==='walk'; V.calScan = set.mode==='car' && (!S.vpH || S.vpH.length < 30 || (S.iter & 3) === 0);
+    V.lampScan = set.mode==='car'; V.laneStrict = set.mode==='walk'; V.calScan = set.mode==='car' && (!S.vpH || S.vpH.length < 30 || (S.iter & 3) === 0);
     const dots = V.lanes(video, S.seg, cam, pose, set.mode==='walk' ? 18 : 28), pts = [];
     const tNow = performance.now(), lanes = V.fitLanes(dots, tNow, cam, pose), inLane = new Set();
     calibrate(lanes, cam, tNow);
@@ -454,6 +454,18 @@ function laneStep(){
         W.voteLane(p.e, p.n, d.yellow, k*w/(1+d.gp.dist/10)); if (k===1 && pts.length<120) pts.push([p.e,p.n,0.06, 1, d.yellow?0.82:1, d.yellow?0.24:1]); } }
     if (pts.length) M3.addPoints(pts);
     S.laneDots = dots; S.lanes = lanes; S.lanePose = {cam, pose};
+    // night signals: assume the usual ~5.5 m lamp height to place them (their size in the picture is all glow)
+    S.lamps = [];
+    for (const L of (V.lampDots || [])){
+      if (V.inGlare(L.u, L.v, cam)) continue;
+      if (V.isFrozen(L.u-6, L.v-6, L.u+6, L.v+6, cam)) continue;
+      const hv = V.horizonV(cam, pose), ang = Math.atan((hv - L.v)/cam.f);
+      const dist = Math.min(70, (5.5 - pose.h)/Math.tan(Math.max(0.02, ang))); if (!(dist > 8)) continue;   // near the horizon: far off; ~70 m
+      const gp = V.atDistance(L.u, L.v, dist, cam, pose);
+      S.lamps.push({...L, dist});
+      if (S.fix || S.source==='video'){ const wp = toWorld(gp, base);
+        const ob = W.sight('tlight', wp.e, wp.n, 0, 0, false, base.hd+Math.PI, 0.4, null, 0, {r: Math.max(3, dist*0.15), info: {orient:'vertical', heads:3, lit:L.col, mount: Math.abs(gp.right) < 7 ? 'mast arm' : 'pole', arm: Math.max(3, Math.min(12, 7 - gp.right)), up: 5.5, px: 1}});
+        if (ob){ ob.lit = L.col; ob.litT = Date.now(); ob.up = ob.up || 5.5; } } }
   } else { S.laneDots = []; S.lanes = []; }
 }
 
@@ -504,6 +516,8 @@ function integrate(r, cam, pose, base, canMap){
       if ((x+y)%4===1) { const k = rgb(c.col), j = gp.dist*0.03; pts.push([w.e+(Math.random()-0.5)*j*4, w.n+(Math.random()-0.5)*j*4, 0.06, k[0]*0.55, k[1]*0.55, k[2]*0.55]); }
     }
   }
+  if (!S.signHeat) S.signHeat = new Float32Array(16*9);
+  if ((S.speed||0) > 2 || S.source==='video') for (let i=0;i<S.signHeat.length;i++) S.signHeat[i] *= 0.93;
   for (const b of V.blobs(lab, MW, MH)){
     const u = (b.bx+0.5)*sx, v = (b.y1+1)*sy, wpx = (b.x1-b.x0+1)*sx;
     let gp = null, w = 0, h = 0, hd = null, label = '', img = null;
@@ -517,6 +531,12 @@ function integrate(r, cam, pose, base, canMap){
       if (P.clip > 0.3 && P.green < 0.2 && P.blue < 0.2) continue; // a lamp, headlight or streetlight, not a sign
       if (night && P.red > 0.3 && P.white < 0.06) continue;         // glowing red with no white letters = tail light
       if (b.touchesBottom || b.touchesTop && P.green < 0.3) continue;
+      if (V.isFrozen(b.x0*sx, b.y0*sy, b.x0*sx+wpx, b.y0*sy+hpx, cam)) continue;   // stays put while driving: the phone, a sticker, the mount
+      // a real sign drifts across the picture as you pass it; one that sits in the same spot frame after frame
+      // while you drive is in the car (a phone, a sticker). Count hits per patch of the picture.
+      if (set.mode!=='walk'){ const hk = Math.min(15, Math.floor(cx/MW*16)) + 16*Math.min(8, Math.floor(cy/MH*9));
+        S.signHeat[hk] += 1; if (S.signHeat[hk] > 10) continue; }
+      if (set.mode!=='walk' && (b.y1+1)*sy > V.dashAt(cx*sx, cam) - 0.04*cam.vh) continue;   // sitting on the dash edge
       const K = V.signKind(P), d = cam.f*K.w/wpx; if (d<3 || d>(night ? Math.min(K.max, 60) : K.max)) continue;
       gp = V.atDistance(cx*sx, cy*sy, d, cam, pose); label = K.label;
       if (gp.up < 0.3) continue;                                    // signs stand up off the road; this is on the road surface
@@ -671,6 +691,9 @@ function draw(t){
     g.fillStyle=c; g.beginPath(); g.arc(X(m.u), Y(m.v), 5*dpr, 0, 7); g.fill();
     label(m.text, X(m.x0)+2*dpr, Y(m.y0)-5*dpr, c, '#05100a');
   }
+  for (const L of (S.lamps || [])){ const c = L.col==='red' ? '#ff3b4a' : L.col==='green' ? '#2ee88a' : '#ffd23c';
+    g.strokeStyle = c; g.lineWidth = 2*dpr; g.beginPath(); g.arc(X(L.u), Y(L.v), 9*dpr, 0, 7); g.stroke();
+    label(`Signal · ${L.col} · ${Math.round(L.dist)} m`, X(L.u)+12*dpr, Y(L.v)-6*dpr, c, '#05100a'); }
   for (const d of S.dets){
     const c = d.lit==='red' ? '#ff3b4a' : d.lit==='yellow' ? '#ffd23c' : d.lit==='green' ? '#2ee88a' : d.kind==='stop' ? '#ff3b4a' : d.kind==='agent' ? '#b18cff' : '#ffffff';
     g.strokeStyle=c; g.lineWidth=2.5*dpr; corners(X(d.x), Y(d.y), d.w*R.s, d.h*R.s);
