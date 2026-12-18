@@ -82,3 +82,8 @@ video mode in a headless browser (same code as the phone).
 - Camera height came out 3.6–4 m (truck is ~2.5) because short ghost streaks near the middle were taken as the own-lane lines. Height now uses only well-supported lines (≥ half the best support, ≥ 10% of picture height).
 - Own lane found: c01 26→57, c02 41→58, c03 53→63, c12 ~42→68, c09 (day) 81→83; c05 62→58, c11 37→33 (noise range).
 - Sign reader: drops fragments like "Fas" / "4" unless they are a known sign.
+
+## 14:40 UTC — c11 (side-window reflections), tried and reverted
+- c11 (33%) is a curved side-window view with the cab interior reflected over half the glass; lines get found on the reflections and the horizon sits ~9% too high.
+- Tried a looser horizon re-lock (15 readings, 60% agreement): c11 34%, c01 55%, c12 59% — no gain, reverted.
+- Next: reject lines whose vanishing point disagrees with the road's (reflections converge elsewhere), and mask the reflected cab panel like the dash.
