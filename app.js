@@ -488,29 +488,6 @@ function signRead(ob){
   if (S.readLog.length > 4) S.readLog.length = 4;
 }
 
-// How a traffic light is built, from its box in the picture: which way the heads are stacked, how many
-// lamps, which one is lit (and its colour), and whether it hangs over the road (mast arm / span wire)
-// or stands on a pole at the roadside.
-const tlc = document.createElement('canvas'), tlg = tlc.getContext('2d', {willReadFrequently:true});
-function lightInfo(x, y, w, h, gp){
-  const orient = h >= w*1.25 ? 'vertical' : w >= h*1.25 ? 'horizontal' : 'square';
-  const long = Math.max(w, h), short = Math.max(1, Math.min(w, h));
-  const heads = orient==='square' ? 1 : Math.max(3, Math.min(5, Math.round(long/short*1.05)));
-  // sample along the stack: the lit lamp is the bright, saturated spot
-  const N = 24; tlc.width = orient==='horizontal' ? N : 6; tlc.height = orient==='horizontal' ? 6 : N;
-  let lit = null, pos = null;
-  try {
-    tlg.drawImage(video, x, y, w, h, 0, 0, tlc.width, tlc.height);
-    const d = tlg.getImageData(0, 0, tlc.width, tlc.height).data; let best = 0;
-    for (let i=0;i<N;i++){ let sr=0, sg=0, sb=0, n=0;
-      for (let j=0;j<6;j++){ const px = orient==='horizontal' ? (j*tlc.width + i) : (i*tlc.width + j), q = px*4; sr+=d[q]; sg+=d[q+1]; sb+=d[q+2]; n++; }
-      sr/=n; sg/=n; sb/=n; const mx = Math.max(sr,sg,sb), sat = mx - Math.min(sr,sg,sb), score = mx*0.6 + sat;
-      if (mx > 110 && sat > 45 && score > best){ best = score; pos = i/(N-1);
-        lit = sr > sg*1.35 && sr > sb*1.4 ? (sg > sr*0.55 ? 'yellow' : 'red') : (sg >= sr*0.9 || sb > sr) ? 'green' : 'yellow'; } }
-  } catch(e){}
-  const over = gp && Math.abs(gp.right) < 7 && gp.up > 4.2;      // hanging above the lanes
-  return {orient, heads, lit, pos, mount: over ? 'mast arm' : 'pole', arm: gp ? Math.max(3, Math.min(12, 7 - gp.right)) : 6, up: gp ? +gp.up.toFixed(1) : null, px: Math.round(long)};
-}
 
 // Scene mask -> ground votes, object sightings and point-cloud points.
 function integrate(r, cam, pose, base, canMap){
@@ -633,7 +610,7 @@ function integrateDet(dets, cam, pose, base, canMap){
       agents.push({kind:spec.agent, e:wp.e+s*depth, n:wp.n+c*depth, hd: set.mode==='side' ? base.hd - yaw() : base.hd});
     } else {
       const img = (spec.o==='stop'||spec.o==='tlight') && w>=26 ? V.snap(video, x, y, w, h) : null;
-      const tl = spec.o==='tlight' ? lightInfo(x, y, w, h, gp) : null;
+      const tl = spec.o==='tlight' ? V.lightInfo(video, x, y, w, h, gp) : null;
       const ob = W.sight(spec.o, wp.e, wp.n, 0, 0, false, base.hd+Math.PI, V.night.on?0.6:1, img, w, tl ? {info: tl, r: Math.max(2, gp.dist*0.12)} : null);
       if (ob && spec.o==='stop') SR.offer(ob, video, x, y, w, h, signRead);
       if (tl){ const o2 = out[out.length-1]; o2.text = 'Traffic light · ' + [tl.lit, tl.heads>1 ? tl.heads+' lamps '+tl.orient : null, tl.mount].filter(Boolean).join(' · ') + ` · ${gp.dist.toFixed(0)} m`; o2.lit = tl.lit; }
