@@ -76,3 +76,9 @@ video mode in a headless browser (same code as the phone).
 - A failed read is retried once at 2/3 scale before giving up.
 - A sign whose only readable text is 15–85 (multiple of 5) is labelled as a speed limit (far-away speed signs).
 - Test signs: 9 of 9 read (was 7 of 9). Night dash trace across the dark area under the gauges also committed.
+
+## 10:40 UTC — horizon re-lock + camera height from strong lines
+- Worst clip was c01 (26%): the horizon locked on bad readings in the first second, then rejected every correct reading as an outlier. Now rejected readings are kept; if they agree with each other it re-locks onto them.
+- Camera height came out 3.6–4 m (truck is ~2.5) because short ghost streaks near the middle were taken as the own-lane lines. Height now uses only well-supported lines (≥ half the best support, ≥ 10% of picture height).
+- Own lane found: c01 26→57, c02 41→58, c03 53→63, c12 ~42→68, c09 (day) 81→83; c05 62→58, c11 37→33 (noise range).
+- Sign reader: drops fragments like "Fas" / "4" unless they are a known sign.

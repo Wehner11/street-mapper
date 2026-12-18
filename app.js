@@ -198,7 +198,7 @@ $('go').onclick = async () => {
   if (ok) begin();
 };
 function begin(){
-  S.running=true; S.iter=0; S.sizeSet = false; S.vpH = []; S.vpUs = []; V.vpU = null; S.calHs = []; S.calH = null; $('intro').hidden=true; V.resetLanes(); V.resetGlare(); S.dashA = 0; V.dashV = 0; V.dashProf = null; S.dashP = null; S.dashG = null;
+  S.running=true; S.iter=0; S.sizeSet = false; S.vpH = []; S.vpUs = []; S.vpOut = []; V.vpU = null; S.calHs = []; S.calH = null; $('intro').hidden=true; V.resetLanes(); V.resetGlare(); S.dashA = 0; V.dashV = 0; V.dashProf = null; S.dashP = null; S.dashG = null;
   $('goTxt').textContent='Stop mapping'; $('go').classList.add('on');
   loop(); laneLoop();
 }
@@ -339,7 +339,7 @@ function imageLines(dots, cam){
     let n=0, sv=0, su=0, svv=0, suv=0, vmin=1e9, vmax=-1e9;
     for (const d of inl){ n++; sv+=d.v; su+=d.u; svv+=d.v*d.v; suv+=d.u*d.v; vmin=Math.min(vmin,d.v); vmax=Math.max(vmax,d.v); }
     const den = n*svv - sv*sv;
-    if (vmax - vmin >= cam.vh*0.06 && Math.abs(den) > 1e-6){ const B = (n*suv - sv*su)/den; out.push({A:(su - B*sv)/n, B, n, vmin}); }
+    if (vmax - vmin >= cam.vh*0.06 && Math.abs(den) > 1e-6){ const B = (n*suv - sv*su)/den; out.push({A:(su - B*sv)/n, B, n, vmin, span: vmax - vmin}); }
     pool = pool.filter(d => !inl.includes(d));
   }
   return out;
@@ -360,7 +360,14 @@ function calibrate(lanes, cam, now){
     if (!(v > cam.vh*0.05 && v < cam.vh*0.75)) continue;
     if (v > Math.min(l.vmin, r.vmin) - 2) continue;                   // the horizon is above the paint, never below it
     if (u < cam.vw*0.15 || u > cam.vw*0.85) continue;                  // roads run roughly ahead
-    if (cur != null && Math.abs(v - cur) > cam.vh*0.08) continue;      // once settled, ignore wild outliers
+    if (cur != null && Math.abs(v - cur) > cam.vh*0.08){               // once settled, ignore wild outliers...
+      S.vpOut = S.vpOut || []; S.vpOut.push({v, u}); if (S.vpOut.length > 30) S.vpOut.shift();
+      // ...unless the outliers agree with each other: then the first lock was wrong (bad start, mount moved)
+      const o = S.vpOut; if (o.length >= 20){ const mv = median(o.map(x=>x.v)), near = o.filter(x => Math.abs(x.v - mv) < cam.vh*0.04).length;
+        if (near >= o.length*0.75 && near > S.vpH.filter(x => Math.abs(x - cur) < cam.vh*0.04).length*0.5){
+          S.vpH = o.map(x=>x.v); S.vpUs = o.map(x=>x.u); S.vpOut = []; S.calHs = []; S.calH = null; } }
+      continue; }
+    if (S.vpOut && S.vpOut.length) S.vpOut.shift();                    // good samples slowly forget old outliers
     S.vpH.push(v); if (S.vpH.length > 60) S.vpH.shift();
     S.vpUs = S.vpUs || []; S.vpUs.push(u); if (S.vpUs.length > 60) S.vpUs.shift();
   }
@@ -370,7 +377,10 @@ function calibrate(lanes, cam, now){
     S.vpPitch = p;
     if (!S.tiltOk) S.pitch = S.pitch + (p - S.pitch)*0.3;          // no tilt sensor (videos): use the horizon point
     // your own lane = the nearest line on each side (smallest slope in the picture)
-    const el = left.reduce((a,b)=> Math.abs(b.B) < Math.abs(a.B) ? b : a), er = right.reduce((a,b)=> b.B < a.B ? b : a);
+    // ...among well-supported lines only: short ghost streaks near the middle (reflections) would make the lane look narrow
+    const strong = side => { const m = Math.max(...side.map(l=>l.n)); return side.filter(l => l.n >= m*0.5 && l.span >= cam.vh*0.1); };
+    const sl = strong(left), sr = strong(right); if (!sl.length || !sr.length) return;
+    const el = sl.reduce((a,b)=> Math.abs(b.B) < Math.abs(a.B) ? b : a), er = sr.reduce((a,b)=> b.B < a.B ? b : a);
     const h = LANE_W*Math.cos(p)/(er.B - el.B);
     if (h > 0.6 && h < 5){ S.calHs.push(h); if (S.calHs.length > 80) S.calHs.shift(); }
     if (S.calHs.length >= 15) S.calH = median(S.calHs);

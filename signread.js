@@ -86,6 +86,9 @@ const SR = (() => {
     job.ob.triedSize = Math.max(job.ob.triedSize||0, job.size);
     if (!words.text) return;
     const ob = job.ob, label = interpret(words.text);
+    // a fragment like "Fas" or "4" is noise, not something worth writing on the map
+    const alnum = (words.text.match(/[A-Za-z0-9]/g) || []).length;
+    if (!label && !(alnum >= 6 && /[A-Za-z]{4,}/.test(words.text))) return;
     ob.text = words.text.slice(0, 80); ob.textSize = job.size; ob.textConf = Math.round(words.conf);
     if (label) ob.label = label;
     job.done && job.done(ob);
