@@ -2,9 +2,9 @@
 {
 const CELL = 0.5;                       // ground grid cell size, meters
 const LANE = 0.2;                       // lane-line cell size, meters
-const GTYPES = ['road','sidewalk','grass','mulch','rock','plants'];
-const GCOL = {road:0x3a3f45, sidewalk:0xeef2ef, grass:0x4fc25a, mulch:0x8a5a36, rock:0x9c9a94, plants:0x1f8a48};
-const GNAME = {road:'Road', sidewalk:'Sidewalk', grass:'Grass', mulch:'Mulch / dirt', rock:'Rock', plants:'Plants'};
+const GTYPES = ['road','sidewalk','grass','mulch','rock','plants','water'];
+const GCOL = {road:0x3a3f45, sidewalk:0xeef2ef, grass:0x4fc25a, mulch:0x8a5a36, rock:0x9c9a94, plants:0x1f8a48, water:0x2a6fd6};
+const GNAME = {road:'Road', sidewalk:'Sidewalk', grass:'Grass', mulch:'Mulch / dirt', rock:'Rock', plants:'Plants', water:'Water'};
 // Objects: merge radius (m) and how many sightings before it counts as real.
 const OBJ = {
   tree:   {r:2.2, need:3, name:'Trees'},
@@ -18,7 +18,12 @@ const OBJ = {
   bench:  {r:1.5, need:2, name:'Benches'},
   tlight: {r:2,   need:2, name:'Traffic lights'},
   meter:  {r:1,   need:2, name:'Parking meters'},
-  mailbox:{r:1,   need:1, name:'Mailboxes'},
+  mailbox:{r:1,   need:3, name:'Mailboxes'},
+  planter:{r:1,   need:3, name:'Planters'},
+  railing:{r:2.5, need:4, name:'Railings'},
+  flag:   {r:2,   need:3, name:'Flags'},
+  steps:  {r:2,   need:3, name:'Steps'},
+  fountain:{r:3,  need:3, name:'Fountains'},
   shrub:  {r:1.5, need:3, name:'Shrubs'},
   box:    {r:1.2, need:3, name:'Utility boxes'},
 };
@@ -80,7 +85,7 @@ W.real = () => W.objs.filter(ob => ob.c >= OBJ[ob.o].need);
 // Medians: islands of grass / mulch / rock / plants mostly surrounded by road.
 W.findMedians = () => {
   const fill = new Map(), road = new Set();
-  for (const [k,v] of W.cells){ const t=W.cellType(v); if(!t) continue; if(t==='road') road.add(k); else if(t!=='sidewalk') fill.set(k,t); }
+  for (const [k,v] of W.cells){ const t=W.cellType(v); if(!t) continue; if(t==='road') road.add(k); else if(t!=='sidewalk' && t!=='water') fill.set(k,t); }
   const seen = new Set(), out = [];
   for (const k0 of fill.keys()){
     if (seen.has(k0)) continue;
@@ -182,7 +187,7 @@ W.serialize = () => ({v:1, lanes:[...W.lanes].map(([k,v])=>[k,[Math.round(v[0]*1
 W.save = async () => { try{ const db=await idb(); await new Promise((res,rej)=>{const tx=db.transaction(ST,'readwrite'); tx.objectStore(ST).put(W.serialize(),W.key||'walk'); tx.oncomplete=res; tx.onerror=()=>rej(tx.error);}); }catch(e){} };
 W.restore = (d) => {
     W.origin=d.origin; W.nextId=d.nextId||1; W.objs=d.objs||[]; W.path=d.path||[]; W.alts=d.alts||[];
-    W.cells=new Map((d.cells||[]).map(([k,v])=>[k,Float32Array.from(v)])); W.lanes=new Map(d.lanes||[]);
+    W.cells=new Map((d.cells||[]).map(([k,v])=>{ const a=new Float32Array(GTYPES.length); a.set(v.slice(0,GTYPES.length)); return [k,a]; })); W.lanes=new Map(d.lanes||[]);
     W.dirty={cells:true,objs:true,path:true,terrain:true,lanes:true}; W.rebucket();
 };
 W.load = async () => {

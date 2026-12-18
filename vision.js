@@ -1,7 +1,7 @@
 // Vision: scene segmentation (SegFormer-B0, ADE20K classes) and object detection (COCO-SSD),
 // plus the camera geometry that turns a pixel into a spot on the ground.
 {
-const S = 512, M = 128; // model input size, mask size
+let S = 512; const M = 128; // model input size (changes per mode), mask size
 
 // What each scene class becomes on the map.
 // kind "ground": painted onto the ground grid. kind "obj": becomes a mapped object.
@@ -27,8 +27,29 @@ const CLASSES = {
   87: {name:'Streetlight',kind:'obj',o:'light',  col:[255,240,140]},
   43: {name:'Sign',      kind:'obj', o:'sign',   col:[255,90,200]},
   32: {name:'Fence',     kind:'obj', o:'fence',  col:[200,140,255]},
-  20: {name:'Car',       kind:'skip', col:[0,170,255]},
-  12: {name:'Person',    kind:'skip', col:[255,120,60]},
+  21: {name:'Water',     kind:'ground', g:'water',    col:[40,110,220]},
+  60: {name:'Water',     kind:'ground', g:'water',    col:[40,110,220]},
+  128:{name:'Water',     kind:'ground', g:'water',    col:[40,110,220]},
+  109:{name:'Water',     kind:'ground', g:'water',    col:[40,110,220]},
+  69: {name:'Bench',     kind:'obj', o:'bench',  col:[200,140,80]},
+  125:{name:'Planter',   kind:'obj', o:'planter',col:[120,200,90]},
+  38: {name:'Railing',   kind:'obj', o:'railing',col:[200,140,255]},
+  95: {name:'Railing',   kind:'obj', o:'railing',col:[200,140,255]},
+  149:{name:'Flag',      kind:'obj', o:'flag',   col:[255,255,255]},
+  53: {name:'Steps',     kind:'obj', o:'steps',  col:[230,210,170]},
+  59: {name:'Steps',     kind:'obj', o:'steps',  col:[230,210,170]},
+  121:{name:'Steps',     kind:'obj', o:'steps',  col:[230,210,170]},
+  104:{name:'Fountain',  kind:'obj', o:'fountain',col:[90,170,255]},
+  123:{name:'Business sign',kind:'obj',o:'sign', col:[255,90,200]},
+  136:{name:'Traffic light',kind:'obj',o:'tlight',col:[255,60,60]},
+  41: {name:'Mailbox?',  kind:'obj', o:'mailbox',col:[60,120,255]},
+  20: {name:'Car',       kind:'veh', col:[177,140,255]},
+  83: {name:'Truck',     kind:'veh', col:[177,140,255]},
+  80: {name:'Bus',       kind:'veh', col:[177,140,255]},
+  102:{name:'Van',       kind:'veh', col:[177,140,255]},
+  127:{name:'Bike',      kind:'veh', col:[255,210,60]},
+  116:{name:'Motorbike', kind:'veh', col:[255,210,60]},
+  12: {name:'Person',    kind:'veh', col:[255,150,90]},
   2:  {name:'Sky',       kind:'skip', col:[20,40,70]},
 };
 // COCO-SSD classes we map, with their real-world width in meters (used for distance).
@@ -38,6 +59,7 @@ const DET = {
   'bench':        {o:'bench', w:1.5, label:'Bench', ground:true},
   'traffic light':{o:'tlight', w:0.35, label:'Traffic light'},
   'parking meter':{o:'meter', w:0.25, label:'Parking meter', ground:true},
+  'potted plant': {o:'planter', w:0.5, label:'Planter', ground:true},
   'car':       {agent:'car', ground:true, label:'Car'},
   'truck':     {agent:'truck', ground:true, label:'Truck'},
   'bus':       {agent:'bus', ground:true, label:'Bus'},
@@ -46,12 +68,14 @@ const DET = {
   'motorcycle':{agent:'bike', ground:true, label:'Motorcycle'},
 };
 const LUT = new Uint8ClampedArray(256*4);
-for (let i=0;i<150;i++){const c=CLASSES[i]; if(c){LUT[i*4]=c.col[0];LUT[i*4+1]=c.col[1];LUT[i*4+2]=c.col[2];LUT[i*4+3]=c.kind==='skip'&&i===2?0:150;}}
+for (let i=0;i<150;i++){const c=CLASSES[i]; if(c){LUT[i*4]=c.col[0];LUT[i*4+1]=c.col[1];LUT[i*4+2]=c.col[2];LUT[i*4+3]=c.kind==='skip'&&i===2?0:c.kind==='veh'?90:150;}}
 
 const V = {CLASSES, DET, M, seg:null, det:null, segIn:'pixel_values', segOk:false, detOk:false};
 const cv = document.createElement('canvas'); cv.width=cv.height=S;
 const cx = cv.getContext('2d', {willReadFrequently:true});
-const input = new Float32Array(3*S*S);
+let input = new Float32Array(3*S*S);
+// Smaller frames run faster: 384 px is about twice as fast as 512 px.
+V.setSize = (n) => { if (n===S) return; S = n; cv.width=cv.height=S; input = new Float32Array(3*S*S); prevIn = null; if (V._h){ V._h.width=V._h.height=S*0.5; } };
 const MEAN=[0.485,0.456,0.406], STD=[0.229,0.224,0.225];
 
 async function fetchProgress(url, onBytes){
@@ -68,13 +92,13 @@ function loadScript(src){ return new Promise((res,rej)=>{ const e=document.creat
 function b64(s){ const bin=atob(s), out=new Uint8Array(bin.length); for(let i=0;i<bin.length;i++) out[i]=bin.charCodeAt(i); return out.buffer; }
 
 // Background worker for the scene AI
-let wid = 0; const pend = new Map();
+let wid = 0; const pend = new Map(), dpend = new Map();
 function startWorker(base, buf){
   return new Promise((res, rej) => {
     const w = new Worker(base+'seg-worker.js');
     const to = setTimeout(()=>rej(new Error('worker timeout')), 60000);
     w.onmessage = (ev) => { const m = ev.data;
-      if (m.type==='ready'){ clearTimeout(to); V.worker = w; res(); }
+      if (m.type==='ready'){ clearTimeout(to); V.worker = w; V.backend = m.backend; res(); }
       else if (m.type==='result'){ pend.get(m.id)?.res(m); pend.delete(m.id); }
       else if (m.type==='error'){ if (m.id==null){ clearTimeout(to); rej(new Error(m.message)); } else { pend.get(m.id)?.rej(new Error(m.message)); pend.delete(m.id); } } };
     w.onerror = (e) => { clearTimeout(to); rej(e); };
@@ -96,11 +120,23 @@ V.load = async (report) => {
     try { await startWorker(base, buf.slice(0)); }
     catch(e){ console.warn('worker failed, using main thread', e); V.worker = null;
       V.seg = await ort.InferenceSession.create(buf, {executionProviders:['wasm'], graphOptimizationLevel:'all'});
-      V.segIn = V.seg.inputNames[0]; }
+      V.segIn = V.seg.inputNames[0]; V.backend = 'cpu'; }
     V.segOk = true;
   } catch(e){ console.error(e); V.segErr = String(e && e.message || e).slice(0,160); report('Scene AI failed to load: '+V.segErr); }
   try {
-    report('Loading object AI…', 0.7);
+    report('Loading object AI…', 0.75);
+    V.detWorker = await new Promise((res) => {
+      let w; try { w = new Worker(base+'det-worker.js'); } catch(e){ return res(null); }
+      const to = setTimeout(()=>{ w.terminate(); res(null); }, 90000);
+      w.onmessage = ev => { const m = ev.data;
+        if (m.type==='ready'){ clearTimeout(to); res(w); }
+        else if (m.type==='error' && m.id==null){ clearTimeout(to); w.terminate(); res(null); }
+        else if (m.type==='result'){ dpend.get(m.id)?.(m.r); dpend.delete(m.id); }
+        else if (m.type==='error'){ dpend.get(m.id)?.([]); dpend.delete(m.id); } };
+      w.onerror = () => { clearTimeout(to); res(null); };
+      w.postMessage({type:'init', base});
+    });
+    if (V.detWorker){ V.detOk = true; report(V.segOk ? 'AI ready' : 'Scene AI unavailable'); return; }
     try { await tf.setBackend('webgl'); } catch(e){ await tf.setBackend('cpu'); }
     await tf.ready();
     const url = base+'models/det/model.json';
@@ -172,36 +208,159 @@ V.segment = async (src, blend) => {
 
 // Lane lines: thin bright stripes on the road, found row by row (a "top-hat" filter).
 // Works day and night: at night painted lines reflect headlights and stand out even more.
+// ---------- glare: windshield reflections, sun flare, headlight bloom ----------
+// Two kinds: (1) blown-out white patches (sun on glass, oncoming headlights) and
+// (2) "stuck" overlays: textured areas that do not change while the car moves
+// (dashboard reflected in the windshield, the hood, the phone mount). Both are masked out.
+const GW = 64, gcv = document.createElement('canvas'), ggx = gcv.getContext('2d', {willReadFrequently:true});
+let gPrev = null, gStat = null, gEdge = null;
+V.glare = {m:null, W:GW, H:0, frac:0, n:0};
+V.findGlare = (src, cam, pose, moving) => {
+  const GH = Math.max(8, Math.round(GW*cam.vh/cam.vw)), N = GW*GH;
+  if (gcv.width!==GW || gcv.height!==GH){ gcv.width=GW; gcv.height=GH; gPrev=null; }
+  ggx.drawImage(src, 0, 0, GW, GH);
+  const d = ggx.getImageData(0,0,GW,GH).data, Y = new Float32Array(N), clip = new Uint8Array(N);
+  for (let i=0;i<N;i++){ const r=d[i*4], g=d[i*4+1], b=d[i*4+2]; Y[i]=r*0.3+g*0.59+b*0.11; clip[i] = Math.min(r,g,b) >= 236 ? 1 : 0; }
+  if (!gPrev || gPrev.length!==N){ gPrev = Y.slice(); gStat = new Float32Array(N).fill(20); gEdge = new Float32Array(N); V.glare.n = 0; }
+  let ms = 0;
+  for (let y=0;y<GH-1;y++) for (let x=0;x<GW-1;x++){
+    const i=y*GW+x, e=Math.abs(Y[i]-Y[i+1])+Math.abs(Y[i]-Y[i+GW]);
+    gEdge[i] = gEdge[i]*0.9 + e*0.1;
+    if (moving){ gStat[i] = gStat[i]*0.9 + Math.abs(Y[i]-gPrev[i])*0.1; }
+    ms += gStat[i];
+  }
+  ms /= N; gPrev = Y; if (moving) V.glare.n++;
+  const m = new Uint8Array(N), hv = Math.max(0, (V.horizonV(cam, pose)/cam.vh)*GH + GH*0.08);
+  for (let y=0;y<GH;y++) for (let x=0;x<GW;x++){
+    const i=y*GW+x;
+    if (clip[i]){ let c=0; for (let dy=-1;dy<=1;dy++) for (let dx=-1;dx<=1;dx++){ const xx=x+dx, yy=y+dy; if (xx>=0&&yy>=0&&xx<GW&&yy<GH) c+=clip[yy*GW+xx]; } if (c>=4) m[i]=1; }
+    // stuck overlay: has texture, yet barely changes while everything else streams past
+    if (!m[i] && y>hv && V.glare.n>25 && ms>3 && gEdge[i]>9 && gStat[i] < ms*0.22) m[i]=2;
+  }
+  // grow blown-out patches a little to cover their halo
+  const out = m.slice(); let bad=0, low=0;
+  for (let y=0;y<GH;y++) for (let x=0;x<GW;x++){
+    const i=y*GW+x;
+    if (!out[i]) for (let dy=-1;dy<=1 && !out[i];dy++) for (let dx=-1;dx<=1;dx++){ const xx=x+dx, yy=y+dy; if (xx>=0&&yy>=0&&xx<GW&&yy<GH && m[yy*GW+xx]===1){ out[i]=1; break; } }
+    if (y>hv){ low++; if (out[i]) bad++; }
+  }
+  V.glare.m = out; V.glare.H = GH; V.glare.frac = low ? bad/low : 0;
+  return V.glare;
+};
+// Is camera pixel (u,v) inside glare?
+V.inGlare = (u, v, cam) => { const G=V.glare; if (!G.m) return false; const x=Math.floor(u/cam.vw*G.W), y=Math.floor(v/cam.vh*G.H); return x>=0&&y>=0&&x<G.W&&y<G.H && G.m[y*G.W+x]>0; };
+V.resetGlare = () => { gPrev = null; V.glare.m = null; V.glare.frac = 0; };
+
+// ---------- lane markings ----------
+// Scan rows below the horizon for thin bright stripes on the road, sized for real paint (8–45 cm wide),
+// brighter than the asphalt on both sides, not on cars, not in glare, and lined up with stripes in
+// the rows above/below. Then the stripes are grouped into lane lines and fitted with smooth curves.
 const LW = 320, lc = document.createElement('canvas'), lg2 = lc.getContext('2d', {willReadFrequently:true});
+const ROAD = new Set([6, 54]);   // road, runway: painted lane lines only live on roads (sidewalk seams are not lanes)
 V.lanes = (src, seg, cam, pose, maxD=30) => {
   const LH = Math.round(LW*cam.vh/cam.vw); if (lc.width!==LW||lc.height!==LH){ lc.width=LW; lc.height=LH; }
   lg2.drawImage(src, 0, 0, LW, LH);
-  const d = lg2.getImageData(0,0,LW,LH).data, sc = cam.vw/LW, out = [];
+  const d = lg2.getImageData(0,0,LW,LH).data, sc = cam.vw/LW, rows = [];
   const Y = new Float32Array(LW);
   const hv = Math.max(0, Math.floor(V.horizonV(cam,pose)/sc)+3);
   const night = V.night.on;
   for (let y=hv; y<LH; y+=2){
-    let rs=0; for (let x=0;x<LW;x++){ const p=(y*LW+x)*4; Y[x]=d[p]*0.3+d[p+1]*0.59+d[p+2]*0.11; rs+=Y[x]; }
-    const mean = rs/LW, T = night ? Math.max(14, mean*0.6) : Math.max(22, mean*0.22);
     const g0 = V.toGround(LW/2*sc, y*sc, cam, pose, 80); if (!g0) continue;
-    const k = Math.max(2, Math.min(14, Math.round(0.22*cam.f/g0.dist/sc)));
-    let run = 0;
+    const mpp = g0.dist*sc/cam.f;                               // metres per scan pixel on this row
+    // yellow paint is dim in plain brightness; lift it by its red+green strength
+    for (let x=0;x<LW;x++){ const p=(y*LW+x)*4, r=d[p], gg=d[p+1], b=d[p+2]; Y[x]=Math.max(r*0.3+gg*0.59+b*0.11, (r+gg)*0.47 - b*0.15); }
+    const k = Math.max(2, Math.min(16, Math.round(0.28/mpp)));
+    const row = []; let run = 0;
     for (let x=k; x<LW-k; x++){
-      const hit = Y[x]-Y[x-k] > T && Y[x]-Y[x+k] > T;
-      if (hit){ run++; continue; }
-      if (run>0 && run<=k*1.6){
-        const xc = x - (run>>1) - 1;
-        if (seg){ const mx=Math.min(seg.W-1, Math.floor(xc*sc/cam.vw*seg.W)), my=Math.min(seg.H-1, Math.floor(y*sc/cam.vh*seg.H)), l=seg.lab[my*seg.W+mx]; if (l!==6 && l!==11 && l!==52) { run=0; continue; } }
-        const p=(y*LW+xc)*4, r=d[p], gg=d[p+1], b=d[p+2];
-        const yellow = (r+gg)/2 - b > 38 && r > gg*0.75;
-        const gp = V.toGround(xc*sc, y*sc, cam, pose, maxD);
-        if (gp) out.push({u:xc*sc, v:y*sc, gp, yellow});
+      const bg = Math.max(Y[x-k], Y[x+k]), T = Math.max(night?12:16, bg*(night?0.38:0.2));
+      if (Y[x]-bg > T){ run++; continue; }
+      if (run>0){
+        const wm = run*mpp, xc = x - (run>>1) - 1;
+        if (wm >= 0.06 && wm <= 0.5){
+          const u = xc*sc, v = y*sc;
+          let ok = !V.inGlare(u, v, cam);
+          if (ok && seg){
+            const mx=Math.min(seg.W-1, Math.floor(u/cam.vw*seg.W)), my=Math.min(seg.H-1, Math.floor(v/cam.vh*seg.H));
+            ok = ROAD.has(seg.lab[my*seg.W+mx]) || ROAD.has(seg.lab[my*seg.W+Math.max(0,mx-1)]) || ROAD.has(seg.lab[my*seg.W+Math.min(seg.W-1,mx+1)]);
+            if (ok && V.nearVeh(seg.lab, seg.W, seg.H, mx, my, 1)) ok = false;
+          }
+          if (ok){
+            const p=(y*LW+xc)*4, r=d[p], gg=d[p+1], b=d[p+2];
+            const gp = V.toGround(u, v, cam, pose, maxD);
+            if (gp) row.push({x:xc, u, v, gp, yellow: (r+gg)/2 - b > 38 && r > gg*0.75, k});
+          }
+        }
       }
       run = 0;
     }
+    rows.push(row);
+  }
+  // keep only stripes that continue into a neighbouring row (paint is a line, noise is a speck)
+  const out = [];
+  for (let i=0;i<rows.length;i++) for (const a of rows[i]){
+    let ok = false;
+    for (const j of [i-1, i+1, i-2, i+2]){ const R = rows[j]; if (!R) continue; for (const b of R) if (Math.abs(b.x-a.x) <= Math.max(3, a.k)) { ok = true; break; } if (ok) break; }
+    if (ok) out.push(a);
   }
   return out;
 };
+
+// Group stripe points into lane lines (in ground metres: right of camera vs. ahead),
+// fit each with right = a + b·ahead + c·ahead², and smooth them over time so they don't flicker.
+let prevLanes = [];
+V.fitLanes = (dots, now=performance.now()) => {
+  const fresh = [];
+  if (dots.length >= 6){
+    // 1. find the road direction: the angle that makes the points line up into the sharpest columns
+    let best = {s:-1, th:0};
+    for (let th=-0.45; th<=0.45; th+=0.02){
+      const t = Math.tan(th), H = new Map(); let s = 0;
+      for (const p of dots){ const k = Math.round((p.gp.right - p.gp.fwd*t)/0.25); const v=(H.get(k)||0)+1; H.set(k, v); }
+      for (const v of H.values()) s += v*v;
+      if (s > best.s) best = {s, th, H};
+    }
+    const t = Math.tan(best.th), H = best.H, used = new Set();
+    // 2. columns with enough points are lane lines (at least 1.2 m apart)
+    const peaks = [...H.entries()].filter(([,v])=>v>=4).sort((a,b)=>b[1]-a[1]);
+    for (const [k] of peaks){
+      if ([...used].some(u => Math.abs(u-k) < 5)) continue;
+      used.add(k);
+      const pts = dots.filter(p => Math.abs((p.gp.right - p.gp.fwd*t) - k*0.25) < 0.45);
+      if (pts.length < 4) continue;
+      // 3. least squares fit (curve only when the line is long enough to show one)
+      let f0=1e9, f1=-1e9; for (const p of pts){ f0=Math.min(f0,p.gp.fwd); f1=Math.max(f1,p.gp.fwd); }
+      const quad = f1 - f0 > 14 && pts.length >= 10;
+      const fit = lsq(pts.map(p=>p.gp.fwd), pts.map(p=>p.gp.right), quad ? 2 : 1);
+      if (!fit) continue;
+      // dashed or solid: how much of its length is actually painted
+      const bins = new Set(pts.map(p => Math.floor(p.gp.fwd))), span = Math.max(1, Math.floor(f1)-Math.floor(f0)+1);
+      const yellow = pts.filter(p=>p.yellow).length > pts.length*0.5;
+      fresh.push({a:fit[0], b:fit[1], c:fit[2]||0, f0, f1, n:pts.length, yellow, dashed: span>=6 && bins.size/span < 0.62, pts});
+    }
+  }
+  // 4. match to last frame's lines and blend; keep a line alive briefly if it's missed
+  const next = [];
+  for (const L of fresh){
+    const P = prevLanes.find(p => !p.taken && Math.abs(p.a - L.a) < 0.7);
+    if (P){ P.taken = true; const w = 0.45;
+      next.push({...L, a:P.a+(L.a-P.a)*w, b:P.b+(L.b-P.b)*w, c:P.c+(L.c-P.c)*w, f0:Math.min(L.f0, P.f0+0.5), f1:P.f1+(L.f1-P.f1)*w, seen:now, hits:Math.min(20,(P.hits||1)+1), dashed:(P.hits>3 && P.dashed!==L.dashed) ? P.dashed : L.dashed, yellow: L.yellow});
+    } else next.push({...L, seen:now, hits:1});
+  }
+  for (const P of prevLanes) if (!P.taken && now - P.seen < 600) next.push({...P, hits:Math.max(1,P.hits-1)});
+  for (const L of next) delete L.taken;
+  prevLanes = next.sort((a,b)=>a.a-b.a);
+  return prevLanes;
+};
+V.resetLanes = () => { prevLanes = []; };
+V.laneAt = (L, f) => L.a + L.b*f + L.c*f*f;
+function lsq(xs, ys, deg){
+  const n = deg+1, A = Array.from({length:n}, ()=>new Float64Array(n+1));
+  for (let i=0;i<xs.length;i++){ const p=[1, xs[i], xs[i]*xs[i]]; for (let r=0;r<n;r++){ for (let c=0;c<n;c++) A[r][c]+=p[r]*p[c]; A[r][n]+=p[r]*ys[i]; } }
+  for (let r=0;r<n;r++) A[r][r] += 1e-6*(r? 10:1);
+  for (let c=0;c<n;c++){ let piv=c; for (let r=c+1;r<n;r++) if (Math.abs(A[r][c])>Math.abs(A[piv][c])) piv=r; [A[c],A[piv]]=[A[piv],A[c]]; if (Math.abs(A[c][c])<1e-9) return null;
+    for (let r=0;r<n;r++) if (r!==c){ const f=A[r][c]/A[c][c]; for (let k=c;k<=n;k++) A[r][k]-=f*A[c][k]; } }
+  return Array.from({length:n}, (_,r)=>A[r][n]/A[r][r]);
+}
 
 // Small snapshot of a sign, kept so Claude can read it later.
 const sc2 = document.createElement('canvas'), sg2 = sc2.getContext('2d');
@@ -214,8 +373,46 @@ V.snap = (src, x, y, w, h) => {
 
 V.detect = async (src) => {
   if(!V.detOk) return [];
-  const r = await V.det.detect(src, 20, 0.45);
+  const min = V.night.on ? 0.35 : 0.45;
+  let r;
+  if (V.detWorker && self.createImageBitmap){
+    const img = await createImageBitmap(src), id = ++wid;
+    r = await new Promise(res => { dpend.set(id, res); V.detWorker.postMessage({type:'run', id, img, min}, [img]); setTimeout(()=>{ if (dpend.has(id)){ dpend.delete(id); res([]); } }, 8000); });
+  } else r = await V.det.detect(src, 20, min);
   return r.filter(x=>DET[x.class]);
+};
+
+// Is mask pixel (x,y) a vehicle or person, or right next to one? Those hide what is behind and under them.
+V.nearVeh = (lab, W, H, x, y, r=1) => {
+  for (let dy=-r; dy<=r; dy++) for (let dx=-r; dx<=r; dx++){
+    const xx=x+dx, yy=y+dy; if (xx<0||yy<0||xx>=W||yy>=H) continue;
+    const c = CLASSES[lab[yy*W+xx]]; if (c && c.kind==='veh') return true;
+  }
+  return false;
+};
+
+// Night: road signs are retro-reflective, so in headlights they glow. Find compact bright patches
+// beside the road (not on cars, not streetlights in the sky) near the horizon.
+V.brightSigns = (src, seg, cam, pose) => {
+  const LW2 = LW, LH = Math.round(LW*cam.vh/cam.vw); if (lc.width!==LW2||lc.height!==LH){ lc.width=LW2; lc.height=LH; }
+  lg2.drawImage(src, 0, 0, LW2, LH);
+  const d = lg2.getImageData(0,0,LW2,LH).data, sc = cam.vw/LW2, hv = V.horizonV(cam,pose)/sc;
+  const y0 = Math.max(0, Math.floor(hv - LH*0.28)), y1 = Math.min(LH-1, Math.floor(hv + LH*0.06));
+  const on = new Uint8Array(LW2*LH), out = [];
+  for (let y=y0;y<=y1;y++) for (let x=0;x<LW2;x++){ const p=(y*LW2+x)*4, Y=d[p]*0.3+d[p+1]*0.59+d[p+2]*0.11; if (Y>215) on[y*LW2+x]=1; }
+  const q = [];
+  for (let y=y0;y<=y1;y++) for (let x=0;x<LW2;x++){
+    let i=y*LW2+x; if (on[i]!==1) continue; on[i]=2; q.length=0; q.push(i); let n=0,ax=LW2,bx=0,ay=LH,by=0,r=0,g=0,b=0;
+    while(q.length){ const k=q.pop(), kx=k%LW2, ky=(k/LW2)|0; n++; ax=Math.min(ax,kx); bx=Math.max(bx,kx); ay=Math.min(ay,ky); by=Math.max(by,ky); r+=d[k*4]; g+=d[k*4+1]; b+=d[k*4+2];
+      for (const nk of [k-1,k+1,k-LW2,k+LW2]) if (nk>=0 && nk<on.length && on[nk]===1){ on[nk]=2; q.push(nk); } }
+    const w=bx-ax+1, h=by-ay+1; if (n<5 || w<3 || h<3 || w>40 || h>40) continue;
+    const asp = w/h; if (asp<0.45 || asp>2.4 || n < w*h*0.45) continue;            // sign-shaped and filled, not a streak
+    if (seg){ const mx=Math.floor((ax+bx)/2*sc/cam.vw*seg.W), my=Math.floor((ay+by)/2*sc/cam.vh*seg.H); const c=CLASSES[seg.lab[Math.min(seg.H-1,my)*seg.W+Math.min(seg.W-1,mx)]];
+      if (c && (c.kind==='veh' || c.g==='road' || c.o==='light' || seg.lab[my*seg.W+mx]===2 && my < seg.H*0.25)) continue; }   // headlights, glare on the road, streetlights
+    if (r/n > 200 && g/n < 120 && b/n < 120) continue;                                 // red tail lights
+    out.push({x:ax*sc, y:ay*sc, w:w*sc, h:h*sc});
+  }
+  return out.slice(0, 6);
 };
 
 // Paint the label mask to an ImageData for the camera overlay.

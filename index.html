@@ -204,6 +204,13 @@ input[type=range]{width:100%;accent-color:var(--cyan);min-height:30px}
     <label class="chk"><input type="checkbox" id="showLeg" checked> Color key on camera</label>
     <label class="chk"><input type="checkbox" id="useDet" checked> Detect stop signs, hydrants, benches, lights</label>
   </div>
+  <div class="grp"><h4>Send to Claude</h4>
+    <div class="row">
+      <button class="btn" id="rec" value="x" aria-pressed="false">Start recording</button>
+      <button class="btn" id="recExp" value="x">Export for Claude</button>
+    </div>
+    <p class="note" id="recNote">Records a snapshot every second or two while you map: the camera picture, what the AI saw, detections, GPS, tilt and timing. Export the file and upload it in your Claude chat for analysis.</p>
+  </div>
   <div class="grp"><h4>Your map</h4>
     <div class="row">
       <button class="btn" id="exp" value="x">Export GeoJSON</button>

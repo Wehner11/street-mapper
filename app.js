@@ -11,7 +11,7 @@ const ICON = {
   side: '<rect x="3" y="5" width="18" height="12" rx="3"/><path d="M3 11h18M10 17v3h4v-3"/>',
 };
 const MODES = {
-  walk: {name:'Walking', h:1.35, maxG:16, maxO:30, lanes:false, det:2,
+  walk: {name:'Walking', h:1.35, maxG:16, maxO:30, lanes:true, det:2,
     tip:'Hold the phone upright at chest height, pointed along the sidewalk, and press Start mapping.',
     card:'Phone at chest height, pointed along the sidewalk. Best detail: sidewalks, mailboxes, trees, house shapes.',
     art:'<svg viewBox="0 0 84 60"><circle cx="30" cy="12" r="5"/><path d="M30 17v18l-6 18M30 35l6 18M30 22l12 4"/><rect x="42" y="20" width="6" height="11" rx="1.5"/><path d="M50 26h28" stroke-dasharray="3 3"/></svg>'},
@@ -42,7 +42,7 @@ const S = {
   fix:null, pos:{e:0,n:0,alt:null}, vel:{e:0,n:0}, fixT:0, speed:0,
   compass:null, travel:0, travelOk:false,
   pitch:set.tilt*D2R, roll:0, tiltOk:false,
-  seg:null, marks:[], dets:[], laneDots:[], segMs:0, detMs:0, frames:0, walked:0,
+  seg:null, marks:[], dets:[], laneDots:[], lanes:[], segMs:0, detMs:0, frames:0, walked:0,
   watch:null, wake:null, iter:0, track:null, torch:false,
 };
 
@@ -151,6 +151,7 @@ function onFix(p){
   S.fixT = now;
   if (c.altitude!=null) S.pos.alt = S.pos.alt==null ? c.altitude : S.pos.alt + (c.altitude-S.pos.alt)*0.2;
   S.fix = {acc:c.accuracy, t:Date.now()};
+  REC.gps({t:Date.now(), lat:+c.latitude.toFixed(7), lon:+c.longitude.toFixed(7), acc:Math.round(c.accuracy), alt:c.altitude!=null?Math.round(c.altitude*10)/10:null, speed:c.speed!=null?Math.round(c.speed*10)/10:null, heading:c.heading!=null&&!isNaN(c.heading)?Math.round(c.heading):null});
   if (S.running) W.addPath(S.pos.e, S.pos.n, c.altitude!=null && (c.altitudeAccuracy??99) < 25 ? S.pos.alt : null);
   status();
 }
@@ -196,7 +197,7 @@ $('go').onclick = async () => {
   if (ok) begin();
 };
 function begin(){
-  S.running=true; S.iter=0; $('intro').hidden=true;
+  S.running=true; S.iter=0; $('intro').hidden=true; V.resetLanes(); V.resetGlare();
   $('goTxt').textContent='Stop mapping'; $('go').classList.add('on');
   loop(); laneLoop();
 }
@@ -252,6 +253,9 @@ async function loop(){
   const doDet = set.useDet && V.detOk && (S.iter++ % mode().det === 0);
   try {
     const detP = doDet ? (async()=>{ const t0=performance.now(); const d = await V.detect(video); S.detMs=performance.now()-t0; return d; })() : null;
+    // glare map: blown-out patches always; stuck windshield reflections only behind glass while moving
+    const moving = set.mode!=='walk' && (S.source==='video' || (S.speed||0) > 2);
+    V.findGlare(video, cam, pose, moving);
     const r = await V.segment(video, set.mode==='walk');
     S.segMs = r.ms; S.frames++;
     if (maskCv.width!==r.W){ maskCv.width=r.W; maskCv.height=r.H; }
@@ -262,6 +266,7 @@ async function loop(){
     if (detP) S.dets = integrateDet(await detP, cam, pose, base, canMap);
     else if (!set.useDet) S.dets = [];
   } catch(e){ console.error(e); say('AI error: '+e.message); }
+  REC.frame(cam, pose, base);
   if (S.frames % 20 === 0) W.save();
   status();
   if (S.source==='video'){
@@ -277,13 +282,16 @@ function laneLoop(){
   if (!S.running) return;
   if (mode().lanes && video.readyState>=2 && S.seg){
     const cam = camModel(), pose = poseNow(), base = baseNow();
-    const dots = V.lanes(video, S.seg, cam, pose, 28), pts = [];
+    const dots = V.lanes(video, S.seg, cam, pose, set.mode==='walk' ? 18 : 28), pts = [];
+    const lanes = V.fitLanes(dots), inLane = new Set();
+    for (const L of lanes) if (L.pts && L.seen === lanes[0]?.seen) for (const d of L.pts) inLane.add(d);
     if (S.fix){ const w = V.night.on ? 0.7 : 1;
-      for (const d of dots){ const p = toWorld(d.gp, base); W.voteLane(p.e, p.n, d.yellow, w/(1+d.gp.dist/10)); if (pts.length<120) pts.push([p.e,p.n,0.06, d.yellow?1:1, d.yellow?0.82:1, d.yellow?0.24:1]); } }
+      for (const d of dots){ const p = toWorld(d.gp, base), k = inLane.has(d) ? 1 : 0.25;   // stray specks count much less
+        W.voteLane(p.e, p.n, d.yellow, k*w/(1+d.gp.dist/10)); if (k===1 && pts.length<120) pts.push([p.e,p.n,0.06, 1, d.yellow?0.82:1, d.yellow?0.24:1]); } }
     if (pts.length) M3.addPoints(pts);
-    S.laneDots = dots;
-  } else S.laneDots = [];
-  setTimeout(laneLoop, 140);
+    S.laneDots = dots; S.lanes = lanes; S.lanePose = {cam, pose};
+  } else { S.laneDots = []; S.lanes = []; }
+  setTimeout(laneLoop, set.mode==='walk' ? 260 : 140);
 }
 
 // Scene mask -> ground votes, object sightings and point-cloud points.
@@ -293,6 +301,7 @@ function integrate(r, cam, pose, base, canMap){
   if (canMap){
     for (let y=1; y<MH; y+=2) for (let x=(y>>1)&1; x<MW; x+=2){
       const c = V.CLASSES[lab[y*MW+x]]; if (!c || c.kind!=='ground') continue;
+      if (V.inGlare((x+0.5)*sx, (y+0.5)*sy, cam)) continue;
       const gp = V.toGround((x+0.5)*sx, (y+0.5)*sy, cam, pose, maxG); if (!gp) continue;
       const w = toWorld(gp, base), fillK = night && c.g!=='road' && c.g!=='sidewalk' ? 0.25 : 1; W.voteGround(w.e, w.n, c.g, wN*fillK/(1+gp.dist/4));
       if ((x+y)%4===1) { const k = rgb(c.col), j = gp.dist*0.03; pts.push([w.e+(Math.random()-0.5)*j*4, w.n+(Math.random()-0.5)*j*4, 0.06, k[0]*0.55, k[1]*0.55, k[2]*0.55]); }
@@ -301,6 +310,7 @@ function integrate(r, cam, pose, base, canMap){
   for (const b of V.blobs(lab, MW, MH)){
     const u = (b.bx+0.5)*sx, v = (b.y1+1)*sy, wpx = (b.x1-b.x0+1)*sx;
     let gp = null, w = 0, h = 0, hd = null, label = '', img = null;
+    if (V.inGlare(u, Math.min(cam.vh-1, v), cam) || V.inGlare(u, ((b.y0+b.y1+1)/2)*sy, cam)) continue;   // seen through glare: don't trust it
     if (b.o==='sign'){
       const d = cam.f*0.6/wpx; if (d<1 || d>(night?18:28)) continue;
       gp = V.atDistance(((b.x0+b.x1+1)/2)*sx, ((b.y0+b.y1+1)/2)*sy, d, cam, pose); label='Sign';
@@ -327,12 +337,12 @@ function integrate(r, cam, pose, base, canMap){
         }
         if (b.touchesSide && b.o==='house') w = Math.max(w, 8);
       }
-      label = {tree:'Tree', shrub:'Shrub', box:'Utility box', house:'House', pole:'Pole', light:'Streetlight', fence:'Fence'}[b.o];
+      label = {tree:'Tree', shrub:'Shrub', box:'Utility box', house:'House', pole:'Pole', light:'Streetlight', fence:'Fence'}[b.o] || (W.OBJ[b.o]?.name || b.o);
     }
     if (canMap){
       const wp = toWorld(gp, base); W.sight(b.o, wp.e, wp.n, w, h, false, hd, wN, img, wpx);
       // vertical point columns for the point cloud
-      const col = rgb(V.CLASSES[{tree:4,shrub:17,box:93,house:25,pole:93,light:87,sign:43,fence:32}[b.o]].col);
+      const col = rgb((V.CLASSES[{tree:4,shrub:17,box:93,house:25,pole:93,light:87,sign:43,fence:32}[b.o]] || {col:[200,200,200]}).col);
       const n = b.o==='house' ? 40 : 14;
       for (let i=0;i<n;i++){
         const xx = b.x0 + Math.random()*(b.x1-b.x0+1), yy = b.y0 + Math.random()*(b.y1-b.y0+1);
@@ -401,7 +411,8 @@ function draw(t){
     const sweep = (t/1600)%1, sv = hv + (cam.vh-hv)*sweep;
     if (sv>0){ const gr = g.createLinearGradient(0, Y(sv)-24*dpr, 0, Y(sv)); gr.addColorStop(0,'rgba(95,227,238,0)'); gr.addColorStop(1,'rgba(95,227,238,.22)'); g.fillStyle=gr; g.fillRect(0, Y(sv)-24*dpr, cw, 24*dpr); }
   }
-  for (const d of S.laneDots){ g.fillStyle = d.yellow ? '#ffd23c' : '#ffffff'; g.fillRect(X(d.u)-2*dpr, Y(d.v)-2*dpr, 4*dpr, 4*dpr); }
+  drawGlare(X, Y, cam, cw);
+  drawLanes(X, Y, cam, pose);
   for (const m of S.marks){
     const c = COL[m.o]||'#fff';
     g.strokeStyle=c; g.lineWidth=2*dpr; corners(X(m.x0), Y(m.y0), (m.x1-m.x0)*R.s, (m.y1-m.y0)*R.s);
@@ -413,8 +424,55 @@ function draw(t){
     g.strokeStyle=c; g.lineWidth=2.5*dpr; corners(X(d.x), Y(d.y), d.w*R.s, d.h*R.s);
     label(d.text, X(d.x), Y(d.y)-6*dpr, c, d.kind==='stop'?'#fff':'#05100a');
   }
-  $('camhud').innerHTML = S.running || S.frames ? `<span>AI</span> <b>${Math.round(S.segMs)} ms</b> <span>· objects</span> <b>${Math.round(S.detMs)} ms</b> <span>· tilt</span> <b>${Math.round(pose.pitch/D2R)}°</b> <span>· heading</span> <b>${Math.round(((camHeading()/D2R)%360+360)%360)}°</b>` : '';
+  const gl = V.glare.frac > 0.03 ? ` <span>· glare</span> <b style="color:#ffb44a">${Math.round(V.glare.frac*100)}%</b>` : '';
+  $('camhud').innerHTML = S.running || S.frames ? `<span>AI</span> <b>${Math.round(S.segMs)} ms</b> <span>· objects</span> <b>${Math.round(S.detMs)} ms</b> <span>· tilt</span> <b>${Math.round(pose.pitch/D2R)}°</b> <span>· heading</span> <b>${Math.round(((camHeading()/D2R)%360+360)%360)}°</b>${gl}` : '';
   $('nightBanner').hidden = !V.night.on || !S.running; $('nightChip').hidden = !V.night.on;
+}
+// Glare areas get an amber hatch so you can see what the AI is ignoring.
+const hatch = (() => { const c=document.createElement('canvas'); c.width=c.height=12; const x=c.getContext('2d'); x.strokeStyle='rgba(255,170,60,.55)'; x.lineWidth=2; x.beginPath(); x.moveTo(0,12); x.lineTo(12,0); x.stroke(); return c; })();
+function drawGlare(X, Y, cam){
+  const G = V.glare; if (!G.m || !S.running) return;
+  const cw = cam.vw/G.W, chh = cam.vh/G.H; g.fillStyle = g.createPattern(hatch, 'repeat');
+  g.beginPath();
+  for (let y=0;y<G.H;y++) for (let x=0;x<G.W;x++) if (G.m[y*G.W+x]) g.rect(X(x*cw), Y(y*chh), cw*(X(1)-X(0))+1, chh*(Y(1)-Y(0))+1);
+  g.fill();
+}
+// Lane lines drawn as smooth curves on the video; your own lane gets a soft fill.
+function drawLanes(X, Y, cam, pose){
+  const lanes = S.lanes || []; if (!lanes.length) return;
+  // a line is hidden where a car or person stands in front of it, so the curve breaks there
+  const sg = S.seg, hidden = (u, v) => { if (!sg || u<0 || v<0 || u>=cam.vw || v>=cam.vh) return false; const c = V.CLASSES[sg.lab[Math.floor(v/cam.vh*sg.H)*sg.W + Math.floor(u/cam.vw*sg.W)]]; return !!c && c.kind==='veh'; };
+  const now = performance.now(), segs = L => { const out=[]; let cur=[]; const f0=Math.max(1.2, Math.min(L.f0, 4)), f1=L.f1;
+    for (let f=f0; f<=f1+0.01; f+=Math.max(0.4,(f1-f0)/40)){ const p = V.project(f, V.laneAt(L,f), cam, pose);
+      if (!p || hidden(p.u, p.v)){ if (cur.length>1) out.push(cur); cur=[]; continue; } cur.push([X(p.u), Y(p.v)]); }
+    if (cur.length>1) out.push(cur); return out; };
+  const poly = L => { const out=[]; const f0=Math.max(1.2, Math.min(L.f0, 4)); for (let f=f0; f<=L.f1+0.01; f+=Math.max(0.5,(L.f1-f0)/30)){ const p = V.project(f, V.laneAt(L,f), cam, pose); if (p) out.push([X(p.u), Y(p.v)]); } return out; };
+  // your lane: nearest line on each side, 2.4–5.5 m apart
+  const left = lanes.filter(L=>L.a<0).pop(), right = lanes.find(L=>L.a>=0);
+  if (left && right && set.mode!=='side'){
+    const w = right.a-left.a;
+    if (w>2.4 && w<5.5){
+      const A = poly(left), B = poly(right).reverse();
+      if (A.length>1 && B.length>1){
+        const top = Math.min(A[A.length-1][1], B[0][1]), gr = g.createLinearGradient(0, Y(cam.vh), 0, top);
+        gr.addColorStop(0,'rgba(64,230,140,.32)'); gr.addColorStop(1,'rgba(64,230,140,0)');
+        g.fillStyle = gr; g.beginPath(); [...A, ...B].forEach(([x,y],i)=> i? g.lineTo(x,y) : g.moveTo(x,y)); g.closePath(); g.fill();
+        const mid = V.project(Math.min(8, (left.f1+right.f1)/2), (left.a+right.a)/2, cam, pose);
+        if (mid) label(`Lane ${w.toFixed(1)} m`, X(mid.u)-28*dpr, Y(mid.v), 'rgba(5,13,9,.75)', '#40e68c');
+      }
+    }
+  }
+  for (const L of lanes){
+    const SG = segs(L); if (!SG.length) continue;
+    const fade = Math.max(0.25, 1 - (now - L.seen)/600) * Math.min(1, 0.35 + L.hits*0.15);
+    const col = L.yellow ? `rgba(255,210,60,${fade})` : `rgba(255,255,255,${fade})`;
+    g.lineCap = 'round';
+    g.strokeStyle = L.yellow ? `rgba(255,170,0,${fade*0.35})` : `rgba(95,227,238,${fade*0.35})`; g.lineWidth = 10*dpr; g.setLineDash([]);
+    g.beginPath(); for (const P of SG) P.forEach(([x,y],i)=> i? g.lineTo(x,y) : g.moveTo(x,y)); g.stroke();
+    g.strokeStyle = col; g.lineWidth = 3.5*dpr; g.setLineDash(L.dashed ? [14*dpr, 10*dpr] : []);
+    g.beginPath(); for (const P of SG) P.forEach(([x,y],i)=> i? g.lineTo(x,y) : g.moveTo(x,y)); g.stroke(); g.setLineDash([]);
+  }
+  if (set.showSeg) for (const d of S.laneDots){ g.fillStyle = d.yellow ? '#ffd23c' : '#ffffff'; g.fillRect(X(d.u)-1.5*dpr, Y(d.v)-1.5*dpr, 3*dpr, 3*dpr); }
 }
 function corners(x, y, w, h){
   const k = Math.min(14*dpr, w/3, h/3);
@@ -536,6 +594,50 @@ function renderCounts(force){
     .concat([['Topography', S.source==='video' ? 'off for videos' : {on:'loaded', off:'unavailable here', loading:W.origin?'loading':'after GPS'}[W.demStatus()]]]);
   $('counts').innerHTML = rows.map(([a,b])=> a==='h' ? `<span class="h">${b}</span>` : `<span>${a}</span><b>${b}</b>`).join('');
 }
+
+// ---------- recording for Claude: snapshots + numbers, exported as one file to upload in chat ----------
+const REC = (() => {
+  const R = {on:false, frames:[], fixes:[], errors:[], t0:0, last:0};
+  const tc = document.createElement('canvas'), tg = tc.getContext('2d');
+  const enc = (lab) => { let out='', prev=-1, n=0; for (let i=0;i<=lab.length;i++){ const v = i<lab.length?lab[i]:-2; if (v===prev && n<999) n++; else { if (prev>=0) out += prev.toString(36)+'.'+n.toString(36)+','; prev=v; n=1; } } return out; };
+  const shot = () => { const vw=video.videoWidth, vh=video.videoHeight, k=320/Math.max(vw,vh); tc.width=Math.round(vw*k); tc.height=Math.round(vh*k); tg.drawImage(video,0,0,tc.width,tc.height); return tc.toDataURL('image/jpeg',0.62); };
+  addEventListener('error', e => { if (R.errors.length<50) R.errors.push({t:Date.now(), msg:String(e.message).slice(0,300), at:(e.filename||'').split('/').pop()+':'+e.lineno}); });
+  addEventListener('unhandledrejection', e => { if (R.errors.length<50) R.errors.push({t:Date.now(), msg:String(e.reason?.message||e.reason).slice(0,300)}); });
+  R.gps = (f) => { if (R.on && R.fixes.length < 5000) R.fixes.push(f); };
+  R.frame = (cam, pose, base) => {
+    if (!R.on || !S.seg) return;
+    const now = Date.now(), every = set.mode==='walk' ? 2000 : 1000;
+    if (now - R.last < every || R.frames.length >= 300) return; R.last = now;
+    const ll = W.origin ? W.toLatLon(base.e, base.n) : null, r = S.seg;
+    R.frames.push({ t: now - R.t0, mode:set.mode, side:set.mode==='side'?set.side:undefined, source:S.source, videoTime: S.source==='video'? +video.currentTime.toFixed(2) : undefined,
+      img: shot(), video:[cam.vw, cam.vh], focal_px:Math.round(cam.f),
+      pose:{height_m:pose.h, pitch_deg:+(pose.pitch/D2R).toFixed(1), roll_deg:+(pose.roll/D2R).toFixed(1), tiltSensor:S.tiltOk},
+      pos:{e:+base.e.toFixed(2), n:+base.n.toFixed(2), heading_deg:Math.round(((base.hd/D2R)%360+360)%360), lat:ll&&+ll.lat.toFixed(7), lon:ll&&+ll.lon.toFixed(7), gpsAcc:S.fix?.acc??null, speed:S.speed},
+      night:{on:V.night.on, lum:Math.round(V.night.lum), gain:+V.night.gain.toFixed(2)},
+      timing:{scene_ms:Math.round(S.segMs), objects_ms:Math.round(S.detMs), backend:V.backend||'?'},
+      mask:{w:r.W, h:r.H, rle:enc(r.lab)},
+      marks:S.marks.map(m=>({kind:m.o, text:m.text, box:[m.x0,m.y0,m.x1,m.y1].map(Math.round)})),
+      dets:S.dets.map(d=>({text:d.text, kind:d.kind, box:[d.x,d.y,d.w,d.h].map(Math.round)})),
+      laneDots:S.laneDots.length, glare_pct:Math.round(V.glare.frac*100),
+      lanes:(S.lanes||[]).map(L=>({offset_m:+L.a.toFixed(2), angle:+L.b.toFixed(3), curve:+L.c.toFixed(4), from_m:+L.f0.toFixed(1), to_m:+L.f1.toFixed(1), yellow:L.yellow, dashed:L.dashed, points:L.n})) });
+    $('recNote').textContent = `Recording: ${R.frames.length} snapshots${R.frames.length>=300?' (full)':''}.`;
+  };
+  R.start = () => { R.on = true; R.frames=[]; R.fixes=[]; R.t0 = Date.now(); R.last = 0; };
+  R.file = () => ({ kind:'street-mapper-debug', version:3, exported:new Date().toString(),
+    device:{ua:navigator.userAgent, screen:[screen.width, screen.height], dpr:devicePixelRatio, webgpu:!!navigator.gpu, cores:navigator.hardwareConcurrency||null, memoryGB:navigator.deviceMemory||null},
+    settings:set, classes:Object.fromEntries(Object.entries(V.CLASSES).map(([k,c])=>[k,c.name])), maskFormat:'rle = comma list of classId.runLength (base 36), row by row',
+    frames:R.frames, gps:R.fixes, errors:R.errors,
+    summary:{objects:Object.fromEntries(Object.keys(W.OBJ).map(k=>[k, W.real().filter(o=>o.o===k).length]).filter(([,n])=>n)), cells:W.cells.size, lanes:W.lanes.size, path:W.path.length},
+    map:W.serialize() });
+  return R;
+})();
+$('rec').onclick = e => { e.preventDefault();
+  if (REC.on){ REC.on=false; $('rec').textContent='Start recording'; $('rec').setAttribute('aria-pressed',false); $('recNote').textContent=`Stopped with ${REC.frames.length} snapshots. Tap Export for Claude.`; }
+  else { REC.start(); $('rec').textContent='Stop recording'; $('rec').setAttribute('aria-pressed',true); $('recNote').textContent='Recording. Start mapping (or keep mapping) and snapshots will collect here.'; } };
+$('recExp').onclick = async e => { e.preventDefault();
+  if (!REC.frames.length && !W.objs.length){ say('Nothing recorded yet. Tap Start recording, then map for a while.'); return; }
+  const txt = JSON.stringify(REC.file());
+  if (await offerFile('street-mapper-for-claude-'+today()+'.json','application/json',txt)) say(`Saved (${(txt.length/1e6).toFixed(1)} MB). Upload this file in your Claude chat.`, 5000); };
 
 // ---------- boot ----------
 addEventListener('visibilitychange', () => { if (document.hidden) W.save(); });
