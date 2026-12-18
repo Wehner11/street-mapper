@@ -304,7 +304,7 @@ function laneLoop(){
     const cam = camModel(), pose = poseNow(), base = baseNow();
     V.laneStrict = set.mode==='walk';
     const dots = V.lanes(video, S.seg, cam, pose, set.mode==='walk' ? 18 : 28), pts = [];
-    const lanes = V.fitLanes(dots), inLane = new Set();
+    const lanes = V.fitLanes(dots, performance.now(), cam, pose), inLane = new Set();
     for (const L of lanes) if (L.pts && L.seen === lanes[0]?.seen) for (const d of L.pts) inLane.add(d);
     // at speed each spot is seen only a few times, so each sighting counts more
     if (S.fix){ const w = (V.night.on ? 0.7 : 1) * Math.min(4, Math.max(1, (S.speed||0)/6));
@@ -529,8 +529,20 @@ function drawLanes(X, Y, cam, pose){
     g.lineCap = 'round';
     g.strokeStyle = L.yellow ? `rgba(255,170,0,${fade*0.35})` : `rgba(95,227,238,${fade*0.35})`; g.lineWidth = 10*dpr; g.setLineDash([]);
     g.beginPath(); for (const P of SG) P.forEach(([x,y],i)=> i? g.lineTo(x,y) : g.moveTo(x,y)); g.stroke();
-    g.strokeStyle = col; g.lineWidth = 3.5*dpr; g.setLineDash(L.dashed ? [14*dpr, 10*dpr] : []);
-    g.beginPath(); for (const P of SG) P.forEach(([x,y],i)=> i? g.lineTo(x,y) : g.moveTo(x,y)); g.stroke(); g.setLineDash([]);
+    if (L.dashed && L.paint){
+      // draw the real dashes where the paint is, slid back by how far we've driven since they were seen
+      const moved = (S.speed||0)*(now - L.seen)/1000;
+      g.strokeStyle = col; g.lineWidth = 1.2*dpr; g.globalAlpha = 0.45;
+      g.beginPath(); for (const P of SG) P.forEach(([x,y],i)=> i? g.lineTo(x,y) : g.moveTo(x,y)); g.stroke(); g.globalAlpha = 1;
+      g.lineWidth = 4.5*dpr; g.beginPath();
+      for (const [a,b] of L.paint){ const fa = a-moved, fb = b-moved; if (fb < 4) continue; let first = true;
+        for (let f=Math.max(4,fa); f<=fb+0.01; f+=Math.max(0.25,(fb-fa)/6)){ const p = V.project(f, V.laneAt(L,f), cam, pose); if (!p || hidden(p.u,p.v)){ first = true; continue; }
+          if (first){ g.moveTo(X(p.u),Y(p.v)); first = false; } else g.lineTo(X(p.u),Y(p.v)); } }
+      g.stroke();
+    } else {
+      g.strokeStyle = col; g.lineWidth = 3.5*dpr;
+      g.beginPath(); for (const P of SG) P.forEach(([x,y],i)=> i? g.lineTo(x,y) : g.moveTo(x,y)); g.stroke();
+    }
   }
   if (set.showSeg) for (const d of S.laneDots){ g.fillStyle = d.yellow ? '#ffd23c' : '#ffffff'; g.fillRect(X(d.u)-1.5*dpr, Y(d.v)-1.5*dpr, 3*dpr, 3*dpr); }
 }

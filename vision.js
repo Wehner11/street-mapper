@@ -269,7 +269,7 @@ V.lanes = (src, seg, cam, pose, maxD=30) => {
   lg2.drawImage(src, 0, 0, LW, LH);
   const d = lg2.getImageData(0,0,LW,LH).data, sc = cam.vw/LW, rows = [];
   const Y = new Float32Array(LW);
-  const hv = Math.max(0, Math.floor(V.horizonV(cam,pose)/sc)+3);
+  const hv = Math.max(0, Math.floor(V.horizonV(cam,pose)/sc)+3), hvl = V.horizonV(cam,pose)/sc;
   const night = V.night.on;
   for (let y=hv; y<LH; y+=2){
     const g0 = V.toGround(LW/2*sc, y*sc, cam, pose, 80); if (!g0) continue;
@@ -298,7 +298,7 @@ V.lanes = (src, seg, cam, pose, maxD=30) => {
           if (ok){
             const p=(y*LW+xc)*4, r=d[p], gg=d[p+1], b=d[p+2];
             const gp = V.toGround(u, v, cam, pose, maxD);
-            if (gp) row.push({x:xc, u, v, gp, yellow: (r+gg)/2 - b > 38 && r > gg*0.75, k});
+            if (gp) row.push({x:xc, y, u, v, gp, yellow: (r+gg)/2 - b > 38 && r > gg*0.75, k, ri: rows.length});
           }
         }
       }
@@ -311,7 +311,11 @@ V.lanes = (src, seg, cam, pose, maxD=30) => {
   const out = [];
   for (let i=0;i<rows.length;i++) for (const a of rows[i]){
     let ok = false;
-    for (const j of [i-1, i+1, i-2, i+2]){ const R = rows[j]; if (!R) continue; for (const b of R) if (Math.abs(b.x-a.x) <= Math.max(4, a.k)) { ok = true; break; } if (ok) break; }
+    // lines on the road all head toward the horizon point, so in the next row a line has moved sideways
+    // in proportion to how far it is from the centre (steep for lines off to the side)
+    for (const j of [i-1, i+1, i-2, i+2]){ const R = rows[j]; if (!R || !R.length) continue;
+      const yj = R[0].y, ex = LW/2 + (a.x - LW/2)*(yj - hvl)/Math.max(1, a.y - hvl);
+      for (const b of R) if (Math.abs(b.x-ex) <= Math.max(4, a.k, Math.abs(ex-a.x)*0.5)) { ok = true; break; } if (ok) break; }
     if (ok) out.push(a);
   }
   V.laneStats.kept = out.length;
@@ -321,7 +325,7 @@ V.lanes = (src, seg, cam, pose, maxD=30) => {
 // Group stripe points into lane lines (in ground metres: right of camera vs. ahead),
 // fit each with right = a + b·ahead + c·ahead², and smooth them over time so they don't flicker.
 let prevLanes = [];
-V.fitLanes = (dots, now=performance.now()) => {
+V.fitLanes = (dots, now=performance.now(), cam=null, pose=null) => {
   const fresh = [];
   if (dots.length >= 4){
     // 1. find the road direction: the angle that makes the points line up into the sharpest columns
@@ -349,9 +353,35 @@ V.fitLanes = (dots, now=performance.now()) => {
       const fit = lsq(pts.map(p=>p.gp.fwd), pts.map(p=>p.gp.right), quad ? 2 : 1);
       if (!fit) continue;
       // dashed or solid: how much of its length is actually painted
-      const bins = new Set(pts.map(p => Math.floor(p.gp.fwd))), span = Math.max(1, Math.floor(f1)-Math.floor(f0)+1);
+      // Dashed or solid: walk along the line and find where the paint really stops. A gap only counts when
+      // the scan looked at those rows (≥2 scan rows with no paint) and it's a real distance (>1.5 m), close
+      // enough (<24 m) that a solid line would certainly have shown there. The painted pieces are kept to draw.
+      const sorted = pts.slice().sort((a,b)=>a.gp.fwd-b.gp.fwd), paint = [];
+      let s0 = sorted[0].gp.fwd, pf = s0, pr = sorted[0].ri, gaps = 0;
+      for (let i=1;i<sorted.length;i++){
+        const q = sorted[i], gap = q.gp.fwd - pf, missing = Math.abs(pr - q.ri) - 1;
+        if (gap > 1.5 && gap < 14 && missing >= 2 && pf < 18){ paint.push([s0, pf]); s0 = q.gp.fwd; gaps++; }
+        pf = q.gp.fwd; pr = q.ri;
+      }
+      paint.push([s0, pf]);
       const yellow = pts.filter(p=>p.yellow).length > pts.length*0.5;
-      fresh.push({a:fit[0], b:fit[1], c:fit[2]||0, f0, f1, n:pts.length, yellow, dashed: span>=6 && bins.size/span < 0.62, pts});
+      // Coverage: step along the fitted line from 5 to 18 m; at every spot the camera can actually see
+      // (in frame, not under the dash or glare) ask "was paint found here?". Solid ≈ 0.9+, dashed ≈ 0.3–0.6.
+      let seen = 0, covered = 0;
+      if (cam && pose){
+        const fs = sorted.map(p=>p.gp.fwd);
+        for (let f=5; f<=18; f+=0.5){
+          const r = fit[0] + fit[1]*f + (fit[2]||0)*f*f, p = V.project(f, r, cam, pose);
+          if (!p || p.u < 4 || p.u > cam.vw-4 || p.v > cam.vh-2 || V.inGlare(p.u, p.v, cam)) continue;
+          seen++; const tol = 0.6 + f*0.09;
+          let lo=0, hi=fs.length-1; while (lo<hi){ const m=(lo+hi)>>1; if (fs[m] < f) lo=m+1; else hi=m; }
+          if (Math.abs(fs[lo]-f) <= tol || (lo>0 && Math.abs(fs[lo-1]-f) <= tol)) covered++;
+        }
+      }
+      const cov = seen >= 8 ? covered/seen : null;
+      // decide: coverage when there's enough of the line in view, the gap test otherwise
+      const dashNow = cov != null ? (cov < 0.72 ? 1 : 0) : (gaps>=1 ? 1 : 0);
+      fresh.push({a:fit[0], b:fit[1], c:fit[2]||0, f0, f1, n:pts.length, yellow, dashNow, cov, paint, pts});
     }
   }
   // 3b. real lane lines run side by side: drop any "line" that isn't parallel to the best one
@@ -367,8 +397,11 @@ V.fitLanes = (dots, now=performance.now()) => {
   for (const L of fresh){
     const P = prevLanes.find(p => !p.taken && Math.abs(p.a - L.a) < 0.9);
     if (P){ P.taken = true; const w = 0.45;
-      next.push({...L, a:P.a+(L.a-P.a)*w, b:P.b+(L.b-P.b)*w, c:P.c+(L.c-P.c)*w, f0:Math.min(L.f0, P.f0+0.5), f1:P.f1+(L.f1-P.f1)*w, seen:now, hits:Math.min(20,(P.hits||1)+1), dashed:(P.hits>3 && P.dashed!==L.dashed) ? P.dashed : L.dashed, yellow: L.yellow});
-    } else next.push({...L, seen:now, hits:1});
+      // dashed-ness is voted over time so it doesn't flicker (a car hiding a solid line for a moment doesn't flip it)
+      const ds = (P.ds ?? 0.5)*0.75 + L.dashNow*0.25;
+      next.push({...L, a:P.a+(L.a-P.a)*w, b:P.b+(L.b-P.b)*w, c:P.c+(L.c-P.c)*w, f0:Math.min(L.f0, P.f0+0.5), f1:P.f1+(L.f1-P.f1)*w, seen:now, hits:Math.min(20,(P.hits||1)+1),
+        ds, dashed: P.dashed ? ds > 0.35 : ds > 0.65, yellow: L.yellow});
+    } else next.push({...L, seen:now, hits:1, ds: L.dashNow ? 0.8 : 0.2, dashed: !!L.dashNow && L.cov != null});
   }
   for (const P of prevLanes) if (!P.taken && now - P.seen < 1400) next.push({...P, hits:Math.max(1,P.hits-1)});
   for (const L of next) delete L.taken;
