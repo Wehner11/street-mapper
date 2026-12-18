@@ -592,8 +592,11 @@ V.detect = async (src) => {
   const min = V.night.on ? 0.35 : 0.45;
   let r;
   if (V.detWorker && self.createImageBitmap){
-    const img = await createImageBitmap(src), id = ++wid;
+    // the detector works at ~300 px inside anyway: hand it a 640-wide copy, not the full 1080p frame
+    const sw = src.videoWidth || src.width, sh = src.videoHeight || src.height, k = sw > 640 ? 640/sw : 1;
+    const img = k < 1 ? await createImageBitmap(src, {resizeWidth: Math.round(sw*k), resizeHeight: Math.round(sh*k), resizeQuality: 'medium'}) : await createImageBitmap(src), id = ++wid;
     r = await new Promise(res => { dpend.set(id, res); V.detWorker.postMessage({type:'run', id, img, min}, [img]); setTimeout(()=>{ if (dpend.has(id)){ dpend.delete(id); res([]); } }, 8000); });
+    if (k < 1) r = r.map(d => ({...d, bbox: d.bbox.map(v => v/k)}));
   } else r = await V.det.detect(src, 20, min);
   return r.filter(x=>DET[x.class]);
 };
