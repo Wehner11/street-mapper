@@ -227,13 +227,20 @@ V.findGlare = (src, cam, pose, moving) => {
   for (let y=0;y<GH;y++) for (let x=0;x<GW;x++){
     const i=y*GW+x, e=(x<GW-1 ? Math.abs(Y[i]-Y[i+1]) : 0) + (y<GH-1 ? Math.abs(Y[i]-Y[i+GW]) : Math.abs(Y[i]-Y[i-GW]));
     gEdge[i] = gEdge[i]*0.9 + e*0.1;
-    if (moving){ gStat[i] = gStat[i]*0.9 + Math.abs(Y[i]-gPrev[i])*0.1; }
+    if (moving){ gStat[i] = gStat[i]*0.85 + Math.abs(Y[i]-gPrev[i])*0.15; }
     ms += gStat[i];
   }
   ms /= N; gPrev = Y; if (moving) V.glare.n++; V.glare.ms = ms;
   // rows that barely change while driving (the dashboard / hood) — fraction per row
   const rs = V.glare.rowStatic = new Float32Array(GH);
-  if (V.glare.n > 20 && ms > 1.5) for (let y=0;y<GH;y++){ let c=0; for (let x=0;x<GW;x++) if (gStat[y*GW+x] < ms*0.3) c++; rs[y] = c/GW; }
+  // per column: how far up from the bottom the picture stays frozen (dashboard edge, traced column by column)
+  const ct = V.glare.colTop = new Float32Array(GW).fill(GH);
+  if (V.glare.n > 12 && ms > 1.5){
+    for (let y=0;y<GH;y++){ let c=0; for (let x=0;x<GW;x++) if (gStat[y*GW+x] < ms*0.3) c++; rs[y] = c/GW; }
+    for (let x=0;x<GW;x++){ let miss=0, top=GH;
+      for (let y=GH-1;y>GH*0.3;y--){ if (gStat[y*GW+x] < ms*0.3){ top=y; miss=0; } else if (++miss > 1) break; }
+      ct[x] = top; }
+  }
   const m = new Uint8Array(N), hv = Math.max(0, (V.horizonV(cam, pose)/cam.vh)*GH + GH*0.08);
   for (let y=0;y<GH;y++) for (let x=0;x<GW;x++){
     const i=y*GW+x;
@@ -252,8 +259,11 @@ V.findGlare = (src, cam, pose, moving) => {
   return V.glare;
 };
 // Is camera pixel (u,v) inside glare?
-V.dashV = 0;   // camera pixel row: everything below it is the dashboard/hood and is ignored
-V.inGlare = (u, v, cam) => { if (V.dashV && v >= V.dashV) return true; const G=V.glare; if (!G.m) return false; const x=Math.floor(u/cam.vw*G.W), y=Math.floor(v/cam.vh*G.H); return x>=0&&y>=0&&x<G.W&&y<G.H && G.m[y*G.W+x]>0; };
+V.dashV = 0;   // highest camera row of the dashboard/hood (for quick checks)
+V.dashProf = null;   // per column (64 across): camera row where the dashboard starts; everything below is ignored
+V.dashAt = (u, cam) => { const P = V.dashProf; if (!P) return V.dashV || Infinity; const x = Math.max(0, Math.min(P.length-1, Math.floor(u/cam.vw*P.length))); return P[x]; };
+V.pillars = null;   // per column (64 across): true where a windshield pillar / phone mount blocks the view
+V.inGlare = (u, v, cam) => { if (V.pillars && V.pillars[Math.max(0, Math.min(63, Math.floor(u/cam.vw*64)))]) return true; if (V.dashProf ? v >= V.dashAt(u, cam) : (V.dashV && v >= V.dashV)) return true; const G=V.glare; if (!G.m) return false; const x=Math.floor(u/cam.vw*G.W), y=Math.floor(v/cam.vh*G.H); return x>=0&&y>=0&&x<G.W&&y<G.H && G.m[y*G.W+x]>0; };
 V.resetGlare = () => { gPrev = null; V.glare.m = null; V.glare.frac = 0; V.glare.n = 0; V.glare.rowStatic = null; };
 
 // ---------- lane markings ----------

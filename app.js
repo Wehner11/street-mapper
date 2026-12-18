@@ -190,7 +190,7 @@ function stopAll(){
   if (S.source==='video') video.pause();
   if (S.watch!=null) navigator.geolocation.clearWatch(S.watch); S.watch=null;
   try{ S.wake?.release(); }catch(e){} S.wake=null; $('torch').hidden = true;
-  W.save(); $('goTxt').textContent='Start mapping'; $('go').classList.remove('on'); status();
+  saveDash(); W.save(); $('goTxt').textContent='Start mapping'; $('go').classList.remove('on'); status();
 }
 $('go').onclick = async () => {
   if (S.running){ stopAll(); say('Stopped. The map is saved on this phone.'); return; }
@@ -198,7 +198,7 @@ $('go').onclick = async () => {
   if (ok) begin();
 };
 function begin(){
-  S.running=true; S.iter=0; $('intro').hidden=true; V.resetLanes(); V.resetGlare(); S.dashA = 0; V.dashV = 0;
+  S.running=true; S.iter=0; $('intro').hidden=true; V.resetLanes(); V.resetGlare(); S.dashA = 0; V.dashV = 0; V.dashProf = null; S.dashP = null;
   $('goTxt').textContent='Stop mapping'; $('go').classList.add('on');
   loop(); laneLoop();
 }
@@ -230,7 +230,47 @@ function seekTo(t){ return new Promise(r => { const done = () => { video.removeE
 // The dashboard and hood sit at the bottom of the picture in car / side-window mode. Find them two ways:
 // rows the AI calls "car" right at the bottom edge (your own hood), and rows that stay frozen while you drive.
 // Everything below that line is ignored for roads, lanes and objects. The Settings slider sets a minimum.
+// Dashboard / hood: traced column by column (its edge is usually curved, and with the phone sitting back on
+// the dash it can cover a big part of the picture). Three clues, whichever is strongest per column:
+//  1. frozen: stays the same while you drive (works whatever it looks like)
+//  2. the AI calls it a car (your own hood)
+//  3. a band that isn't road, under the road (the dash, seen even when parked)
+// It's remembered for next time, so it's right from the first second.
+const DASHN = 64;
+function loadDash(){ try { const a = JSON.parse(localStorage.getItem('sm-dash-'+set.mode)||'null'); if (Array.isArray(a) && a.length===DASHN) return Float32Array.from(a); } catch(e){} return new Float32Array(DASHN); }
+function saveDash(){ if (set.mode==='walk' || !S.dashP) return; try { localStorage.setItem('sm-dash-'+set.mode, JSON.stringify(Array.from(S.dashP, v=>+v.toFixed(3)))); } catch(e){} }
 function findDash(r, cam){
+  if (set.mode==='walk'){ V.dashV = 0; V.dashProf = null; return; }
+  if (!S.dashP) S.dashP = loadDash();
+  const {lab, W:MW, H:MH} = r, ct = V.glare.colTop, GH = V.glare.H || 1, want = new Float32Array(DASHN), pil = new Uint8Array(DASHN);
+  for (let i=0;i<DASHN;i++){
+    const mx = Math.min(MW-1, Math.floor((i+0.5)/DASHN*MW));
+    // 2 + 3: walk up from the bottom while it's not ground; it counts only if road/ground sits right above it
+    let y = MH-1, veh = 0; while (y > MH*0.35){ const k = V.CLASSES[lab[y*MW+mx]]; if (k && k.kind==='ground') break; if (k && k.kind==='veh') veh++; y--; }
+    let band = 0; const above = V.CLASSES[lab[Math.max(0,y)*MW+mx]];
+    if (y < MH-1 && above && above.kind==='ground') band = (MH-1-y)/MH;
+    if (band > 0.6) band = 0;                                         // that much non-road at the bottom is the AI being unsure, not a dash
+    // 1: frozen columns
+    const still = ct && ct.length===DASHN && ct[i] < GH ? (GH-ct[i])/GH : 0;
+    want[i] = Math.min(0.65, Math.max(still, band, veh > 1 ? (MH-1-y)/MH : 0));
+    pil[i] = still > 0.55 ? 1 : 0;                                   // frozen nearly top to bottom: a windshield pillar or the mount
+  }
+  // pillars: ignore those strips completely, and carry the dash edge across underneath them from the neighbours
+  for (let i=0;i<DASHN;i++) if (pil[i]){ let l=i, r=i; while (l>=0 && pil[l]) l--; while (r<DASHN && pil[r]) r++;
+    const vals = [l>=0 ? want[l] : null, r<DASHN ? want[r] : null].filter(v=>v!=null); want[i] = vals.length ? Math.min(...vals) : 0; }
+  S.pillar = S.pillar || new Float32Array(DASHN);
+  for (let i=0;i<DASHN;i++) S.pillar[i] = S.pillar[i]*0.85 + pil[i]*0.15;
+  // smooth across neighbouring columns (median of 5), then over time: grow fast, shrink slowly
+  const P = S.dashP;
+  for (let i=0;i<DASHN;i++){ const w = []; for (let j=i-2;j<=i+2;j++) w.push(want[Math.max(0,Math.min(DASHN-1,j))]); w.sort((a,b)=>a-b); const m = w[2];
+    P[i] = m > P[i] ? P[i] + (m-P[i])*0.3 : P[i] + (m-P[i])*0.02; }
+  const prof = new Float32Array(DASHN); let top = cam.vh, any = false;
+  for (let i=0;i<DASHN;i++){ const f = Math.max(set.dash/100, P[i] > 0.03 ? P[i] + 0.02 : 0); prof[i] = f > 0 ? cam.vh*(1-f) : cam.vh+1; if (f>0){ any = true; top = Math.min(top, prof[i]); } }
+  V.dashProf = any ? prof : null; V.dashV = any ? top : 0;
+  V.pillars = S.pillar && S.pillar.some(v=>v>0.6) ? Array.from(S.pillar, v=>v>0.6) : null;
+  if (S.frames % 25 === 0) saveDash();
+}
+function findDashOld(r, cam){
   if (set.mode==='walk'){ V.dashV = 0; return; }
   const {lab, W:MW, H:MH} = r; let veh = 0;
   for (let y=MH-1; y>MH*0.5; y--){ let c=0, gnd=0; for (let x=0;x<MW;x++){ const k=V.CLASSES[lab[y*MW+x]]; if (k&&k.kind==='veh') c++; else if (k&&k.kind==='ground') gnd++; }
@@ -298,8 +338,18 @@ async function loop(){
   setTimeout(loop, 10);
 }
 // Lane lines run on their own faster timer in car mode, using the latest scene mask.
+// Runs as often as the phone allows: on every new camera frame (up to ~30 a second in the car), backing off
+// automatically if a pass takes long, so the screen never stutters.
 function laneLoop(){
   if (!S.running) return;
+  const t0 = performance.now();
+  laneStep();
+  const took = performance.now() - t0; S.laneMs = S.laneMs ? S.laneMs*0.8 + took*0.2 : took;
+  const minGap = set.mode==='walk' ? 120 : 30, wait = Math.max(minGap, S.laneMs*3);
+  const next = () => setTimeout(laneLoop, Math.max(0, wait - (performance.now()-t0)));
+  if (video.requestVideoFrameCallback && S.source==='live') video.requestVideoFrameCallback(next); else next();
+}
+function laneStep(){
   if (mode().lanes && video.readyState>=2 && S.seg){
     const cam = camModel(), pose = poseNow(), base = baseNow();
     V.laneStrict = set.mode==='walk';
@@ -307,7 +357,8 @@ function laneLoop(){
     const lanes = V.fitLanes(dots, performance.now(), cam, pose), inLane = new Set();
     for (const L of lanes) if (L.pts && L.seen === lanes[0]?.seen) for (const d of L.pts) inLane.add(d);
     // at speed each spot is seen only a few times, so each sighting counts more
-    if (S.fix){ const w = (V.night.on ? 0.7 : 1) * Math.min(4, Math.max(1, (S.speed||0)/6));
+    const rate = Math.min(1, Math.max(0.2, (S.laneMs*3 || 140)/140));   // runs more often now: each pass counts a bit less
+    if (S.fix){ const w = (V.night.on ? 0.7 : 1) * Math.min(4, Math.max(1, (S.speed||0)/6)) * rate;
       // the ground right under the car is road — you're driving on it
       if (set.mode==='car' && (S.speed||0) > 3) for (let f=0.5; f<=4; f+=0.5) for (let r=-1; r<=1; r+=0.5){ const p = toWorld({fwd:f, right:r}, base); W.voteGround(p.e, p.n, 'road', 0.5); }
       for (const d of dots){ if (set.mode==='car' && d.gp.fwd < 4.5) continue;
@@ -316,7 +367,6 @@ function laneLoop(){
     if (pts.length) M3.addPoints(pts);
     S.laneDots = dots; S.lanes = lanes; S.lanePose = {cam, pose};
   } else { S.laneDots = []; S.lanes = []; }
-  setTimeout(laneLoop, set.mode==='walk' ? 260 : 140);
 }
 
 // Scene mask -> ground votes, object sightings and point-cloud points.
@@ -454,6 +504,15 @@ function draw(t){
   const cam = camModel(), pose = poseNow();
   if (S.seg && set.showSeg){ g.globalAlpha=0.45; g.imageSmoothingEnabled=true; g.drawImage(maskCv, R.ox, R.oy, VW, VH); g.globalAlpha=1; }
   g.font = `600 ${Math.round(13*dpr)}px Archivo, system-ui, sans-serif`; g.lineJoin='round';
+  // everything drawn over the road stops at the dashboard edge
+  let dashPath = null;
+  if (V.dashProf && set.mode!=='walk'){ dashPath = new Path2D(); const P = V.dashProf, n = P.length; dashPath.moveTo(X(0), Y(cam.vh));
+    dashPath.lineTo(X(0), Y(Math.min(cam.vh, P[0])));
+    for (let i=0;i<n;i++) dashPath.lineTo(X((i+0.5)/n*cam.vw), Y(Math.min(cam.vh, P[i])));
+    dashPath.lineTo(X(cam.vw), Y(Math.min(cam.vh, P[n-1])));
+    dashPath.lineTo(X(cam.vw), Y(cam.vh)); dashPath.closePath(); }
+  g.save();
+  if (dashPath){ const clip = new Path2D(); clip.rect(0,0,cw,ch); clip.addPath(dashPath); g.clip(clip, 'evenodd'); }
   if (set.showGrid){
     const hv = V.horizonV(cam, pose);
     g.setLineDash([8*dpr,6*dpr]); g.strokeStyle='rgba(95,227,238,.85)'; g.lineWidth=1.5*dpr;
@@ -462,17 +521,19 @@ function draw(t){
     for (const d of (set.mode==='walk'?[2,5,10,15,20]:[5,10,20,30])){
       g.beginPath(); let first=true, lab=null;
       for (let r=-14; r<=14; r+=0.5){ const p=V.project(d, r, cam, pose); if(!p){first=true;continue;} if(first){g.moveTo(X(p.u),Y(p.v));first=false;} else g.lineTo(X(p.u),Y(p.v)); if(Math.abs(r)<0.01) lab=p; }
-      g.stroke(); if (lab && Y(lab.v)>0 && Y(lab.v)<ch) label(d+' m', X(lab.u)+6*dpr, Y(lab.v)-4*dpr, 'rgba(5,13,9,.75)', '#5fe3ee');
+      g.stroke(); if (lab && Y(lab.v)>0 && Y(lab.v)<ch && lab.v < V.dashAt(lab.u, cam) - 14) label(d+' m', X(lab.u)+6*dpr, Y(lab.v)-4*dpr, 'rgba(5,13,9,.75)', '#5fe3ee');
     }
     // sweeping scan line, for a sense of what is being processed
     const sweep = (t/1600)%1, sv = hv + (cam.vh-hv)*sweep;
     if (sv>0){ const gr = g.createLinearGradient(0, Y(sv)-24*dpr, 0, Y(sv)); gr.addColorStop(0,'rgba(95,227,238,0)'); gr.addColorStop(1,'rgba(95,227,238,.22)'); g.fillStyle=gr; g.fillRect(0, Y(sv)-24*dpr, cw, 24*dpr); }
   }
   drawGlare(X, Y, cam, cw);
-  if (V.dashV && set.mode!=='walk'){ const y0 = Y(V.dashV); g.fillStyle='rgba(8,12,16,.55)'; g.fillRect(0, y0, cw, ch-y0);
-    g.strokeStyle='rgba(255,180,74,.9)'; g.lineWidth=2*dpr; g.setLineDash([10*dpr,6*dpr]); g.beginPath(); g.moveTo(0,y0); g.lineTo(cw,y0); g.stroke(); g.setLineDash([]);
-    label('Dashboard · ignored', 12*dpr, y0+18*dpr, 'rgba(5,13,9,.8)', '#ffb44a'); }
   drawLanes(X, Y, cam, pose);
+  g.restore();
+  if (V.pillars && set.mode!=='walk'){ g.fillStyle='rgba(8,12,16,.5)'; V.pillars.forEach((on,i)=>{ if (on) g.fillRect(X(i/64*cam.vw), Y(0), (X(cam.vw/64)-X(0))+1, Y(cam.vh)-Y(0)); }); }
+  if (dashPath){ g.fillStyle='rgba(8,12,16,.55)'; g.fill(dashPath);
+    g.strokeStyle='rgba(255,180,74,.9)'; g.lineWidth=2*dpr; g.setLineDash([10*dpr,6*dpr]); g.stroke(dashPath); g.setLineDash([]);
+    const mid = V.dashAt(cam.vw*0.15, cam); if (mid < cam.vh-10) label('Dashboard · ignored', X(cam.vw*0.05), Y(mid)+18*dpr, 'rgba(5,13,9,.8)', '#ffb44a'); }
   for (const m of S.marks){
     const c = COL[m.o]||'#fff';
     g.strokeStyle=c; g.lineWidth=2*dpr; corners(X(m.x0), Y(m.y0), (m.x1-m.x0)*R.s, (m.y1-m.y0)*R.s);
@@ -484,8 +545,9 @@ function draw(t){
     g.strokeStyle=c; g.lineWidth=2.5*dpr; corners(X(d.x), Y(d.y), d.w*R.s, d.h*R.s);
     label(d.text, X(d.x), Y(d.y)-6*dpr, c, d.kind==='stop'?'#fff':'#05100a');
   }
+  const lr = S.running && mode().lanes && S.laneMs ? ` <span>· lanes</span> <b>${Math.round(1000/Math.max(set.mode==='walk'?120:30, S.laneMs*3))}/s</b>` : '';
   const gl = V.glare.frac > 0.03 ? ` <span>· glare</span> <b style="color:#ffb44a">${Math.round(V.glare.frac*100)}%</b>` : '';
-  $('camhud').innerHTML = S.running || S.frames ? `<span>AI</span> <b>${Math.round(S.segMs)} ms</b> <span>· objects</span> <b>${Math.round(S.detMs)} ms</b> <span>· tilt</span> <b>${Math.round(pose.pitch/D2R)}°</b> <span>· heading</span> <b>${Math.round(((camHeading()/D2R)%360+360)%360)}°</b>${gl}` : '';
+  $('camhud').innerHTML = S.running || S.frames ? `<span>AI</span> <b>${Math.round(S.segMs)} ms</b> <span>· objects</span> <b>${Math.round(S.detMs)} ms</b> <span>· tilt</span> <b>${Math.round(pose.pitch/D2R)}°</b> <span>· heading</span> <b>${Math.round(((camHeading()/D2R)%360+360)%360)}°</b>${lr}${gl}` : '';
   $('nightBanner').hidden = !V.night.on || !S.running; $('nightChip').hidden = !V.night.on;
 }
 // Glare areas get an amber hatch so you can see what the AI is ignoring.
@@ -501,7 +563,7 @@ function drawGlare(X, Y, cam){
 function drawLanes(X, Y, cam, pose){
   const lanes = S.lanes || []; if (!lanes.length) return;
   // a line is hidden where a car or person stands in front of it, so the curve breaks there
-  const sg = S.seg, hidden = (u, v) => { if (V.dashV && v >= V.dashV) return true; if (!sg || u<0 || v<0 || u>=cam.vw || v>=cam.vh) return false; const c = V.CLASSES[sg.lab[Math.floor(v/cam.vh*sg.H)*sg.W + Math.floor(u/cam.vw*sg.W)]]; return !!c && c.kind==='veh'; };
+  const sg = S.seg, hidden = (u, v) => { if (v >= V.dashAt(u, cam)) return true; if (!sg || u<0 || v<0 || u>=cam.vw || v>=cam.vh) return false; const c = V.CLASSES[sg.lab[Math.floor(v/cam.vh*sg.H)*sg.W + Math.floor(u/cam.vw*sg.W)]]; return !!c && c.kind==='veh'; };
   const now = performance.now(), segs = L => { const out=[]; let cur=[]; const f0=Math.max(1.2, Math.min(L.f0, 4)), f1=L.f1;
     for (let f=f0; f<=f1+0.01; f+=Math.max(0.4,(f1-f0)/40)){ const p = V.project(f, V.laneAt(L,f), cam, pose);
       if (!p || hidden(p.u, p.v)){ if (cur.length>1) out.push(cur); cur=[]; continue; } cur.push([X(p.u), Y(p.v)]); }
