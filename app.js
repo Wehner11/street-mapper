@@ -25,8 +25,10 @@ const MODES = {
     art:'<svg viewBox="0 0 84 60"><rect x="8" y="10" width="44" height="34" rx="6"/><path d="M8 27h44"/><rect x="38" y="20" width="6" height="11" rx="1.5"/><path d="M44 26h36" stroke-dasharray="3 3"/></svg>'},
 };
 
-const set = { mode:'walk', side:'left', hs:{walk:1.35, car:1.25, side:1.2}, dash:0, fov:66, tilt:18, exag:2, night:'auto', showSeg:true, showGrid:true, showLeg:true, useDet:true };
+const set = { mode:'walk', side:'left', hs:{walk:1.35, car:1.25, side:1.2}, dash:0, fov:66, tilt:18, exag:2, night:'auto', showSeg:false, showGrid:false, showLeg:false, debugOv:false, useDet:true };
 try { const s = JSON.parse(localStorage.getItem('sm-settings')||'{}'); Object.assign(set, s, {hs:Object.assign(set.hs, s.hs||{})}); } catch(e){}
+// one setting for all the AI debug drawing (scene colours, grid, glare/dash shading, lane fill); off = clean camera feed
+set.showSeg = set.showGrid = set.showLeg = !!set.debugOv;
 const saveSet = () => { try{ localStorage.setItem('sm-settings', JSON.stringify(set)); }catch(e){} };
 const mode = () => MODES[set.mode];
 const yaw = () => set.mode==='side' ? (set.side==='left' ? -Math.PI/2 : Math.PI/2) : 0;
@@ -66,7 +68,7 @@ M3.onFree = syncViewBtns;
 $('follow').onclick = () => { M3.top = false; M3.follow = true; syncViewBtns(); };
 $('topdown').onclick = () => { M3.setTop(!M3.top); syncViewBtns(); };
 
-const LEG = [['Sidewalk','#f2f5f3'],['Road','#5a6068'],['Lane line','#ffd23c'],['Grass','#5cc858'],['Mulch','#9c683e'],['Rock','#aaa69e'],['Plants','#1e8c46'],['Tree','#28e678'],['House','#78aaff'],['Pole','#ffd23c'],['Sign','#ff5ac8']];
+const LEG = [['Road','#5a6068'],['Sidewalk','#f2f5f3'],['Lane line','#ffd23c'],['Grass/dirt','#5cc858'],['Tree','#28e678'],['Building','#78aaff'],['Pole','#ffd23c'],['Sign','#ff5ac8'],['Traffic light','#ff3c3c'],['Vehicle','#b18cff']];
 $('legend').innerHTML = LEG.map(([n,c])=>`<span><i style="background:${c}"></i>${n}</span>`).join('');
 
 // ---------- mode picker ----------
@@ -90,7 +92,8 @@ const rng = [['dash','dash','dOut',v=>v? v+'%' : 'auto'],['fov','fov','fOut',v=>
 for (const [id,k,out,f] of rng){ const el=$(id); el.value=set[k]; $(out).textContent=f(+el.value);
   el.oninput = () => { set[k]=+el.value; $(out).textContent=f(set[k]); if(k==='exag') M3.setExag(set.exag); if(k==='tilt'&&!S.tiltOk) S.pitch=set.tilt*D2R; saveSet(); }; }
 $('camH').oninput = () => { set.hs[set.mode] = +$('camH').value; $('hOut').textContent = set.hs[set.mode].toFixed(2)+' m'; saveSet(); };
-for (const k of ['showSeg','showGrid','showLeg','useDet']){ $(k).checked=set[k]; $(k).onchange=()=>{ set[k]=$(k).checked; saveSet(); $('legend').hidden=!set.showLeg; }; }
+if (set.recSound === undefined) set.recSound = true;
+for (const k of ['debugOv','useDet','recSound']){ $(k).checked=set[k]; $(k).onchange=()=>{ set[k]=$(k).checked; set.showSeg = set.showGrid = set.showLeg = !!set.debugOv; saveSet(); $('legend').hidden=!set.showLeg; }; }
 $('legend').hidden = !set.showLeg;
 function applyNight(){ V.night.force = set.night==='on' ? true : set.night==='off' ? false : null; for (const b of $('nightSeg').children) b.setAttribute('aria-pressed', b.dataset.v===set.night); }
 $('nightSeg').onclick = e => { const v = e.target.dataset?.v; if (!v) return; set.night = v; saveSet(); applyNight(); };
@@ -133,6 +136,7 @@ addEventListener('deviceorientationabsolute', onOrient);
 addEventListener('deviceorientation', onOrient);
 
 function onFix(p){
+  DP.gps(p.coords, p.timestamp);   // the drive pack keeps every fix, even poor ones
   const c = p.coords; if (c.accuracy > 60){ status(); return; }
   const L = W.toLocal(c.latitude, c.longitude);
   W.ensureDEM(c.latitude, c.longitude);
@@ -181,12 +185,18 @@ async function startLive(){
   if (navigator.geolocation) S.watch = navigator.geolocation.watchPosition(onFix, e=>{ if(e.code===1) say('Location is blocked. Allow location for this page to map.', 6000); }, {enableHighAccuracy:true, maximumAge:0, timeout:30000});
   else say('No GPS available here', 4000);
   try { S.wake = await navigator.wakeLock?.request('screen'); } catch(e){}
+  if (set.drivePack !== false){
+    // sound helps too (rumble strips, bridge joints, gravel): recorded into the drive video only, never played or analysed live
+    let recStream = stream;
+    if (set.recSound !== false){ try { const mic = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false, noiseSuppression:false, autoGainControl:false}}); S.mic = mic; recStream = new MediaStream([...stream.getVideoTracks(), ...mic.getAudioTracks()]); } catch(e){ say('No microphone access: the drive video will have no sound.', 4000); } }
+    const ok = await DP.start(recStream, {mode:set.mode, side:set.side, sound: recStream !== stream, settings:set}); if (!ok) say('Drive video can’t be recorded on this browser; GPS and sensors still are.', 4500); }
   return true;
 }
 $('torch').onclick = async () => { S.torch = !S.torch; try { await S.track.applyConstraints({advanced:[{torch:S.torch}]}); $('torch').setAttribute('aria-pressed', S.torch); } catch(e){ say('The light can’t be turned on here'); } };
 function stopAll(){
-  S.running=false;
+  S.running=false; DP.stop().then(() => { if (DP.log) $('dpNote').textContent = 'Drive saved on this phone. Tap Export drive pack to send it to Claude.'; });
   if (video.srcObject){ video.srcObject.getTracks().forEach(t=>t.stop()); video.srcObject=null; }
+  if (S.mic){ S.mic.getTracks().forEach(t=>t.stop()); S.mic = null; }
   if (S.source==='video') video.pause();
   if (S.watch!=null) navigator.geolocation.clearWatch(S.watch); S.watch=null;
   try{ S.wake?.release(); }catch(e){} S.wake=null; $('torch').hidden = true;
@@ -199,8 +209,8 @@ $('go').onclick = async () => {
 };
 function begin(){
   S.running=true; S.iter=0; S.sizeSet = false; S.vpH = []; S.vpUs = []; S.vpOut = []; V.vpU = null; S.calHs = []; S.calH = null; $('intro').hidden=true; V.resetLanes(); V.resetGlare(); S.dashA = 0; V.dashV = 0; V.dashProf = null; S.dashP = null; S.dashG = null;
-  $('goTxt').textContent='Stop mapping'; $('go').classList.add('on');
-  loop(); laneLoop();
+  V.resetLaneAI?.(); $('goTxt').textContent='Stop mapping'; $('go').classList.add('on');
+  loop(); laneLoop(); laneAILoop();
 }
 $('vid').onclick = () => $('file').click();
 $('file').onchange = async () => {
@@ -408,7 +418,10 @@ async function loop(){
     if (set.mode!=='walk' && V.dashProf){ let deep = 0; V.dashProf.forEach((v,i)=>{ if (!(V.pillars && V.pillars[i]) && v < cam.vh) deep = Math.max(deep, v); }); if (deep) cutV = Math.min(cam.vh, deep + cam.vh*0.02); }
     // recorded videos are stepped frame by frame, so they always get full quality; live picks a fast size and tunes it
     if (!S.sizeSet){ S.sizeSet = true; V.setSize(S.source==='video' ? 512 : set.mode==='walk' ? 448 : (V.backend==='gpu' ? 384 : 352)); }
+    // lane AI: for recorded video it runs on this exact frame alongside the scene AI; live it has its own loop
+    const laneP = (S.source==='video' && V.laneAIok && set.mode!=='walk') ? V.runLaneAI(video, cam, pose).catch(e => { console.warn(e); return null; }) : null;
     const r = await V.segment(video, set.mode==='walk', cutV, set.mode==='walk');
+    if (laneP) await laneP;
     if (S.source!=='video') V.tune(r.ms, set.mode==='walk' ? 200 : 110, set.mode==='walk' ? 384 : 288);   // aim: about 9 scene updates a second in the car, 5 walking
     S.segMs = r.ms; S.frames++;
     if (maskCv.width!==r.W){ maskCv.width=r.W; maskCv.height=r.H; }
@@ -425,6 +438,9 @@ async function loop(){
     else if (!set.useDet) S.dets = [];
   } catch(e){ console.error(e); say('AI error: '+e.message); }
   REC.frame(cam, pose, base);
+  if (DP.on) DP.frame({pitch:+(pose.pitch/D2R).toFixed(2), roll:+(pose.roll/D2R).toFixed(2), camH:pose.h, night:V.night.on, dashPct: V.dashV ? Math.round((1-V.dashV/cam.vh)*100) : 0,
+    lanes:(S.lanes||[]).map(L=>[+L.a.toFixed(2), +L.b.toFixed(3), +L.c.toFixed(4), +L.f0.toFixed(1), +L.f1.toFixed(1), L.yellow?1:0, L.dashed?1:0, L.dbl ? L.dblKind : 0]),
+    dets:(S.dets||[]).map(d=>[d.text, Math.round(d.x), Math.round(d.y), Math.round(d.w), Math.round(d.h)]), signs:(S.marks||[]).filter(m=>/sign|stop|tlight/.test(m.o)).map(m=>[m.o, m.text])});
   if (S.frames % 20 === 0) W.save();
   status();
   if (S.source==='video'){
@@ -434,6 +450,15 @@ async function loop(){
     await seekTo(next);
   }
   setTimeout(loop, 10);
+}
+// Live: the lane AI runs as often as the phone allows, on its own loop (recorded video runs it per frame in loop()).
+async function laneAILoop(){
+  if (!S.running) return;
+  if (S.source==='video' || !V.laneAIok || set.mode==='walk' || video.readyState < 2){ setTimeout(laneAILoop, 500); return; }
+  const t0 = performance.now();
+  try { await V.runLaneAI(video, camModel(), poseNow()); } catch(e){ console.warn(e); }
+  S.laneAIms = performance.now() - t0;
+  setTimeout(laneAILoop, Math.max(15, S.laneAIms*0.3));
 }
 // Lane lines run on their own faster timer in car mode, using the latest scene mask.
 // Runs as often as the phone allows: on every new camera frame (up to ~30 a second in the car), backing off
@@ -482,6 +507,7 @@ function laneStep(){
       if (V.inGlare(L.u, L.v, cam)) continue;
       if (V.isFrozen(L.u-6, L.v-6, L.u+6, L.v+6, cam)) continue;
       const hv = V.horizonV(cam, pose), ang = Math.atan((hv - L.v)/cam.f);
+      if (L.v > hv - 0.01*cam.vh) continue;   // below the horizon: a lit phone, dash light or tail light, not a signal up on a pole
       const dist = Math.min(70, (5.5 - pose.h)/Math.tan(Math.max(0.02, ang))); if (!(dist > 8)) continue;   // near the horizon: far off; ~70 m
       const gp = V.atDistance(L.u, L.v, dist, cam, pose);
       S.lamps.push({...L, dist});
@@ -518,6 +544,7 @@ function integrate(r, cam, pose, base, canMap){
   if (!S.signHeat) S.signHeat = new Float32Array(16*9);
   if ((S.speed||0) > 2 || S.source==='video') for (let i=0;i<S.signHeat.length;i++) S.signHeat[i] *= 0.93;
   for (const b of V.blobs(lab, MW, MH)){
+    if (b.o==='house') continue;   // buildings aren't mapped for now: the map is about the road
     const u = (b.bx+0.5)*sx, v = (b.y1+1)*sy, wpx = (b.x1-b.x0+1)*sx;
     let gp = null, w = 0, h = 0, hd = null, label = '', img = null;
     if (V.inGlare(u, Math.min(cam.vh-1, v), cam) || V.inGlare(u, ((b.y0+b.y1+1)/2)*sy, cam)) continue;   // seen through glare: don't trust it
@@ -543,6 +570,19 @@ function integrate(r, cam, pose, base, canMap){
       if (wpx >= 26) img = V.snap(video, b.x0*sx, b.y0*sy, wpx, hpx);
       extra = {r: Math.max(2, d*0.15), label: K.label};
       w = K.w; signBox = {x:b.x0*sx, y:b.y0*sy, w:wpx, h:hpx, cat:K.kind, up:gp.up};
+    } else if (b.o==='tlight'){
+      // A signal hangs 4.5-6 m up, so it is always above the horizon in the picture. Anything lit below it
+      // (a phone on the dash, its reflection, a tail light) is not a signal, however red or green it glows.
+      const hpx = (b.y1-b.y0+1)*sy, cx = (b.x0+b.x1+1)/2*sx, cy = (b.y0+b.y1+1)/2*sy;
+      if (b.touchesBottom || cy > V.horizonV(cam, pose) - 0.01*cam.vh) continue;
+      if (set.mode!=='walk' && b.y1*sy > V.dashAt(cx, cam) - 0.04*cam.vh) continue;
+      if (V.isFrozen(b.x0*sx, b.y0*sy, b.x0*sx+wpx, b.y0*sy+hpx, cam)) continue;   // stays put while driving: it's in the car
+      const d = cam.f*0.35/Math.max(4, Math.min(wpx, hpx)); if (d < 4 || d > 70) continue;
+      gp = V.atDistance(cx, cy, d, cam, pose); if (gp.up < 2.5) continue;
+      const tl = V.lightInfo(video, b.x0*sx, b.y0*sy, wpx, hpx, gp);
+      if (wpx >= 26) img = V.snap(video, b.x0*sx, b.y0*sy, wpx, hpx);
+      hd = base.hd + Math.PI; w = 0.35; label = 'Traffic light';
+      extra = {r: Math.max(2, d*0.12), info: tl};
     } else {
       if (b.touchesBottom) continue;
       gp = V.toGround(u, v, cam, pose, b.o==='house' ? mode().maxO+10 : mode().maxO); if (!gp) continue;
@@ -576,8 +616,9 @@ function integrate(r, cam, pose, base, canMap){
       const wp = toWorld(gp, base), ob = W.sight(b.o, wp.e, wp.n, w, h, false, hd, wN*fast, img, wpx, extra);
       if (ob && signBox){ if (!ob.cat) ob.cat = signBox.cat; ob.up = ob.up ? ob.up*0.8 + signBox.up*0.2 : signBox.up;
         SR.offer(ob, video, signBox.x, signBox.y, signBox.w, signBox.h, signRead); }
+      if (ob && b.o==='tlight'){ ob.up = ob.up ? ob.up*0.8 + gp.up*0.2 : gp.up; if (extra.info?.lit){ ob.lit = extra.info.lit; ob.litT = Date.now(); } }
       // vertical point columns for the point cloud
-      const col = rgb((V.CLASSES[{tree:4,shrub:17,box:93,house:25,pole:93,light:87,sign:43,fence:32}[b.o]] || {col:[200,200,200]}).col);
+      const col = rgb((V.CLASSES[{tree:8,shrub:8,box:5,house:2,pole:5,light:5,sign:7,fence:4,tlight:6}[b.o]] || {col:[200,200,200]}).col);
       const n = b.o==='house' ? 40 : 14;
       for (let i=0;i<n;i++){
         const xx = b.x0 + Math.random()*(b.x1-b.x0+1), yy = b.y0 + Math.random()*(b.y1-b.y0+1);
@@ -607,6 +648,7 @@ function integrateDet(dets, cam, pose, base, canMap){
         else gp = {fwd:(gp.fwd+byW.fwd)/2, right:(gp.right+byW.right)/2, dist:(gp.dist+dW)/2};
       }
     }
+    else if (spec.o==='tlight' && (y+h/2 > V.horizonV(cam, pose) - 0.01*cam.vh || V.isFrozen(x, y, x+w, y+h, cam))) continue;   // below the horizon or riding along with us: not a signal
     else { const side = spec.o==='tlight' ? Math.min(w, h) : w, dist = cam.f*spec.w/side;   // a light's housing is ~0.35 m across whichever way it's hung
       if (dist>1 && dist<(spec.o==='tlight' ? 70 : 40)) gp = V.atDistance(x+w/2, y+h/2, dist, cam, pose); }
     out.push({x,y,w,h, text: spec.label + (gp?` · ${gp.dist.toFixed(1)} m`:''), kind: spec.agent ? 'agent' : spec.o==='stop' ? 'stop' : 'obj'});
@@ -650,7 +692,7 @@ function draw(t){
   const pic = S.source==='video' ? lastCv : video;
   const R = coverRect(), X = u => R.ox+u*R.s, Y = v => R.oy+v*R.s, VW = video.videoWidth*R.s, VH = video.videoHeight*R.s;
   // at night, show the brightened picture the AI is working from
-  if (V.night.on && canFilter){ g.filter = `brightness(${Math.min(3.2, Math.max(1.3, V.night.gain*0.9)).toFixed(2)}) contrast(1.1) saturate(0.55)`; }
+  if (set.debugOv && V.night.on && canFilter){ g.filter = `brightness(${Math.min(3.2, Math.max(1.3, V.night.gain*0.9)).toFixed(2)}) contrast(1.1) saturate(0.55)`; }
   g.drawImage(pic, R.ox, R.oy, VW, VH); if (canFilter) g.filter = 'none';
   const cam = camModel(), pose = poseNow();
   if (S.seg && set.showSeg){ g.globalAlpha=0.45; g.imageSmoothingEnabled=true; g.drawImage(maskCv, R.ox, R.oy, VW, VH); g.globalAlpha=1; }
@@ -678,14 +720,15 @@ function draw(t){
     const sweep = (t/1600)%1, sv = hv + (cam.vh-hv)*sweep;
     if (sv>0){ const gr = g.createLinearGradient(0, Y(sv)-24*dpr, 0, Y(sv)); gr.addColorStop(0,'rgba(95,227,238,0)'); gr.addColorStop(1,'rgba(95,227,238,.22)'); g.fillStyle=gr; g.fillRect(0, Y(sv)-24*dpr, cw, 24*dpr); }
   }
-  drawGlare(X, Y, cam, cw);
+  if (set.debugOv) drawGlare(X, Y, cam, cw);
   drawLanes(X, Y, cam, pose);
   g.restore();
-  if (V.pillars && set.mode!=='walk'){ g.fillStyle='rgba(8,12,16,.5)'; V.pillars.forEach((on,i)=>{ if (on) g.fillRect(X(i/64*cam.vw), Y(0), (X(cam.vw/64)-X(0))+1, Y(cam.vh)-Y(0)); }); }
-  if (dashPath){ g.fillStyle='rgba(8,12,16,.55)'; g.fill(dashPath);
+  if (set.debugOv && V.pillars && set.mode!=='walk'){ g.fillStyle='rgba(8,12,16,.5)'; V.pillars.forEach((on,i)=>{ if (on) g.fillRect(X(i/64*cam.vw), Y(0), (X(cam.vw/64)-X(0))+1, Y(cam.vh)-Y(0)); }); }
+  if (dashPath && set.debugOv){ g.fillStyle='rgba(8,12,16,.55)'; g.fill(dashPath);
     g.strokeStyle='rgba(255,180,74,.9)'; g.lineWidth=2*dpr; g.setLineDash([10*dpr,6*dpr]); g.stroke(dashPath); g.setLineDash([]);
     const mid = V.dashAt(cam.vw*0.15, cam); if (mid < cam.vh-10) label('Dashboard · ignored', X(cam.vw*0.05), Y(mid)+18*dpr, 'rgba(5,13,9,.8)', '#ffb44a'); }
   for (const m of S.marks){
+    if (!set.debugOv && !/sign|stop|tlight/.test(m.o)) continue;   // clean feed: only signs and signals
     const c = COL[m.o]||'#fff';
     g.strokeStyle=c; g.lineWidth=2*dpr; corners(X(m.x0), Y(m.y0), (m.x1-m.x0)*R.s, (m.y1-m.y0)*R.s);
     g.fillStyle=c; g.beginPath(); g.arc(X(m.u), Y(m.v), 5*dpr, 0, 7); g.fill();
@@ -695,19 +738,20 @@ function draw(t){
     g.strokeStyle = c; g.lineWidth = 2*dpr; g.beginPath(); g.arc(X(L.u), Y(L.v), 9*dpr, 0, 7); g.stroke();
     label(`Signal · ${L.col} · ${Math.round(L.dist)} m`, X(L.u)+12*dpr, Y(L.v)-6*dpr, c, '#05100a'); }
   for (const d of S.dets){
+    if (!set.debugOv && d.kind==='agent') continue;                  // clean feed: no boxes on cars and people
     const c = d.lit==='red' ? '#ff3b4a' : d.lit==='yellow' ? '#ffd23c' : d.lit==='green' ? '#2ee88a' : d.kind==='stop' ? '#ff3b4a' : d.kind==='agent' ? '#b18cff' : '#ffffff';
     g.strokeStyle=c; g.lineWidth=2.5*dpr; corners(X(d.x), Y(d.y), d.w*R.s, d.h*R.s);
     label(d.text, X(d.x), Y(d.y)-6*dpr, c, d.kind==='stop'?'#fff':'#05100a');
   }
   // signs just read: their words, briefly, under the tabs
   if (S.readLog){ let yy = 64*dpr; for (const r of S.readLog){ const age = performance.now() - r.t; if (age > 5000 || !r.text) continue;
-    g.globalAlpha = Math.min(1, (5000-age)/800); label('Sign reads: ' + r.text, 14*dpr, yy, '#ff5ac8', '#fff'); yy += 26*dpr; } g.globalAlpha = 1; }
+    g.globalAlpha = Math.min(1, (5000-age)/800); label('Sign reads: ' + r.text, 14*dpr, yy, 'rgba(5,13,9,.8)', '#fff'); yy += 26*dpr; } g.globalAlpha = 1; }
   const cal = set.mode==='car' && S.calH ? ` <span>· cam</span> <b>${S.calH.toFixed(1)} m</b>` : '';
   const lr = S.running && mode().lanes && S.laneMs ? ` <span>· lanes</span> <b>${Math.round(Math.min(S.camFps||60, 1000/Math.max(set.mode==='walk'?60:12, S.laneMs*2)))}/s</b>` : '';
   const gl = V.glare.frac > 0.03 ? ` <span>· glare</span> <b style="color:#ffb44a">${Math.round(V.glare.frac*100)}%</b>` : '';
   const eng = V.backend==='gpu' ? 'GPU' : 'CPU', fps = S.segMs ? Math.min(99, 1000/S.segMs) : 0;
   $('camhud').innerHTML = S.running || S.frames ? `<span>scene AI (${eng}, ${V.size()})</span> <b>${fps.toFixed(fps<10?1:0)}/s</b> <span>· objects</span> <b>${Math.round(S.detMs)} ms</b> <span>· tilt</span> <b>${Math.round(pose.pitch/D2R)}°</b> <span>· heading</span> <b>${Math.round(((camHeading()/D2R)%360+360)%360)}°</b>${cal}${lr}${gl}` : '';
-  $('nightBanner').hidden = !V.night.on || !S.running; $('nightChip').hidden = !V.night.on;
+  $('nightBanner').hidden = !set.debugOv || !V.night.on || !S.running; $('nightChip').hidden = !set.debugOv || !V.night.on;
 }
 // Glare areas get an amber hatch so you can see what the AI is ignoring.
 const hatch = (() => { const c=document.createElement('canvas'); c.width=c.height=12; const x=c.getContext('2d'); x.strokeStyle='rgba(255,170,60,.55)'; x.lineWidth=2; x.beginPath(); x.moveTo(0,12); x.lineTo(12,0); x.stroke(); return c; })();
@@ -722,15 +766,17 @@ function drawGlare(X, Y, cam){
 function drawLanes(X, Y, cam, pose){
   const lanes = S.lanes || []; if (!lanes.length) return;
   // a line is hidden where a car or person stands in front of it, so the curve breaks there
-  const sg = S.seg, hidden = (u, v) => { if (v >= V.dashAt(u, cam)) return true; if (!sg || u<0 || v<0 || u>=cam.vw || v>=cam.vh) return false; const c = V.CLASSES[sg.lab[Math.floor(v/cam.vh*sg.H)*sg.W + Math.floor(u/cam.vw*sg.W)]]; return !!c && c.kind==='veh' && !V.vehFlood; };
-  const now = performance.now(), segs = L => { const out=[]; let cur=[]; const f0=Math.max(1.2, Math.min(L.f0, 4)), f1=L.f1;
-    for (let f=f0; f<=f1+0.01; f+=Math.max(0.4,(f1-f0)/40)){ const p = V.project(f, V.laneAt(L,f), cam, pose);
+  const aiFresh = V.laneAI && performance.now() - V.laneAI.t < 1500;
+  const sg = S.seg, hidden = (u, v) => { if (v >= V.dashAt(u, cam)) return true;
+    /* the lane AI sees neither road nor paint here (dash, hood, pillar) */ if (aiFresh){ const lp = V.lanePaint(u, v, 4), rd = V.roadAI(u, v); if (lp < 40 && rd < 40) return true; if (lp >= 140) return false; } if (!sg || u<0 || v<0 || u>=cam.vw || v>=cam.vh) return false; const c = V.CLASSES[sg.lab[Math.floor(v/cam.vh*sg.H)*sg.W + Math.floor(u/cam.vw*sg.W)]]; return !!c && c.kind==='veh' && !V.vehFlood; };
+  const now = performance.now(), segs = (L, off=0) => { const out=[]; let cur=[]; const f0=Math.max(1.2, Math.min(L.f0, 4)), f1=L.f1;
+    for (let f=f0; f<=f1+0.01; f+=Math.max(0.4,(f1-f0)/40)){ const p = V.project(f, V.laneAt(L,f) + off, cam, pose);
       if (!p || hidden(p.u, p.v)){ if (cur.length>1) out.push(cur); cur=[]; continue; } cur.push([X(p.u), Y(p.v)]); }
     if (cur.length>1) out.push(cur); return out; };
   const poly = L => { const out=[]; const f0=Math.max(1.2, Math.min(L.f0, 4)); for (let f=f0; f<=L.f1+0.01; f+=Math.max(0.5,(L.f1-f0)/30)){ const p = V.project(f, V.laneAt(L,f), cam, pose); if (p) out.push([X(p.u), Y(p.v)]); } return out; };
   // your lane: nearest line on each side, 2.4–5.5 m apart
   const left = lanes.filter(L=>L.a<0).pop(), right = lanes.find(L=>L.a>=0);
-  if (left && right && set.mode!=='side'){
+  if (set.debugOv && left && right && set.mode!=='side'){
     const w = right.a-left.a;
     if (w>2.4 && w<5.5){
       const A = poly(left), B = poly(right).reverse();
@@ -748,9 +794,17 @@ function drawLanes(X, Y, cam, pose){
     const fade = Math.max(0.25, 1 - (now - L.seen)/1400) * Math.min(1, 0.35 + L.hits*0.15);
     const col = L.yellow ? `rgba(255,210,60,${fade})` : `rgba(255,255,255,${fade})`;
     g.lineCap = 'round';
-    g.strokeStyle = L.yellow ? `rgba(255,170,0,${fade*0.35})` : `rgba(95,227,238,${fade*0.35})`; g.lineWidth = 10*dpr; g.setLineDash([]);
-    g.beginPath(); for (const P of SG) P.forEach(([x,y],i)=> i? g.lineTo(x,y) : g.moveTo(x,y)); g.stroke();
-    if (L.dashed && L.paint){
+    g.setLineDash([]);
+    if (set.debugOv){ g.strokeStyle = L.yellow ? `rgba(255,170,0,${fade*0.35})` : `rgba(95,227,238,${fade*0.35})`; g.lineWidth = 10*dpr;
+      g.beginPath(); for (const P of SG) P.forEach(([x,y],i)=> i? g.lineTo(x,y) : g.moveTo(x,y)); g.stroke(); }
+    if (L.dbl){
+      // double yellow: two stripes side by side, each solid or broken as painted
+      const h = Math.max(0.09, Math.min(0.25, (L.sep||0.25)/2));
+      for (const [off, broken] of [[-h, L.dblKind==='dashed-left'], [h, L.dblKind==='dashed-right']]){
+        const S2 = segs(L, off); g.strokeStyle = col; g.lineWidth = 2.6*dpr; g.setLineDash(broken ? [10*dpr, 14*dpr] : []);
+        g.beginPath(); for (const P of S2) P.forEach(([x,y],i)=> i? g.lineTo(x,y) : g.moveTo(x,y)); g.stroke(); }
+      g.setLineDash([]);
+    } else if (L.dashed && L.paint){
       // draw the real dashes where the paint is, slid back by how far we've driven since they were seen
       const moved = (S.speed||0)*(now - L.seen)/1000;
       g.strokeStyle = col; g.lineWidth = 1.2*dpr; g.globalAlpha = 0.45;
@@ -888,6 +942,20 @@ function renderCounts(force){
   $('counts').innerHTML = rows.map(([a,b])=> a==='h' ? `<span class="h">${b}</span>` : `<span>${a}</span><b>${b}</b>`).join('');
 }
 
+// ---------- drive pack export (video + GPS + sensors) ----------
+$('dpExp').onclick = async () => {
+  if (DP.on){ say('Stop mapping first, then export the drive.'); return; }
+  const L = await DP.list(); if (!L.length){ say('No saved drives yet. Start mapping with the camera to record one.'); return; }
+  say('Preparing the drive pack…', 3000);
+  const r = await DP.export(L[0].id);
+  say(r === 'shared' ? 'Drive pack shared. Upload both files to Claude.' : r === 'downloaded' ? 'Drive pack downloaded (2 files). Upload both to Claude.' : 'Export cancelled', 5000);
+};
+$('dpDel').onclick = async () => {
+  const L = await DP.list(); if (!L.length){ say('No saved drives.'); return; }
+  if (!confirm(`Delete ${L.length} saved drive${L.length>1?'s':''} from this phone? Export first if you still need them.`)) return;
+  for (const d of L) await DP.remove(d.id); say('Saved drives deleted.');
+};
+setInterval(() => { if (DP.on) $('dpNote').textContent = DP.status(); }, 2000);
 // ---------- recording for Claude: snapshots + numbers, exported as one file to upload in chat ----------
 window.App = {S, get set(){ return set; }, vt: () => video.currentTime};   // test hook
 const REC = (() => {
@@ -916,7 +984,7 @@ const REC = (() => {
       marks:S.marks.map(m=>({kind:m.o, text:m.text, box:[m.x0,m.y0,m.x1,m.y1].map(Math.round)})),
       dets:S.dets.map(d=>({text:d.text, kind:d.kind, box:[d.x,d.y,d.w,d.h].map(Math.round)})),
       laneDots:S.laneDots.length, glare_pct:Math.round(V.glare.frac*100), dash_cut_pct: V.dashV ? Math.round((1-V.dashV/cam.vh)*100) : 0,
-      lanes:(S.lanes||[]).map(L=>({offset_m:+L.a.toFixed(2), angle:+L.b.toFixed(3), curve:+L.c.toFixed(4), from_m:+L.f0.toFixed(1), to_m:+L.f1.toFixed(1), yellow:L.yellow, dashed:L.dashed, points:L.n})) });
+      lanes:(S.lanes||[]).map(L=>({offset_m:+L.a.toFixed(2), angle:+L.b.toFixed(3), curve:+L.c.toFixed(4), from_m:+L.f0.toFixed(1), to_m:+L.f1.toFixed(1), yellow:L.yellow, dashed:L.dashed, double_yellow: L.dbl ? L.dblKind : null, points:L.n})) });
     $('recNote').textContent = `Recording: ${R.frames.length} snapshots (keeps the latest 300).`;
     if (R.frames.length % 15 === 0) W.kvPut('rec', {frames:R.frames, fixes:R.fixes, errors:R.errors});
   };
@@ -949,6 +1017,7 @@ requestAnimationFrame(draw);
   status(); renderCounts(true);
   window.claude?.use?.('sample').then(async s => { if (s && (await s.limits?.())?.images) { sample = s; } status(); }).catch(()=>{});
   await V.load((t, f) => { $('load').textContent = t; if (f!=null) $('loadBar').style.width = Math.round(f*100)+'%'; });
+  $('load').textContent = 'Loading lane AI…'; await V.loadLane(new URL('.', location.href).href);
   $('loadBar').style.width = '100%';
   $('load').textContent = V.segOk ? 'Ready. Press Start mapping.' : 'The scene AI could not load on this device. Details: ' + (V.segErr||'unknown error');
   $('go').disabled = !V.segOk;

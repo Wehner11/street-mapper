@@ -1,0 +1,3 @@
+PP-OCRv6 tiny text detection and recognition models (PaddlePaddle/PP-OCRv6_tiny_det_onnx,
+PaddlePaddle/PP-OCRv6_tiny_rec_onnx on Hugging Face), by PaddlePaddle. Apache License 2.0.
+https://www.apache.org/licenses/LICENSE-2.0

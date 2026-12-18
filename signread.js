@@ -1,10 +1,37 @@
-// Reads the words on road signs, on the phone itself (Tesseract, open source, runs in its own worker so
+// Reads the words on road signs, on the phone itself (PaddleOCR PP-OCRv6, Tesseract as a fallback; runs in its own worker so
 // the camera never stutters). Each sign keeps the text from its biggest, sharpest view so far.
 // Loaded lazily: nothing is downloaded until the first sign is close enough to read.
 const SR = (() => {
   let worker = null, loading = null, busy = false, pending = null, failed = false;
   const base = new URL('lib/tess/', location.href).href;
   const stats = {read:0, ms:0};
+
+  // PaddleOCR (PP-OCRv6 tiny) in its own worker; Tesseract only if that cannot start
+  let ocr = null, ocrLoading = null, ocrFailed = false, seq = 0; const waits = new Map();
+  async function paddle(){
+    if (ocr) return ocr;
+    if (ocrFailed) return null;
+    if (!ocrLoading) ocrLoading = (async () => {
+      try {
+        const root = new URL('.', location.href).href, get = u => fetch(root + u).then(r => { if (!r.ok) throw new Error(u); return r; });
+        const [det, rec, dict] = await Promise.all([get('models/ocr/det.onnx').then(r => r.arrayBuffer()), get('models/ocr/rec.onnx').then(r => r.arrayBuffer()), get('models/ocr/dict.json').then(r => r.json())]);
+        const w = new Worker(root + 'ocr-worker.js');
+        await new Promise((res, rej) => {
+          w.onmessage = ev => { const m = ev.data;
+            if (m.type === 'ready') res(); else if (m.type === 'error' && m.id === undefined) rej(new Error(m.message));
+            else { const f = waits.get(m.id); if (f){ waits.delete(m.id); f(m); } } };
+          w.onerror = e => rej(e);
+          w.postMessage({type:'init', base: root, det, rec, dict}, [det, rec]);
+        });
+        stats.engine = 'paddle'; ocr = w; return w;
+      } catch (e){ console.warn('PaddleOCR unavailable, using Tesseract', e); ocrFailed = true; return null; }
+    })();
+    return ocrLoading;
+  }
+  function paddleRead(w, canvas){
+    const g = canvas.getContext('2d', {willReadFrequently:true}), im = g.getImageData(0, 0, canvas.width, canvas.height), id = ++seq;
+    return new Promise(res => { waits.set(id, res); w.postMessage({type:'read', id, px: im.data.buffer, W: canvas.width, H: canvas.height}, [im.data.buffer]); });
+  }
 
   async function ready(){
     if (worker) return worker;
@@ -25,12 +52,13 @@ const SR = (() => {
 
   // Cut the sign out of the full-resolution picture, big enough for letters to be ~30 px tall,
   // grey, contrast stretched. Returns a canvas.
-  function crop(src, x, y, w, h){
+  function crop(src, x, y, w, h, grey){
     const pad = Math.max(w, h)*0.12; x -= pad; y -= pad; w += pad*2; h += pad*2;
     const k = Math.min(4, Math.max(1, 360/Math.max(w, h)));
     const c = document.createElement('canvas'); c.width = Math.max(16, Math.round(w*k)); c.height = Math.max(16, Math.round(h*k));
     const g = c.getContext('2d', {willReadFrequently:true}); g.imageSmoothingQuality = 'high';
     g.drawImage(src, x, y, w, h, 0, 0, c.width, c.height);
+    if (!grey) return c;
     const im = g.getImageData(0, 0, c.width, c.height), d = im.data, hist = new Uint32Array(256);
     for (let i=0;i<d.length;i+=4){ const v = (d[i]*0.3 + d[i+1]*0.59 + d[i+2]*0.11)|0; d[i] = v; hist[v]++; }
     // stretch between the 3rd and 99.5th percentile
@@ -63,6 +91,18 @@ const SR = (() => {
   }
 
   async function run(job){
+    const pw = await paddle();
+    if (pw){
+      const t0 = performance.now(), r = await paddleRead(pw, job.canvas);
+      stats.read++; stats.ms = performance.now() - t0;
+      job.ob.triedSize = Math.max(job.ob.triedSize||0, job.size);
+      const lines = (r.lines || []).filter(l => l.conf >= 0.6 && /[A-Za-z0-9]/.test(l.text));
+      stats.raw = (r.lines || []).map(l => l.text).join(' | ').slice(0, 80);
+      if (!lines.length) return;
+      const text = lines.map(l => l.text).join(' '), conf = lines.reduce((s, l) => s + l.conf, 0)/lines.length*100;
+      return keep(job, text, conf, lines);
+    }
+    job.canvas = crop(job.src, ...job.box, true);
     const w = await ready(); if (!w) return;
     const t0 = performance.now();
     let r = await w.recognize(job.canvas, {}, {blocks: true, text: true});
@@ -85,12 +125,18 @@ const SR = (() => {
     stats.read++; stats.ms = performance.now() - t0;
     job.ob.triedSize = Math.max(job.ob.triedSize||0, job.size);
     if (!words.text) return;
-    const ob = job.ob, label = interpret(words.text);
+    keep(job, words.text, words.conf, null);
+  }
+  function keep(job, text, conf, lines){
+    const ob = job.ob, label = interpret(text), words = {text, conf};
     // a fragment like "Fas" or "4" is noise, not something worth writing on the map
     const alnum = (words.text.match(/[A-Za-z0-9]/g) || []).length;
     if (!label && !(alnum >= 6 && /[A-Za-z]{4,}/.test(words.text))) return;
     ob.text = words.text.slice(0, 80); ob.textSize = job.size; ob.textConf = Math.round(words.conf);
     if (label) ob.label = label;
+    // each line with where it sits on the sign (0..1 of the crop), so the map can letter the sign the same way
+    if (lines){ const W = job.canvas.width, H = job.canvas.height;
+      ob.lines = lines.slice(0, 6).map(l => ({t: l.text.slice(0, 40), x: +(l.box[0]/W).toFixed(3), y: +(l.box[1]/H).toFixed(3), w: +(l.box[2]/W).toFixed(3), h: +(l.box[3]/H).toFixed(3)})); }
     job.done && job.done(ob);
   }
   function pick(r){
@@ -120,7 +166,7 @@ const SR = (() => {
       if (ob.textSize && size < ob.textSize*1.35) return;      // already read from a view at least this good
       if (ob.triedSize && size < ob.triedSize*1.2) return;     // tried at about this size already and found nothing
       if (pending && pending.size >= size) return;
-      pending = {ob, size, canvas: crop(src, x, y, w, h), done};
+      pending = {ob, size, canvas: crop(src, x, y, w, h, false), src, box: [x, y, w, h], done};
       pump();
     },
     interpret,

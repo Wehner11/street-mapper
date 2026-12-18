@@ -200,9 +200,8 @@ input[type=range]{width:100%;accent-color:var(--cyan);min-height:30px}
   </div>
   <div class="grp"><h4>View</h4>
     <label>Hill height exaggeration <output id="xOut"></output><input type="range" id="exag" min="1" max="4" step="0.5" value="2"></label>
-    <label class="chk"><input type="checkbox" id="showSeg" checked> Scene colors on camera</label>
-    <label class="chk"><input type="checkbox" id="showGrid" checked> Distance grid on camera</label>
-    <label class="chk"><input type="checkbox" id="showLeg" checked> Color key on camera</label>
+    <label class="chk"><input type="checkbox" id="debugOv"> AI debug overlays on camera</label>
+    <label class="chk"><input type="checkbox" id="recSound" checked> Record sound in the drive video (rumble strips, bridge joints; also anything said in the cab)</label>
     <label class="chk"><input type="checkbox" id="useDet" checked> Detect stop signs, hydrants, benches, lights</label>
   </div>
   <div class="grp"><h4>Send to Claude</h4>
@@ -210,6 +209,11 @@ input[type=range]{width:100%;accent-color:var(--cyan);min-height:30px}
       <button class="btn" id="rec" value="x" aria-pressed="false">Start recording</button>
       <button class="btn" id="recExp" value="x">Export for Claude</button>
     </div>
+    <div class="row">
+      <button class="btn" id="dpExp" value="x">Export drive pack</button>
+      <button class="btn" id="dpDel" value="x">Delete saved drives</button>
+    </div>
+    <p class="note" id="dpNote">Every live drive is saved on this phone: the full video, every GPS fix, compass, tilt and motion sensors, and what the app saw, all time-synced. Export sends the video and a data file to your share sheet: save them to Files, then upload both to Claude.</p>
     <p class="note" id="recNote">Always on: keeps a snapshot every second or two while you map (latest 300): the camera picture, what the AI saw, detections, GPS, tilt and timing. Export the file and upload it in your Claude chat for analysis.</p>
   </div>
   <div class="grp"><h4>Your map</h4>
@@ -240,6 +244,7 @@ input[type=range]{width:100%;accent-color:var(--cyan);min-height:30px}
 <script src="world.js"></script>
 <script src="map3d.js"></script>
 <script src="signread.js"></script>
+<script src="drivepack.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

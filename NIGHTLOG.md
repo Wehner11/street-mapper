@@ -87,3 +87,14 @@ video mode in a headless browser (same code as the phone).
 - c11 (33%) is a curved side-window view with the cab interior reflected over half the glass; lines get found on the reflections and the horizon sits ~9% too high.
 - Tried a looser horizon re-lock (15 readings, 60% agreement): c11 34%, c01 55%, c12 59% — no gain, reverted.
 - Next: reject lines whose vanishing point disagrees with the road's (reflections converge elsewhere), and mask the reflected cab panel like the dash.
+
+## 20:10 UTC — new AI models, clean feed, drive pack
+- **Clean camera feed.** No blue tint or coloured overlays any more; only lane lines, signs and signals are drawn. The old overlays are behind "AI debug overlays" in settings.
+- **Scene AI swapped to a street-trained model (SegFormer-B0, Cityscapes).** Fixed old class numbers left over from the previous model (it was treating "traffic light" as road).
+- **Lane AI added (TwinLiteNet, MIT licence).** It runs on two views of the road per frame; paint it can't see is vetoed, and paint it clearly sees overrides the scene AI, which at night calls the lit road ahead a "truck". Faint dashed lines at night are kept when the lane AI confirms them.
+  - Own lane found (12 s per clip): c01 night 57→98%, c09 day 83→99%, d01 dusk 26→66%, c12 night 68→68–85% (the test video stalled for part of the run).
+- **Double yellow** is detected as two stripes and drawn as two lines; a broken stripe (passing zone) is drawn dashed.
+- **Phone on the dash no longer called a traffic light.** A signal must be above the horizon and must not ride along with the car.
+- **Sign reading now uses PaddleOCR (PP-OCRv6 tiny, Apache 2.0).** Test signs read 16 of 20 (Taco Bell, Exit 182 Castle Rock, No turn on red, Lincoln Ave, Speed limit 45) in 30–130 ms each; Tesseract took seconds. Each read line and its position on the sign is kept, and the 3D sign is lettered the same way. Tesseract stays as a fallback.
+- **Drive pack:** continuous video (optionally with sound) plus GPS, compass/orientation, motion sensors and per-frame results, exported for analysis.
+- Buildings are no longer mapped.

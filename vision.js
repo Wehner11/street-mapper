@@ -1,56 +1,30 @@
-// Vision: scene segmentation (SegFormer-B0, ADE20K classes) and object detection (COCO-SSD),
+// Vision: scene segmentation (SegFormer-B0, Cityscapes street classes) and object detection (COCO-SSD),
 // plus the camera geometry that turns a pixel into a spot on the ground.
 {
 let S = 512; const M = 128; // model input size (changes per mode), mask size
 
 // What each scene class becomes on the map.
 // kind "ground": painted onto the ground grid. kind "obj": becomes a mapped object.
-const CLASSES = {
-  6:  {name:'Road',      kind:'ground', g:'road',     col:[90,96,104]},
-  11: {name:'Sidewalk',  kind:'ground', g:'sidewalk', col:[242,245,243]},
-  52: {name:'Path',      kind:'ground', g:'sidewalk', col:[210,220,214]},
-  9:  {name:'Grass',     kind:'ground', g:'grass',    col:[92,200,88]},
-  29: {name:'Grass',     kind:'ground', g:'grass',    col:[92,200,88]},
-  13: {name:'Dirt/mulch',kind:'ground', g:'mulch',    col:[156,104,62]},
-  94: {name:'Dirt/mulch',kind:'ground', g:'mulch',    col:[156,104,62]},
-  91: {name:'Dirt/mulch',kind:'ground', g:'mulch',    col:[156,104,62]},
-  34: {name:'Rock',      kind:'ground', g:'rock',     col:[170,166,158]},
-  46: {name:'Rock',      kind:'ground', g:'rock',     col:[170,166,158]},
-  17: {name:'Plants',    kind:'ground', g:'plants',   col:[30,140,70]},
-  66: {name:'Plants',    kind:'ground', g:'plants',   col:[30,140,70]},
-  4:  {name:'Tree',      kind:'obj', o:'tree',   col:[40,230,120]},
-  72: {name:'Tree',      kind:'obj', o:'tree',   col:[40,230,120]},
-  25: {name:'House',     kind:'obj', o:'house',  col:[120,170,255]},
-  1:  {name:'Building',  kind:'obj', o:'house',  col:[120,170,255]},
-  79: {name:'Building',  kind:'obj', o:'house',  col:[120,170,255]},
-  93: {name:'Pole',      kind:'obj', o:'pole',   col:[255,210,60]},
-  87: {name:'Streetlight',kind:'obj',o:'light',  col:[255,240,140]},
-  43: {name:'Sign',      kind:'obj', o:'sign',   col:[255,90,200]},
-  32: {name:'Fence',     kind:'obj', o:'fence',  col:[200,140,255]},
-  21: {name:'Water',     kind:'ground', g:'water',    col:[40,110,220]},
-  60: {name:'Water',     kind:'ground', g:'water',    col:[40,110,220]},
-  128:{name:'Water',     kind:'ground', g:'water',    col:[40,110,220]},
-  109:{name:'Water',     kind:'ground', g:'water',    col:[40,110,220]},
-  69: {name:'Bench',     kind:'obj', o:'bench',  col:[200,140,80]},
-  125:{name:'Planter',   kind:'obj', o:'planter',col:[120,200,90]},
-  38: {name:'Railing',   kind:'obj', o:'railing',col:[200,140,255]},
-  95: {name:'Railing',   kind:'obj', o:'railing',col:[200,140,255]},
-  149:{name:'Flag',      kind:'obj', o:'flag',   col:[255,255,255]},
-  53: {name:'Steps',     kind:'obj', o:'steps',  col:[230,210,170]},
-  59: {name:'Steps',     kind:'obj', o:'steps',  col:[230,210,170]},
-  121:{name:'Steps',     kind:'obj', o:'steps',  col:[230,210,170]},
-  104:{name:'Fountain',  kind:'obj', o:'fountain',col:[90,170,255]},
-  123:{name:'Business sign',kind:'obj',o:'sign', col:[255,90,200]},
-  136:{name:'Traffic light',kind:'obj',o:'tlight',col:[255,60,60]},
-  41: {name:'Mailbox?',  kind:'obj', o:'mailbox',col:[60,120,255]},
-  20: {name:'Car',       kind:'veh', col:[177,140,255]},
-  83: {name:'Truck',     kind:'veh', col:[177,140,255]},
-  80: {name:'Bus',       kind:'veh', col:[177,140,255]},
-  102:{name:'Van',       kind:'veh', col:[177,140,255]},
-  127:{name:'Bike',      kind:'veh', col:[255,210,60]},
-  116:{name:'Motorbike', kind:'veh', col:[255,210,60]},
-  12: {name:'Person',    kind:'veh', col:[255,150,90]},
-  2:  {name:'Sky',       kind:'skip', col:[20,40,70]},
+const CLASSES = {   // Cityscapes (street scenes, 19 classes)
+  0:  {name:'Road',          kind:'ground', g:'road',     col:[90,96,104]},
+  1:  {name:'Sidewalk',      kind:'ground', g:'sidewalk', col:[242,245,243]},
+  9:  {name:'Grass/dirt',    kind:'ground', g:'grass',    col:[92,200,88]},
+  2:  {name:'Building',      kind:'obj', o:'house',  col:[120,170,255]},
+  3:  {name:'Wall',          kind:'obj', o:'fence',  col:[200,140,255]},
+  4:  {name:'Fence',         kind:'obj', o:'fence',  col:[200,140,255]},
+  5:  {name:'Pole',          kind:'obj', o:'pole',   col:[255,210,60]},
+  6:  {name:'Traffic light', kind:'obj', o:'tlight', col:[255,60,60]},
+  7:  {name:'Sign',          kind:'obj', o:'sign',   col:[255,90,200]},
+  8:  {name:'Tree',          kind:'obj', o:'tree',   col:[40,230,120]},   // trees and bushes; short ones become shrubs
+  11: {name:'Person',        kind:'veh', col:[255,150,90]},
+  12: {name:'Rider',         kind:'veh', col:[255,150,90]},
+  13: {name:'Car',           kind:'veh', col:[177,140,255]},
+  14: {name:'Truck',         kind:'veh', col:[177,140,255]},
+  15: {name:'Bus',           kind:'veh', col:[177,140,255]},
+  16: {name:'Train',         kind:'veh', col:[177,140,255]},
+  17: {name:'Motorbike',     kind:'veh', col:[255,210,60]},
+  18: {name:'Bike',          kind:'veh', col:[255,210,60]},
+  10: {name:'Sky',           kind:'skip', col:[20,40,70]},
 };
 // COCO-SSD classes we map, with their real-world width in meters (used for distance).
 const DET = {
@@ -69,7 +43,7 @@ const DET = {
   'motorcycle':{agent:'bike', ground:true, label:'Motorcycle'},
 };
 const LUT = new Uint8ClampedArray(256*4);
-for (let i=0;i<150;i++){const c=CLASSES[i]; if(c){LUT[i*4]=c.col[0];LUT[i*4+1]=c.col[1];LUT[i*4+2]=c.col[2];LUT[i*4+3]=c.kind==='skip'&&i===2?0:c.kind==='veh'?90:150;}}
+for (let i=0;i<150;i++){const c=CLASSES[i]; if(c){LUT[i*4]=c.col[0];LUT[i*4+1]=c.col[1];LUT[i*4+2]=c.col[2];LUT[i*4+3]=c.kind==='skip'?0:c.kind==='veh'?90:150;}}
 
 const V = {CLASSES, DET, M, seg:null, det:null, segIn:'pixel_values', segOk:false, detOk:false};
 const cv = document.createElement('canvas'); cv.width=cv.height=S;
@@ -168,6 +142,69 @@ V.load = async (report) => {
   } catch(e){ console.error(e); }
   report(V.segOk ? 'AI ready' : 'Scene AI unavailable');
 };
+
+// ---------- Lane AI (TwinLiteNet): lane paint + drivable road, in its own worker ----------
+// It was trained on dashcams with the road filling the lower half, so it is fed a 16:9 crop of the road. Which
+// crop is found automatically (any vehicle, any dash, any mount): a few framings are tried and the one where it
+// sees the most road wins, re-checked now and then.
+let lid = 0; const lpend = new Map();
+const lcv = document.createElement('canvas'); lcv.width = 640; lcv.height = 360; const lcx = lcv.getContext('2d', {willReadFrequently:true});
+V.laneAI = null; V.laneAIok = false;
+V.loadLane = async (base) => {
+  try {
+    const buf = await (await fetch(base+'models/lane/twinlite.onnx')).arrayBuffer();
+    V.laneWorker = await new Promise((res, rej) => {
+      const w = new Worker(base+'lane-worker.js'); const to = setTimeout(()=>rej(new Error('lane worker timeout')), 90000);
+      w.onmessage = ev => { const m = ev.data;
+        if (m.type==='ready'){ clearTimeout(to); V.laneBackend = m.backend; res(w); }
+        else if (m.type==='result'){ lpend.get(m.id)?.res(m); lpend.delete(m.id); }
+        else if (m.type==='error'){ if (m.id==null){ clearTimeout(to); rej(new Error(m.message)); } else { lpend.get(m.id)?.rej(new Error(m.message)); lpend.delete(m.id); } } };
+      w.onerror = e => { clearTimeout(to); rej(e); };
+      w.postMessage({type:'init', base, buf}, [buf]);
+    });
+    V.laneAIok = true;
+  } catch(e){ console.warn('lane AI unavailable', e); V.laneAIok = false; }
+};
+V.resetLaneAI = () => { V.laneAI = null; };
+// Two fixed views every time, results combined: a wide one (whole width, horizon a third of the way down: the near
+// road by the hood) and a tight one (55% width, horizon 42% down: the far road, where lines are small).
+// No framing choice to get wrong, so it holds for any vehicle, dash or mount.
+const VIEWS = [{f:1.0, hz:0.30}, {f:0.55, hz:0.42}];
+function viewCrop(V0, cam, pose){
+  const vw = cam.vw, vh = cam.vh; let w = vw*V0.f, h = w*9/16; if (h > vh){ h = vh; w = h*16/9; }
+  const hv = V.horizonV(cam, pose), cu = V.vpU != null ? V.vpU : vw/2;
+  return {x: Math.max(0, Math.min(vw - w, cu - w/2)), y: Math.max(0, Math.min(vh - h, hv - h*V0.hz)), w, h};
+}
+V.runLaneAI = async (src, cam, pose) => {
+  if (!V.laneWorker) return null;
+  const views = [], t0 = performance.now();
+  for (const V0 of VIEWS){
+    const c = viewCrop(V0, cam, pose);
+    lcx.drawImage(src, c.x, c.y, c.w, c.h, 0, 0, 640, 360);
+    const px = lcx.getImageData(0, 0, 640, 360).data.buffer.slice(0), id = ++lid;
+    const r = await new Promise((res, rej) => { lpend.set(id, {res, rej}); V.laneWorker.postMessage({type:'run', id, px}, [px]); });
+    views.push({ll: r.ll, da: r.da, crop: c});
+  }
+  V.laneAI = {views, t: performance.now(), ms: performance.now() - t0, crop: views[0].crop};
+  return V.laneAI;
+};
+// lane-paint probability (0..255) near a picture point, best over the views; -1 where no view has a fresh look at it
+const viewAt = (A, u, v) => { const out = []; for (const W of A.views){ const c = W.crop, x = Math.round((u - c.x)/c.w*640), y = Math.round((v - c.y)/c.h*360);
+  if (x >= 0 && y >= 0 && x < 640 && y < 360) out.push([W, x, y]); } return out; };
+V.lanePaint = (u, v, rad=2) => {
+  const A = V.laneAI; if (!A || performance.now() - A.t > 1500) return -1;
+  const at = viewAt(A, u, v); if (!at.length) return -1;
+  let m = 0;
+  for (const [W, x, y] of at){ const r2 = rad;
+    for (let dy=-r2; dy<=r2; dy++){ const yy = y+dy; if (yy<0||yy>=360) continue; for (let dx=-r2; dx<=r2; dx++){ const xx = x+dx; if (xx<0||xx>=640) continue; const q = W.ll[yy*640+xx]; if (q > m) m = q; } } }
+  return m;
+};
+V.roadNear = (u, v, rad) => { const A = V.laneAI; if (!A || performance.now() - A.t > 1500) return -1;
+  const at = viewAt(A, u, v); if (!at.length) return -1; let m = 0;
+  for (const [W, x, y] of at) for (let dy=-rad; dy<=rad; dy+=2){ const yy=y+dy; if (yy<0||yy>=360) continue; for (let dx=-rad; dx<=rad; dx+=2){ const xx=x+dx; if (xx<0||xx>=640) continue; const q = W.da[yy*640+xx]; if (q > m) m = q; } }
+  return m; };
+V.roadAI = (u, v) => { const A = V.laneAI; if (!A || performance.now() - A.t > 1500) return -1;
+  const at = viewAt(A, u, v); if (!at.length) return -1; let m = 0; for (const [W, x, y] of at) m = Math.max(m, W.da[y*640+x]); return m; };
 
 // Run segmentation on a video/canvas source. Returns labels (M*M) and timing.
 // Night vision: stretch the darks with auto-levels + gamma, and blend frames to cut grain.
@@ -330,7 +367,7 @@ V.resetGlare = () => { gPrev = null; V.glare.m = null; V.glare.frac = 0; V.glare
 // brighter than the asphalt on both sides, not on cars, not in glare, and lined up with stripes in
 // the rows above/below. Then the stripes are grouped into lane lines and fitted with smooth curves.
 const LW = 320, lc = document.createElement('canvas'), lg2 = lc.getContext('2d', {willReadFrequently:true});
-const ROAD = new Set([6, 54]);   // road, runway
+const ROAD = new Set([0]);   // Cityscapes road
 // paint can never be on these (cars, people, sky, trees, buildings, grass, walls)
 // Cars/people always rule paint out. Upright things (trees, poles, houses) only by day: at night the AI often
 // calls the whole dark road "building", and the paint checks (continuity, perspective, parallel lines) are enough.
@@ -357,7 +394,9 @@ V.lanes = (src, seg, cam, pose, maxD=30) => {
         if (wm >= 0.04 && wm <= 0.8){
           const u = xc*sc, v = y*sc;
           let ok = !V.inGlare(u, v, cam); if (!ok) st.glare++;
-          if (ok && seg){
+          // clear paint by the lane AI outranks the scene AI (which at night calls the lit road ahead a "truck")
+          const aiPaint = ok && V.laneAI && performance.now() - V.laneAI.t < 1500 ? V.lanePaint(u, v, 3) : -1;
+          if (ok && seg && aiPaint < 140){
             const mx=Math.min(seg.W-1, Math.floor(u/cam.vw*seg.W)), my=Math.min(seg.H-1, Math.floor(v/cam.vh*seg.H));
             const l0 = seg.lab[my*seg.W+mx], l1 = seg.lab[my*seg.W+Math.max(0,mx-1)], l2 = seg.lab[my*seg.W+Math.min(seg.W-1,mx+1)];
             // walking: only real road (sidewalk seams aren't lanes). Driving: anything that isn't clearly not-road,
@@ -366,6 +405,9 @@ V.lanes = (src, seg, cam, pose, maxD=30) => {
             if (!ok) st.seg++;
             if (ok && V.nearVeh(seg.lab, seg.W, seg.H, mx, my, 1)) ok = false;
           }
+          // the lane AI decides where it has a fresh view: no paint there = not a line; outside its view (pillars, dash, sky) = not a line either
+          // (on dark roads it's unsure of faint paint, so a stripe on what it sees as road is still kept)
+          if (ok && self.__laiVeto !== false && aiPaint >= 0){ const lp = aiPaint; if (lp < 60 && V.roadNear(u, v, 6) < 60){ ok = false; st.ai = (st.ai||0) + 1; } }
           if (ok){
             const r = cr/run, gg = cg/run, b = cb/run;   // the stripe's average colour
             const gp = V.toGround(u, v, cam, pose, maxD);
@@ -374,6 +416,21 @@ V.lanes = (src, seg, cam, pose, maxD=30) => {
         }
       }
       run = 0; con = 0; cr = cg = cb = 0;
+    }
+    // paint the lane AI sees on this row that the brightness scan missed (faint, worn, or in headlight glare)
+    if (V.laneAI && performance.now() - V.laneAI.t < 1500){
+      let run = 0, x0 = 0;
+      for (let x=0; x<=LW; x++){
+        const on = x < LW && V.lanePaint(x*sc, y*sc, 0) >= 128;
+        if (on){ if (!run) x0 = x; run++; continue; }
+        if (run){ const xc = x0 + (run>>1), wm = run*mpp, u = xc*sc, v = y*sc;
+          if (wm <= 1.0 && !row.some(o => Math.abs(o.x - xc) <= Math.max(3, run)) && !V.inGlare(u, v, cam)){
+            const gp = V.toGround(u, v, cam, pose, maxD);
+            if (gp){ let r=0, gg=0, b=0, n=0; for (let xx=Math.max(0,x0); xx<x0+run; xx++){ const q=(y*LW+xx)*4; r+=d[q]; gg+=d[q+1]; b+=d[q+2]; n++; } r/=n; gg/=n; b/=n;
+              const bg = Math.max(Y[Math.max(0, x0-4)], Y[Math.min(LW-1, x0+run+3)]);
+              row.push({x:xc, y, u, v, gp, ai:true, yellow: b < Math.min(r, gg)*0.72 && Math.max(r, gg) > 20 && r > gg*0.7 && gg > r*(Math.max(r, gg) > 110 ? 0.75 : 0.6), k: Math.max(2, run), ri: rows.length, con: Math.max(4, Y[xc]-bg), c: [r|0, gg|0, b|0]}); } }
+          run = 0; }
+      }
     }
     rows.push(row);
   }
@@ -480,6 +537,21 @@ V.fitLanes = (dots, now=performance.now(), cam=null, pose=null) => {
       }
       paint.push([s0, pf]);
       const yellow = pts.filter(p=>p.yellow).length > pts.length*0.4;
+      // A double yellow is two stripes 10-30 cm apart. Rows close enough to split them show two dots side by side;
+      // which stripe is broken (a passing zone) shows as one side having far fewer rows with paint.
+      let dbl = null;
+      if (yellow){
+        const fitAt = f => fit[0] + fit[1]*f + (fit[2]||0)*f*f, rows = new Map();
+        for (const p of pts){ if (!rows.has(p.ri)) rows.set(p.ri, []); rows.get(p.ri).push(p.gp.right - fitAt(p.gp.fwd)); }
+        const seps = [], mids = [];
+        for (const r of rows.values()) if (r.length >= 2){ const lo = Math.min(...r), hi = Math.max(...r), d = hi - lo; if (d > 0.1 && d < 0.6){ seps.push(d); mids.push((lo+hi)/2); } }
+        if (seps.length >= 3 && seps.length >= rows.size*0.2){
+          seps.sort((a,b)=>a-b); mids.sort((a,b)=>a-b);
+          const sep = seps[seps.length>>1], mid = mids[mids.length>>1]; let nl = 0, nr = 0;
+          for (const r of rows.values()){ if (r.some(x => x < mid - sep*0.25)) nl++; if (r.some(x => x > mid + sep*0.25)) nr++; }
+          dbl = {sep, mid, dashL: nl < nr*0.55 ? 1 : 0, dashR: nr < nl*0.55 ? 1 : 0};
+        }
+      }
       // Coverage: step along the fitted line from 5 to 18 m; at every spot the camera can actually see
       // (in frame, not under the dash or glare) ask "was paint found here?". Solid ≈ 0.9+, dashed ≈ 0.3–0.6.
       let seen = 0, covered = 0;
@@ -499,7 +571,7 @@ V.fitLanes = (dots, now=performance.now(), cam=null, pose=null) => {
       // decide: coverage when there's enough of the line in view, the gap test otherwise
       const dashNow = cov != null ? (cov < 0.72 ? 1 : 0) : (gaps>=1 ? 1 : 0);
       const cons = pts.map(p=>p.con||0).sort((a,b)=>a-b), con = cons[cons.length>>1];
-      fresh.push({a:fit[0], b:fit[1], c:fit[2]||0, f0, f1, n:pts.length, yellow, dashNow, cov, paint, pts, con});
+      fresh.push({a:fit[0] + (dbl ? dbl.mid : 0), b:fit[1], c:fit[2]||0, f0, f1, n:pts.length, yellow, dashNow: dbl ? 0 : dashNow, cov, paint, pts, con, dblNow: dbl});
     }
   }
   // 3a. every lane line points at the road's vanishing point; a windshield pillar edge or a wiper doesn't
@@ -522,7 +594,10 @@ V.fitLanes = (dots, now=performance.now(), cam=null, pose=null) => {
   for (let i=fresh.length-1;i>=0;i--) if (Math.abs(fresh[i].c) > 0.012){ fresh.splice(i,1); DROP.curve++; }
   // faint ghosts: a reflection of the dash or a tar seam is much dimmer than the real paint beside it
   if (fresh.length > 1){ const top = Math.max(...fresh.map(L=>L.con||0));
-    for (let i=fresh.length-1;i>=0;i--) if ((fresh[i].con||0) < top*(V.night.on ? 0.33 : 0.22)*(fresh[i].yellow ? 0.5 : 1)){ fresh.splice(i,1); DROP.faint++; } }   // yellow paint is darker than white   // tighter than any highway or street bend
+    const aiOn = V.laneAI && now - V.laneAI.t < 1500;
+    // the lane AI looking at the same spots and seeing paint vouches for a faint line (a dashed line at night is much dimmer than a solid one)
+    const aiSees = L => { if (!aiOn) return false; const ps = L.pts.filter((p,i) => i % Math.max(1, Math.floor(L.pts.length/12)) === 0), v = ps.map(p => V.lanePaint(p.u, p.v, 3)).sort((a,b)=>a-b); return v.length >= 3 && v[v.length>>1] >= 100; };
+    for (let i=fresh.length-1;i>=0;i--) if ((fresh[i].con||0) < top*(V.night.on ? 0.33 : 0.22)*(fresh[i].yellow ? 0.5 : 1) && !aiSees(fresh[i])){ fresh.splice(i,1); DROP.faint++; } }   // yellow paint is darker than white   // tighter than any highway or street bend
   // nothing is painted inside a lane: a short line sitting between two long lines one lane apart is
   // a hood reflection, a crack or a skid mark
   { const longL = fresh.filter(L => L.f1 - L.f0 > 10).sort((x,y)=>x.a-y.a);
@@ -537,14 +612,23 @@ V.fitLanes = (dots, now=performance.now(), cam=null, pose=null) => {
       // dashed-ness is voted over time so it doesn't flicker (a car hiding a solid line for a moment doesn't flip it)
       const ds = (P.ds ?? 0.5)*(1-kDash) + L.dashNow*kDash;
       next.push({...L, a:P.a+(L.a-P.a)*w, b:P.b+(L.b-P.b)*w, c:P.c+(L.c-P.c)*w, f0:Math.min(L.f0, P.f0+0.5), f1:P.f1+(L.f1-P.f1)*w, seen:now, hits:Math.min(20,(P.hits||1)+1),
-        ds, dashed: P.dashed ? ds > 0.35 : ds > 0.65, yellow: L.yellow});
-    } else next.push({...L, seen:now, hits:1, ds: L.dashNow ? 0.8 : 0.2, dashed: !!L.dashNow && L.cov != null});
+        ds, dashed: P.dashed ? ds > 0.35 : ds > 0.65, yellow: L.yellow, ...dblVote(P, L, kDash)});
+    } else next.push({...L, seen:now, hits:1, ds: L.dashNow ? 0.8 : 0.2, dashed: !!L.dashNow && L.cov != null, ...dblVote(null, L, 1)});
   }
   for (const P of prevLanes) if (!P.taken && now - P.seen < 1400) next.push({...P, hits:Math.max(1,P.hits-1)});
   for (const L of next) delete L.taken;
   prevLanes = next.sort((a,b)=>a.a-b.a); if (V.laneStats) V.laneStats.lines = fresh.length;
   return prevLanes;
 };
+// Double yellow is voted over time like dashed-ness: a row or two of split paint shouldn't make it flicker.
+// Kinds: 'solid' both stripes solid (no passing), 'dashed-left'/'dashed-right' one broken stripe (passing allowed from that side).
+function dblVote(P, L, k){
+  const D = L.dblNow, dv = (P?.dv ?? (D ? 0.6 : 0))*(1-k) + (D ? 1 : 0)*k;
+  const sep = D ? (P?.sep ? P.sep*0.8 + D.sep*0.2 : D.sep) : (P?.sep || 0.25);
+  const dl = (P?.dl ?? 0)*(1-k) + (D ? D.dashL : (P?.dl ?? 0))*k, dr = (P?.dr ?? 0)*(1-k) + (D ? D.dashR : (P?.dr ?? 0))*k;
+  const dbl = L.yellow && (P?.dbl ? dv > 0.3 : dv > 0.55);
+  return {dv, sep, dl, dr, dbl, dblKind: !dbl ? null : dl > 0.6 ? 'dashed-left' : dr > 0.6 ? 'dashed-right' : 'solid'};
+}
 V.resetLanes = () => { prevLanes = []; };
 V.laneAt = (L, f) => L.a + L.b*f + L.c*f*f;
 function lsq(xs, ys, deg){
@@ -657,7 +741,7 @@ V.brightSigns = (src, seg, cam, pose) => {
     const w=bx-ax+1, h=by-ay+1; if (n<5 || w<3 || h<3 || w>40 || h>40) continue;
     const asp = w/h; if (asp<0.45 || asp>2.4 || n < w*h*0.45) continue;            // sign-shaped and filled, not a streak
     if (seg){ const mx=Math.floor((ax+bx)/2*sc/cam.vw*seg.W), my=Math.floor((ay+by)/2*sc/cam.vh*seg.H); const c=CLASSES[seg.lab[Math.min(seg.H-1,my)*seg.W+Math.min(seg.W-1,mx)]];
-      if (c && (c.kind==='veh' || c.g==='road' || c.o==='light' || seg.lab[my*seg.W+mx]===2 && my < seg.H*0.25)) continue; }   // headlights, glare on the road, streetlights
+      if (c && (c.kind==='veh' || c.g==='road' || c.o==='light' || seg.lab[my*seg.W+mx]===10 && my < seg.H*0.25)) continue; }   // headlights, glare on the road, streetlights
     if (r/n > 200 && g/n < 120 && b/n < 120) continue;                                 // red tail lights
     out.push({x:ax*sc, y:ay*sc, w:w*sc, h:h*sc});
   }

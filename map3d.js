@@ -234,17 +234,25 @@ const signMat = ob => { const c = ob.cat||''; return c==='warning'?MAT.warn : c=
 const faceCache = new Map();
 function faceMat(ob){
   const txt = (ob.label && !/^(Sign|Highway sign|Warning sign|Info sign)$/.test(ob.label) ? ob.label : '') || ob.text || '';
-  const c = ob.cat||'', key = c + '|' + txt; if (faceCache.has(key)) return faceCache.get(key);
+  const rl = (ob.lines||[]).filter(l => l.t), read = rl.map(l => l.t).join('/');
+  const c = ob.cat||'', key = c + '|' + txt + '|' + read; if (faceCache.has(key)) return faceCache.get(key);
   const [bg, fg] = c==='guide' ? ['#1f7a43','#ffffff'] : c==='warning' ? ['#ffd23c','#111111'] : c==='info' ? ['#2f5bd8','#ffffff'] : /^Stop$/.test(txt) ? ['#d61f2b','#ffffff'] : ['#f4f4f0','#111111'];
   const cv = document.createElement('canvas'); cv.width = 256; cv.height = c==='guide' ? 150 : 256; const x = cv.getContext('2d');
   x.fillStyle = bg; x.fillRect(0, 0, cv.width, cv.height); x.strokeStyle = fg; x.lineWidth = 6; x.strokeRect(8, 8, cv.width-16, cv.height-16);
   x.fillStyle = fg; x.textAlign = 'center'; x.textBaseline = 'middle';
   // speed limits are drawn the way they look: SPEED / LIMIT / big number
   const sp = txt.match(/^(Speed limit|Minimum speed) (\d+)$/);
+  if (!sp && rl.length && !/^Stop$/.test(txt)){
+    // letter it the way it was read: each line where it sits on the real sign, in its size, upper/lower case kept
+    const y0 = Math.min(...rl.map(l => l.y)), y1 = Math.max(...rl.map(l => l.y + l.h)), k = (cv.height - 40)/Math.max(0.05, y1 - y0);
+    for (const l of rl){ const hpx = Math.max(14, Math.min(90, l.h*k*0.62)); x.font = `700 ${hpx}px Archivo, system-ui, sans-serif`;
+      x.fillText(l.t, cv.width/2, 20 + (l.y + l.h/2 - y0)*k, cv.width - 24); }
+  } else {
   const lines = sp ? [sp[1]==='Speed limit' ? 'SPEED' : 'MINIMUM', sp[1]==='Speed limit' ? 'LIMIT' : 'SPEED', sp[2]] : wrap(x, txt.toUpperCase() || '?', cv.width - 30);
   const n = lines.length, lh = (cv.height - 40)/Math.max(n, 1);
   lines.forEach((t, i) => { const big = sp && i===2; x.font = `800 ${Math.min(big ? 110 : 64, lh*(big ? 1.1 : 0.8))}px Archivo, system-ui, sans-serif`;
     x.fillText(t, cv.width/2, 20 + lh*(i+0.5), cv.width - 24); });
+  }
   const t = new THREE.CanvasTexture(cv); t.minFilter = THREE.LinearFilter;
   const m = new THREE.MeshBasicMaterial({map: t}); faceCache.set(key, m); return m;
 }
