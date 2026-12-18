@@ -171,7 +171,7 @@ function travelHeading(){ return set.mode==='walk' ? camHeading() : (S.travelOk 
 async function startLive(){
   try { if (typeof DeviceOrientationEvent!=='undefined' && DeviceOrientationEvent.requestPermission) await DeviceOrientationEvent.requestPermission(); } catch(e){}
   let stream;
-  try { stream = await navigator.mediaDevices.getUserMedia({audio:false, video:{facingMode:{ideal:'environment'}, width:{ideal:1280}, height:{ideal:720}, frameRate:{ideal:60}}}); }
+  try { stream = await navigator.mediaDevices.getUserMedia({audio:false, video:{facingMode:{ideal:'environment'}, width:{ideal:1920}, height:{ideal:1080}, frameRate:{ideal:60}}}); }
   catch(e){ say('The camera is blocked here. Open this app in your phone’s browser, or tap Video to map a recorded clip.', 6500); return false; }
   await swapMap('walk');
   S.source='live'; video.srcObject = stream; await video.play().catch(()=>{});
