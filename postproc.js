@@ -219,6 +219,9 @@ P.improve = async () => {
       W.setMarks(out);
     }
     W.consolidate(true);
+    progress(0.995, 'Improving map: intersections'); try { W.findIntersections(); } catch(e){ console.warn('intersections', e); }
+    try { W.findSidewalks(); } catch(e){ console.warn('sidewalks', e); }
+    try { W.findDividers(); } catch(e){ console.warn('dividers', e); }
     await W.save();
     P.improved = {ms: Math.round(performance.now()-t0), ...(r && r.stats || {})};
     progress(1, 'Map improved'); setTimeout(() => { if (bar) bar.style.display = 'none'; }, 2500);

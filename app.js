@@ -536,11 +536,14 @@ function signRead(ob){
 function integrate(r, cam, pose, base, canMap){
   const {lab, W:MW, H:MH} = r, sx = cam.vw/MW, sy = cam.vh/MH, marks = [], pts = [];
   const night = r.night, wN = night ? 0.45 : 1, maxG = night ? Math.min(mode().maxG, 11) : mode().maxG;
+  // sidewalks are worth reaching for far out (across a wide road, down a side street): in daylight only the
+  // sidewalk class is taken past the normal ground range, at the low weight distance already gives it
+  const maxS = night ? maxG : ({car: 40, side: 30, walk: 25})[set.mode] || maxG;
   if (canMap){
     for (let y=1; y<MH; y+=2) for (let x=(y>>1)&1; x<MW; x+=2){
       const c = V.CLASSES[lab[y*MW+x]]; if (!c || c.kind!=='ground') continue;
       if (V.inGlare((x+0.5)*sx, (y+0.5)*sy, cam)) continue;
-      const gp = V.toGround((x+0.5)*sx, (y+0.5)*sy, cam, pose, maxG); if (!gp) continue;
+      const gp = V.toGround((x+0.5)*sx, (y+0.5)*sy, cam, pose, c.g === 'sidewalk' ? maxS : maxG); if (!gp) continue;
       // from a car, shiny asphalt (and the hood's reflection) looks like "water" to the AI: near the car it's road
       if (set.mode==='car' && gp.fwd < 4) continue;              // the hood hides the first few metres: anything "there" is the car itself
       let g = c.g; if (set.mode!=='walk' && g==='water' && gp.dist < 20) g = 'road';
@@ -548,6 +551,14 @@ function integrate(r, cam, pose, base, canMap){
       if ((x+y)%4===1) { const k = rgb(c.col), j = gp.dist*0.03; pts.push([w.e+(Math.random()-0.5)*j*4, w.n+(Math.random()-0.5)*j*4, 0.06, k[0]*0.55, k[1]*0.55, k[2]*0.55]); }
     }
   }
+  // walls / fences / barriers: where each one meets the ground (the lowest wall pixel with ground right under it)
+  // is a well-placed point; these build the barrier grid that dividers are traced from after the drive
+  if (canMap) for (let x=1; x<MW; x+=2){
+    for (let y=MH-2; y>MH*0.35; y--){ const k = lab[y*MW+x]; if (k !== 3 && k !== 4) continue;
+      const below = V.CLASSES[lab[(y+1)*MW+x]]; if (!below || below.kind !== 'ground') break;
+      if (V.inGlare((x+0.5)*sx, (y+1)*sy, cam)) break;
+      const gp = V.toGround((x+0.5)*sx, (y+1)*sy, cam, pose, maxG); if (!gp || (set.mode==='car' && gp.fwd < 4)) break;
+      const w = toWorld(gp, base); W.voteBarrier(w.e, w.n, wN/(1+gp.dist/8)); break; } }
   if (!S.signHeat) S.signHeat = new Float32Array(16*9);
   if ((S.speed||0) > 2 || S.source==='video') for (let i=0;i<S.signHeat.length;i++) S.signHeat[i] *= 0.93;
   for (const b of V.blobs(lab, MW, MH)){
