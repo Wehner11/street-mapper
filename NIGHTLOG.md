@@ -1,0 +1,52 @@
+# Overnight training log
+
+Test footage: an 11-hour truck dashcam drive (mostly night highway, one daylight stretch from about
+7:00 to 7:30 into the video). Each fix is checked on 20-second clips from it, run through the app's own
+video mode in a headless browser (same code as the phone).
+
+## 2026-12-18
+
+### Lanes at night (clip at 10:15:00, night highway, phone low on the dash)
+- **Horizon from the lane lines themselves.** Lane lines meet at the horizon, which tells the app how the
+  phone is tilted. Bad line pairs (curves, reflections) used to drag the tilt to −16°, so every distance was
+  wrong. Now a crossing point only counts if it's above both lines and roughly straight ahead, and once
+  settled, wild values are ignored. Tilt now holds at 12–17° for the whole clip (was collapsing after 3 s).
+- **Camera height from your own lane's width** (≈3.6 m): reads 2.5–3.5 m for the truck cab.
+- **Paint the AI mislabels at night.** At night the scene AI calls the dark road "building", which threw away
+  every real lane dot. At night that label no longer hides paint.
+- **Ghost lines.** Reflections of the dash in the windshield are much dimmer than real paint: lines under a
+  third of the brightest line's contrast are dropped. Short lines sitting inside your lane, between two long
+  lines, are dropped (nothing is painted inside a lane).
+
+### Daylight cab view (clip at 7:08:20)
+- The phone in that footage shakes on its mount, so the dash never looks frozen. Added a second dash clue:
+  in a car the bottom of the picture is road or your own dash, so whatever isn't ground below the lowest
+  ground is dash (daylight only).
+- From far back in a cab the scene AI calls the **whole view** "car". When that label floods the picture it's
+  ignored for lanes (real cars still come from the object detector).
+- Lines must point at the vanishing point: a windshield pillar's bright edge was being taken as a lane line.
+- A geometry-free line search finds the horizon even when the tilt guess is far off.
+- Still weak here: the dash edge in this specific view. Next on the list.
+
+### Video files
+- Stepping through a video flashed the camera view black between steps. Fixed: the last frame stays up.
+
+### New: reading signs on the phone
+- On-device text reading (Tesseract, open source, bundled in the app, runs in its own worker so the camera
+  never stutters). Each sign is re-read as it gets bigger, keeping the best read.
+- Turns words into names: "Speed limit 65", "Exit 182", "Mile marker 140", "Stop", "One way", route numbers, street names.
+- Test: speed limit sign 60 px tall → "Speed limit 65" in 0.3 s; green guide sign → "Exit 182 · Castle Rock".
+- The 3D map draws each sign's face with what it says (speed limits drawn as SPEED / LIMIT / 65), at its
+  measured height; big guide signs on two posts.
+- Read signs flash on the camera view ("Sign reads: Speed limit 65").
+
+### New: traffic lights and how they're built
+- From the object detector's box: stacked up or across, number of lamps, which lamp is lit and its colour,
+  and whether it hangs over the lanes (mast arm / span wire) or stands on a pole at the roadside.
+- At night the housing is invisible, so lit green lamps are found directly (small, intense green spots near
+  or above the horizon). Red/yellow are not used alone yet: streetlights, shop signs and tail lights fooled it.
+- 3D map: the pole at the roadside with the arm reaching over the lanes, the housing with its lamps, the lit one glowing.
+
+### Phone on the dash called a "Sign"
+- Signs that stay in the same spot of the picture while driving (real signs drift past) and anything sitting
+  on the dash edge are no longer signs.
