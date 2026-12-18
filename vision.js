@@ -224,22 +224,22 @@ V.findGlare = (src, cam, pose, moving) => {
   for (let i=0;i<N;i++){ const r=d[i*4], g=d[i*4+1], b=d[i*4+2]; Y[i]=r*0.3+g*0.59+b*0.11; clip[i] = Math.min(r,g,b) >= 236 ? 1 : 0; }
   if (!gPrev || gPrev.length!==N){ gPrev = Y.slice(); gStat = new Float32Array(N).fill(20); gEdge = new Float32Array(N); V.glare.n = 0; }
   let ms = 0;
-  for (let y=0;y<GH-1;y++) for (let x=0;x<GW-1;x++){
-    const i=y*GW+x, e=Math.abs(Y[i]-Y[i+1])+Math.abs(Y[i]-Y[i+GW]);
+  for (let y=0;y<GH;y++) for (let x=0;x<GW;x++){
+    const i=y*GW+x, e=(x<GW-1 ? Math.abs(Y[i]-Y[i+1]) : 0) + (y<GH-1 ? Math.abs(Y[i]-Y[i+GW]) : Math.abs(Y[i]-Y[i-GW]));
     gEdge[i] = gEdge[i]*0.9 + e*0.1;
     if (moving){ gStat[i] = gStat[i]*0.9 + Math.abs(Y[i]-gPrev[i])*0.1; }
     ms += gStat[i];
   }
-  ms /= N; gPrev = Y; if (moving) V.glare.n++;
+  ms /= N; gPrev = Y; if (moving) V.glare.n++; V.glare.ms = ms;
   // rows that barely change while driving (the dashboard / hood) — fraction per row
   const rs = V.glare.rowStatic = new Float32Array(GH);
-  if (V.glare.n > 25 && ms > 3) for (let y=0;y<GH;y++){ let c=0; for (let x=0;x<GW;x++) if (gStat[y*GW+x] < ms*0.3) c++; rs[y] = c/GW; }
+  if (V.glare.n > 20 && ms > 1.5) for (let y=0;y<GH;y++){ let c=0; for (let x=0;x<GW;x++) if (gStat[y*GW+x] < ms*0.3) c++; rs[y] = c/GW; }
   const m = new Uint8Array(N), hv = Math.max(0, (V.horizonV(cam, pose)/cam.vh)*GH + GH*0.08);
   for (let y=0;y<GH;y++) for (let x=0;x<GW;x++){
     const i=y*GW+x;
     if (clip[i]){ let c=0; for (let dy=-1;dy<=1;dy++) for (let dx=-1;dx<=1;dx++){ const xx=x+dx, yy=y+dy; if (xx>=0&&yy>=0&&xx<GW&&yy<GH) c+=clip[yy*GW+xx]; } if (c>=4) m[i]=1; }
     // stuck overlay: has texture, yet barely changes while everything else streams past
-    if (!m[i] && (y>hv || y<GH*0.2) && V.glare.n>25 && ms>3 && gEdge[i]>9 && gStat[i] < ms*0.22) m[i]=2;
+    if (!m[i] && (y>hv || y<GH*0.2) && V.glare.n>20 && ms>1.5 && gEdge[i]>9 && gStat[i] < ms*0.22) m[i]=2;
   }
   // grow blown-out patches a little to cover their halo
   const out = m.slice(); let bad=0, low=0;
@@ -354,6 +354,14 @@ V.fitLanes = (dots, now=performance.now()) => {
       fresh.push({a:fit[0], b:fit[1], c:fit[2]||0, f0, f1, n:pts.length, yellow, dashed: span>=6 && bins.size/span < 0.62, pts});
     }
   }
+  // 3b. real lane lines run side by side: drop any "line" that isn't parallel to the best one
+  //     (reflections on the windshield, cracks and tar seams cut across at odd angles and curves)
+  if (fresh.length > 1){
+    const ref = fresh.reduce((a,b)=> b.n > a.n ? b : a);
+    for (let i=fresh.length-1;i>=0;i--){ const L = fresh[i]; if (L===ref) continue;
+      if (Math.abs(L.b-ref.b) > 0.045 || Math.abs(L.c-ref.c) > 0.003) fresh.splice(i,1); }
+  }
+  for (let i=fresh.length-1;i>=0;i--) if (Math.abs(fresh[i].c) > 0.012) fresh.splice(i,1);   // tighter than any highway or street bend
   // 4. match to last frame's lines and blend; keep a line alive briefly if it's missed
   const next = [];
   for (const L of fresh){

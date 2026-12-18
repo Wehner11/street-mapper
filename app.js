@@ -238,7 +238,8 @@ function findDash(r, cam){
   let still = 0; const rs = V.glare.rowStatic;
   if (rs && rs.length){ const GH = rs.length;
     for (let y=GH-1; y>GH*0.5; y--){ const my = Math.min(MH-1, Math.floor(y/GH*MH)); let gnd=0; for (let x=0;x<MW;x++){ const k=V.CLASSES[lab[my*MW+x]]; if (k&&k.kind==='ground'&&k.g==='road') gnd++; }
-      if (rs[y] > 0.6 && gnd < MW*0.5) still = (GH-y)/GH; else break; } }
+      // fully frozen while moving can't be road, whatever the AI calls it; mostly frozen only if it doesn't look like road
+      if (rs[y] > 0.85 || (rs[y] > 0.6 && gnd < MW*0.5)) still = (GH-y)/GH; else break; } }
   const auto = Math.min(0.45, Math.max(veh, still));
   S.dashA = auto > S.dashA ? S.dashA + (auto-S.dashA)*0.3 : S.dashA + (auto-S.dashA)*0.05;   // grow fast, shrink slowly
   const frac = Math.max(set.dash/100, S.dashA > 0.03 ? S.dashA + 0.02 : 0);
@@ -500,7 +501,7 @@ function drawGlare(X, Y, cam){
 function drawLanes(X, Y, cam, pose){
   const lanes = S.lanes || []; if (!lanes.length) return;
   // a line is hidden where a car or person stands in front of it, so the curve breaks there
-  const sg = S.seg, hidden = (u, v) => { if (!sg || u<0 || v<0 || u>=cam.vw || v>=cam.vh) return false; const c = V.CLASSES[sg.lab[Math.floor(v/cam.vh*sg.H)*sg.W + Math.floor(u/cam.vw*sg.W)]]; return !!c && c.kind==='veh'; };
+  const sg = S.seg, hidden = (u, v) => { if (V.dashV && v >= V.dashV) return true; if (!sg || u<0 || v<0 || u>=cam.vw || v>=cam.vh) return false; const c = V.CLASSES[sg.lab[Math.floor(v/cam.vh*sg.H)*sg.W + Math.floor(u/cam.vw*sg.W)]]; return !!c && c.kind==='veh'; };
   const now = performance.now(), segs = L => { const out=[]; let cur=[]; const f0=Math.max(1.2, Math.min(L.f0, 4)), f1=L.f1;
     for (let f=f0; f<=f1+0.01; f+=Math.max(0.4,(f1-f0)/40)){ const p = V.project(f, V.laneAt(L,f), cam, pose);
       if (!p || hidden(p.u, p.v)){ if (cur.length>1) out.push(cur); cur=[]; continue; } cur.push([X(p.u), Y(p.v)]); }
@@ -655,6 +656,7 @@ function renderCounts(force){
 }
 
 // ---------- recording for Claude: snapshots + numbers, exported as one file to upload in chat ----------
+window.App = {S, get set(){ return set; }};
 const REC = (() => {
   // On by default: always keeps the latest snapshots, saved on the phone so a page reload doesn't lose them.
   const R = {on:true, frames:[], fixes:[], errors:[], t0:Date.now(), last:0};
