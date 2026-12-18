@@ -675,10 +675,12 @@ V.lightInfo = (video, x, y, w, h, gp) => {
   const heads = orient==='square' ? 1 : Math.max(3, Math.min(5, Math.round(long/short*1.05)));
   // sample along the stack: the lit lamp is the bright, saturated spot
   const N = 24; tlc.width = orient==='horizontal' ? N : 6; tlc.height = orient==='horizontal' ? 6 : N;
-  let lit = null, pos = null;
+  let lit = null, pos = null, dark = 0, bright = 0, all = 0;
   try {
     tlg.drawImage(video, x, y, w, h, 0, 0, tlc.width, tlc.height);
     const d = tlg.getImageData(0, 0, tlc.width, tlc.height).data; let best = 0;
+    // a signal head is a dark housing with one small lit lamp; a sign, a lamp post against the sky, a lit window are mostly bright
+    for (let q=0;q<d.length;q+=4){ const mx = Math.max(d[q],d[q+1],d[q+2]), sat = mx - Math.min(d[q],d[q+1],d[q+2]); all++; if (mx < 95) dark++; else if (mx > 110 && sat > 45) bright++; }
     for (let i=0;i<N;i++){ let sr=0, sg=0, sb=0, n=0;
       for (let j=0;j<6;j++){ const px = orient==='horizontal' ? (j*tlc.width + i) : (i*tlc.width + j), q = px*4; sr+=d[q]; sg+=d[q+1]; sb+=d[q+2]; n++; }
       sr/=n; sg/=n; sb/=n; const mx = Math.max(sr,sg,sb), sat = mx - Math.min(sr,sg,sb), score = mx*0.6 + sat;
@@ -686,7 +688,8 @@ V.lightInfo = (video, x, y, w, h, gp) => {
         lit = sr > sg*1.35 && sr > sb*1.4 ? (sg > sr*0.55 ? 'yellow' : 'red') : (sg >= sr*0.9 || sb > sr) ? 'green' : 'yellow'; } }
   } catch(e){}
   const over = gp && Math.abs(gp.right) < 7 && gp.up > 4.2;      // hanging above the lanes
-  return {orient, heads, lit, pos, mount: over ? 'mast arm' : 'pole', arm: gp ? Math.max(3, Math.min(12, 7 - gp.right)) : 6, up: gp ? +gp.up.toFixed(1) : null, px: Math.round(long)};
+  const housing = all ? dark/all >= 0.15 : true;   // real heads, even loosely boxed with sky around them, are 24%+ dark; a bright sign is ~5%
+  return {orient, heads, lit, pos, housing, dark: all ? +(dark/all).toFixed(2) : null, mount: over ? 'mast arm' : 'pole', arm: gp ? Math.max(3, Math.min(12, 7 - gp.right)) : 6, up: gp ? +gp.up.toFixed(1) : null, px: Math.round(long)};
 };
 
 // Small snapshot of a sign, kept so Claude can read it later.

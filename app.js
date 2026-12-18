@@ -616,6 +616,7 @@ function integrate(r, cam, pose, base, canMap){
       const d = cam.f*0.35/Math.max(4, Math.min(wpx, hpx)); if (d < 4 || d > 70) continue;
       gp = V.atDistance(cx, cy, d, cam, pose); if (gp.up < 2.5) continue;
       const tl = V.lightInfo(video, b.x0*sx, b.y0*sy, wpx, hpx, gp);
+      if (!V.night.on && !tl.housing) continue;   // no dark housing: a sign, a lamp post or a window, not a signal head
       if (wpx >= 26) img = V.snap(video, b.x0*sx, b.y0*sy, wpx, hpx);
       hd = base.hd + Math.PI; w = 0.35; label = 'Traffic light';
       extra = {r: Math.max(2, d*0.12), info: tl};
@@ -699,6 +700,7 @@ function integrateDet(dets, cam, pose, base, canMap){
     } else {
       const img = (spec.o==='stop'||spec.o==='tlight') && w>=26 ? V.snap(video, x, y, w, h) : null;
       const tl = spec.o==='tlight' ? V.lightInfo(video, x, y, w, h, gp) : null;
+      if (tl && !V.night.on && !tl.housing) continue;
       const ob = W.sight(spec.o, wp.e, wp.n, 0, 0, false, base.hd+Math.PI, V.night.on?0.6:1, img, w, tl ? {info: tl, r: Math.max(2, gp.dist*0.12)} : null);
       if (ob && spec.o==='stop') SR.offer(ob, video, x, y, w, h, signRead);
       if (tl){ const o2 = out[out.length-1]; o2.text = 'Traffic light · ' + [tl.lit, tl.heads>1 ? tl.heads+' lamps '+tl.orient : null, tl.mount].filter(Boolean).join(' · ') + ` · ${gp.dist.toFixed(0)} m`; o2.lit = tl.lit; }
