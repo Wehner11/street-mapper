@@ -212,6 +212,15 @@ P.improve = async () => {
 P.auto = true;   // run the detailed pass by itself when a drive ends
 P.end = () => { if (P.on && P.auto && worker && P.stats.sent > 3) setTimeout(() => P.improve(), 300); };
 // Saved road-photo tiles for this map (from earlier drives).
+// "Improve map" button under the map's counts (also runs by itself when a drive ends)
+function addButton(){
+  const panel = document.getElementById('panel'); if (!panel || document.getElementById('ppGo')) return;
+  const b = document.createElement('button'); b.id = 'ppGo'; b.type = 'button'; b.textContent = 'Improve map';
+  b.style.cssText = 'margin:8px 0 2px;width:100%;padding:8px 10px;border-radius:10px;border:1px solid rgba(95,227,238,.5);background:rgba(95,227,238,.12);color:#e8f3ec;font:600 13px Archivo,system-ui,sans-serif';
+  b.onclick = (e) => { e.preventDefault(); if (P.improving) return; startWorker(); if (!P.stats.sent){ progress(1, 'Drive or map a video first: the detailed pass works on a drive.'); setTimeout(() => { if (bar) bar.style.display = 'none'; }, 2500); return; } P.improve(); };
+  panel.appendChild(b);
+}
+if (document.readyState === 'loading') addEventListener('DOMContentLoaded', addButton); else addButton();
 P.loadTiles = () => { startWorker(); P.post({type:'loadTiles', key: W.key || 'walk'}); };
 setTimeout(() => { if (W.key) P.loadTiles(); }, 2500);
 

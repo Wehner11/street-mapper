@@ -215,7 +215,7 @@ $('file').onchange = async () => {
   video.onended = null; video.pause();
   await new Promise(r => { if (video.readyState>=1) r(); else video.onloadedmetadata = r; });
   S.vstep = 0.2; S.autoTilt = []; await seekTo(0);
-  say('Video mode: videos have no GPS, so the route is drawn as a straight line.', 5000);
+  say(set.mode==='car' ? 'Video mode: no GPS in videos, so the route follows the lane lines.' : 'Video mode: videos have no GPS, so the route is drawn as a straight line.', 5000);
   begin(); $('file').value='';
 };
 async function swapMap(key){

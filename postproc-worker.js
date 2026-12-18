@@ -14,7 +14,7 @@ async function delRange(prefix){ try { const db = await idb(); await new Promise
 // ---------------- state ----------------
 // useV: trust the speed read off the road texture. Off for now: at 640 px video, at night, or with only solid
 // lines in view it locks onto things fixed to the car and reads far too slow; the assumed speed is safer.
-const S = {useV:false, key:'walk', source:'video', frames:[], speeds:[], kf:[], tracks:[], nextId:1, lastEmit:0, dirty:false, pending:[], prevBev:null, vHist:[], v:null, origin:null};
+const S = {useV:false, touched:new Set(), key:'walk', source:'video', frames:[], speeds:[], kf:[], tracks:[], nextId:1, lastEmit:0, dirty:false, pending:[], prevBev:null, vHist:[], v:null, origin:null};
 const median = a => { if (!a.length) return null; const s = a.slice().sort((x,y)=>x-y), n = s.length; return n%2 ? s[n>>1] : (s[n/2-1]+s[n/2])/2; };
 const sleep0 = () => new Promise(r => setTimeout(r, 0));
 
@@ -45,40 +45,58 @@ function badGrid(m){
 
 // Parts of the picture that stay the same while driving are in the car (a phone on the dash, a mount, a sticker,
 // the hood): they must never be painted onto the road. Track how much each cell changes frame to frame.
+// Coarse cells (about 13 px) so a phone shaking a little in its mount still counts as fixed.
+const CW = 48, CH = 27;
 let statD = null, prevLg = null, statN = 0;
 function staticMask(px, iw, ih, grid){
-  const Lg = new Float32Array(GW*GH);
-  for (let y=0;y<GH;y++) for (let x=0;x<GW;x++){ let s = 0;
-    for (const [a,b] of [[0.3,0.3],[0.7,0.3],[0.3,0.7],[0.7,0.7]]){ const p = (Math.min(ih-1, Math.floor((y+b)/GH*ih))*iw + Math.min(iw-1, Math.floor((x+a)/GW*iw)))*4; s += px[p] + px[p+1] + px[p+2]; }
-    Lg[y*GW+x] = s/12; }
-  if (prevLg){ if (!statD) statD = new Float32Array(GW*GH).fill(12);
-    for (let i=0;i<GW*GH;i++) statD[i] += (Math.abs(Lg[i] - prevLg[i]) - statD[i])*0.12; statN++; }
+  const Lg = new Float32Array(CW*CH);
+  for (let y=0;y<CH;y++) for (let x=0;x<CW;x++){ let s = 0;
+    for (let b=0.125;b<1;b+=0.25) for (let a=0.125;a<1;a+=0.25){ const p = (Math.min(ih-1, Math.floor((y+b)/CH*ih))*iw + Math.min(iw-1, Math.floor((x+a)/CW*iw)))*4; s += px[p] + px[p+1] + px[p+2]; }
+    Lg[y*CW+x] = s/48; }
+  if (prevLg){ if (!statD) statD = new Float32Array(CW*CH).fill(12);
+    for (let i=0;i<CW*CH;i++) statD[i] += (Math.abs(Lg[i] - prevLg[i]) - statD[i])*0.12; statN++; }
   prevLg = Lg;
-  if (statN < 10) return;
-  const lv = []; for (let i=Math.floor(GH*0.4)*GW;i<GW*GH;i+=3) if (!grid[i]) lv.push(statD[i]);
-  lv.sort((a,b)=>a-b); const typ = lv.length ? lv[lv.length>>1] : 0; if (typ < 2) return;   // not moving: everything is still
-  const thr = Math.max(1.0, typ*0.15);
-  for (let i=0;i<GW*GH;i++) if (statD[i] < thr) grid[i] = 1;
+  if (statN < 8) return;
+  const lv = []; for (let y=Math.floor(CH*0.4);y<CH;y++) for (let x=0;x<CW;x++) lv.push(statD[y*CW+x]);
+  lv.sort((a,b)=>a-b); const typ = lv[Math.floor(lv.length*0.75)]; if (typ < 2) return;   // not moving: everything is still
+  const thr = Math.max(1.0, typ*0.2);
+  for (let y=0;y<GH;y++) for (let x=0;x<GW;x++){ const c = Math.floor(y/GH*CH)*CW + Math.floor(x/GW*CW); if (statD[c] < thr) grid[y*GW+x] = 1; }
 }
 
 // ---------------- road photo mosaic ----------------
 const RES = 0.1, TP = 256, TS = TP*RES;   // 10 cm per pixel, 25.6 m tiles
 const tiles = new Map();                  // "i,j" -> {i,j, rgba, w, dirty, used}
 let tileClock = 0;
-async function tileGet(i, j){
+async function tileGet(i, j, from){
   const k = i+','+j; let T = tiles.get(k);
   if (T){ T.used = tileClock; return T; }
+  if (!from && S.resetPending && S.resetPending.has(k)){ S.resetPending.delete(k); from = 'tilebak:'; }
   T = {i, j, rgba: new Uint8ClampedArray(TP*TP*4), w: new Float32Array(TP*TP), dirty:false, used:tileClock};
   tiles.set(k, T);
-  // continue a tile saved earlier (a previous drive, or this one before it was put away)
-  const saved = await get('tile:'+S.key+':'+k);
+  // continue a tile saved earlier (a previous drive, or this one before it was put away). The first time this
+  // drive touches a tile, keep a copy of how it was: the detailed pass starts again from that copy.
+  const saved = await get((from || 'tile:')+S.key+':'+k);
+  if (!from && !S.touched.has(k)){ S.touched.add(k); if (saved && saved.blob) await put('tilebak:'+S.key+':'+k, saved); }
   if (saved && saved.blob){ try { const bm = await createImageBitmap(saved.blob); const c = new OffscreenCanvas(TP, TP), x = c.getContext('2d', {willReadFrequently:true}); x.drawImage(bm, 0, 0); bm.close();
     const d = x.getImageData(0, 0, TP, TP).data; T.rgba.set(d); for (let p=0;p<TP*TP;p++) if (d[p*4+3] > 0) T.w[p] = 0.02; } catch(e){} }
   return T;
 }
 // Paint one picture onto the ground tiles, seen from camera base {e,n,hd}. Closer views win (weight falls fast with range).
+// The pavement between the outermost lane lines seen in that frame (plus a little), or your own lane when none:
+// only that is painted, so car interiors, mirrors and roadside clutter never end up on the map.
+function corridor(lines){
+  const L = (lines || []).filter(l => l.f1 - l.f0 > 3);
+  return f => { let lo = -2.2, hi = 2.2; for (const l of L){ const r = l.a + l.b*f + l.c*f*f; lo = Math.min(lo, r - 0.9); hi = Math.max(hi, r + 0.9); } return [lo, hi]; };
+}
+function linesAt(t){
+  const F = S.frames; if (!F.length) return null; let lo = 0, hi = F.length-1;
+  while (lo < hi){ const m = (lo+hi)>>1; if (F[m].t < t) lo = m+1; else hi = m; }
+  let best = F[lo]; if (lo > 0 && Math.abs(F[lo-1].t - t) < Math.abs(best.t - t)) best = F[lo-1];
+  return Math.abs(best.t - t) < 0.35 ? best.lines : null;
+}
 async function paint(job, base){
-  const {cam, pose, sc, px, iw, ih, grid} = job, proj = projector(cam, pose), o = {u:0, v:0};
+  const {cam, pose, sc, px, iw, ih, grid} = job, proj = projector(cam, pose), o = {u:0, v:0}, cor = corridor(job.lines);
+  const corT = []; for (let f=0; f<=27; f++) corT.push(cor(f));
   const sn = Math.sin(base.hd), cs = Math.cos(base.hd), FMIN = 5.5, FMAX = 26, RMAX = 9, gain = job.gain || 1;
   let e0 = 1e9, e1 = -1e9, n0 = 1e9, n1 = -1e9;
   for (const [f, r] of [[FMIN,-RMAX],[FMIN,RMAX],[FMAX,-RMAX],[FMAX,RMAX]]){ const e = base.e + f*sn + r*cs, n = base.n + f*cs - r*sn; e0 = Math.min(e0, e); e1 = Math.max(e1, e); n0 = Math.min(n0, n); n1 = Math.max(n1, n); }
@@ -92,12 +110,14 @@ async function paint(job, base){
       for (let x=x0; x<=x1; x++){ const de = te + (x+0.5)*RES - base.e;
         const fwd = de*sn + dn*cs; if (fwd < FMIN || fwd > FMAX) continue;
         const right = de*cs - dn*sn; if (right < -RMAX || right > RMAX) continue;
+        const cr = corT[Math.round(fwd)]; if (right < cr[0] || right > cr[1]) continue;
         if (!proj(fwd, right, o)) continue;
         const u = o.u, v = o.v; if (u < 1 || v < 1 || u >= vw-1 || v >= vh-1) continue;
         if (grid[Math.floor(v*gy)*GW + Math.floor(u*gx)]) continue;
         const su = u*sc - 0.5, sv = v*sc - 0.5, ix = Math.max(0, Math.min(iw-2, su|0)), iy = Math.max(0, Math.min(ih-2, sv|0)), fx = Math.min(1, Math.max(0, su-ix)), fy = Math.min(1, Math.max(0, sv-iy));
         const p0 = (iy*iw+ix)*4, p1 = p0+4, p2 = p0+iw*4, p3 = p2+4, a = (1-fx)*(1-fy), b = fx*(1-fy), c = (1-fx)*fy, d = fx*fy;
         const R = (px[p0]*a + px[p1]*b + px[p2]*c + px[p3]*d)*gain, G = (px[p0+1]*a + px[p1+1]*b + px[p2+1]*c + px[p3+1]*d)*gain, B = (px[p0+2]*a + px[p1+2]*b + px[p2+2]*c + px[p3+2]*d)*gain;
+        if (R > 110 && B > 110 && G < Math.min(R, B)*0.62) continue;   // glowing magenta/purple: a phone screen, never road paint
         const w = Math.exp(-Math.hypot(fwd, right)/3.2), q = y*TP + x, W0 = T.w[q], k = w/(W0 + w), r4 = q*4;
         if (W0 === 0){ T.rgba[r4] = R; T.rgba[r4+1] = G; T.rgba[r4+2] = B; }
         else { T.rgba[r4] += (R - T.rgba[r4])*k; T.rgba[r4+1] += (G - T.rgba[r4+1])*k; T.rgba[r4+2] += (B - T.rgba[r4+2])*k; }
@@ -226,6 +246,7 @@ async function paintPending(force){
     if (base) base = {e: base.e, n: base.n, hd: base.hd + job.yaw};
     if (!base){ if (!force && S.pending.length < 4 && S.source === 'video') return; base = job.base; }
     S.pending.shift(); tileClock++;
+    job.lines = linesAt(job.t);
     await paint(job, base); job.px = null;
   }
 }
@@ -233,7 +254,7 @@ async function paintPending(force){
 // ---------------- lane markings: one track per painted line ----------------
 function newTrack(){ return {id: S.nextId++, e:[], n:[], s:[], w:[], last:null, lastS:-1e9, nObs:0, dv:0, yv:0, lv:0, seen:new Map(), paint:new Map(), ev:0, built:null, changed:true}; }
 function lineSamples(L, pose){
-  const sn = Math.sin(pose.hd), cs = Math.cos(pose.hd), fa = Math.max(L.f0, 4.5), fb = Math.min(L.f1, 30), out = [];
+  const sn = Math.sin(pose.hd), cs = Math.cos(pose.hd), fa = Math.max(L.f0, 4.5), fb = Math.min(L.f1, 22), out = [];   // near part only: a small heading error swings the far end sideways
   if (fb - fa < 2.5) return out;
   for (let f = Math.ceil(fa); f <= fb; f += 1){ const r = L.a + L.b*f + L.c*f*f; out.push({e: pose.e + f*sn + r*cs, n: pose.n + f*cs - r*sn, s: pose.s + f, f}); }
   return out;
@@ -291,14 +312,14 @@ function buildTrack(T, sigma, minObs, minLen){
   return res;
 }
 // Two tracks that are really one painted line (lost for a moment, picked up again): merge them.
-function mergeTracks(tracks, sNow){
+function mergeTracks(tracks, sNow, tol=0.55){
   const live = tracks.filter(T => T.nObs >= 2 && (sNow == null || T.lastS > sNow - 250));
   const pts = new Map(); for (const T of live){ const b = buildTrack(T, 1.5, 1, 1); const m = new Map(); if (b) for (const sg of b) for (const p of sg.pts) m.set(Math.floor(p.s), p); pts.set(T, m); }
   for (let a=0; a<live.length; a++){ const A = live[a]; if (A.dead) continue;
     for (let b=a+1; b<live.length; b++){ const B = live[b]; if (B.dead) continue;
       const ma = pts.get(A), mb = pts.get(B), ds = [];
       for (const [k, p] of mb){ const q = ma.get(k); if (q) ds.push(Math.hypot(q.e-p.e, q.n-p.n)); }
-      if (ds.length >= 5 && median(ds) < 0.55){
+      if (ds.length >= 5 && median(ds) < tol){
         for (let i=0;i<B.s.length;i++){ A.e.push(B.e[i]); A.n.push(B.n[i]); A.s.push(B.s[i]); A.w.push(B.w[i]); }
         A.nObs += B.nObs; A.ev += B.ev; A.dv += B.dv; A.yv += B.yv; A.lv += B.lv;
         for (const [k,v] of B.seen) A.seen.set(k, (A.seen.get(k)||0)+v); for (const [k,v] of B.paint) A.paint.set(k, (A.paint.get(k)||0)+v);
@@ -403,7 +424,7 @@ function infer(R, M, stats, ctx){
     let inside = 0, tot = 0;
     for (const [s, p] of m.st){ tot++; const ds = M.filter(o => o !== m && lenOf(o) > 40).map(o => dAt(o, s)).filter(d => d != null);
       const l = Math.max(-1e9, ...ds.filter(d => d < p.d - 0.6)), r = Math.min(1e9, ...ds.filter(d => d > p.d + 0.6)); if (r - l < 5) inside++; }
-    const crossing = Math.abs(endSlope(m, true) - typSlope) > 0.08;
+    const crossing = lenOf(m) < 20 && Math.abs(endSlope(m, true) - typSlope) > 0.12;
     // a short piece off the lane grid (not a whole number of lanes from a long line beside it) is not a lane line
     const offs = M.filter(o => o !== m && lenOf(o) > 40).map(o => { const ds = []; for (const [s, p] of m.st){ const d = dAt(o, s); if (d != null) ds.push(Math.abs(p.d - d)); } return median(ds); }).filter(x => x != null);
     const offGrid = lenOf(m) < 20 && offs.length && offs.every(x => { const k = Math.round(x/LW); return k < 1 || Math.abs(x - k*LW) > 0.7; });
@@ -514,7 +535,7 @@ async function improve(m){
   prog(0.05, 'Improving map: joining lane lines'); await sleep0();
   let tracks = [];
   S.frames.forEach((F, i) => addFrame(tracks, F, poses[i]));
-  tracks = mergeTracks(tracks, null);
+  tracks = mergeTracks(tracks, null, 0.9);
   const lines = [];
   for (const T of tracks){ const b = buildTrack(T, 3, 5, 12); if (b) for (const L of b) lines.push(L); }
   stats.observed = lines.length;
@@ -550,7 +571,10 @@ async function improve(m){
     const poseFor = t => { if (!tq.length) return null; let lo = 0, hi = tq.length-1; if (t <= tq[0]) return poses[0]; if (t >= tq[hi]) return poses[hi];
       while (hi - lo > 1){ const mid = (lo+hi)>>1; if (tq[mid] <= t) lo = mid; else hi = mid; } const k = (t - tq[lo])/((tq[hi]-tq[lo])||1), A = poses[lo], B = poses[hi];
       return {e: A.e+(B.e-A.e)*k, n: A.n+(B.n-A.n)*k, hd: A.hd + (B.hd-A.hd)*k}; };
-    for (const T of tiles.values()) for (let q=0;q<T.w.length;q++) if (T.w[q] > 0.02) T.w[q] = 0.02;
+    // start every tile this drive touched again from how it was before the drive (so the live sketch,
+    // placed along the rougher live route, leaves no ghost), then paint along the refined route
+    S.resetPending = new Set(S.touched);
+    for (const k of S.touched) tiles.delete(k);
     S.refined = true;
     for (let i=0;i<S.kf.length;i++){
       const rec = await get(S.kf[i].k); if (!rec || !rec.blob) continue;
@@ -559,7 +583,7 @@ async function improve(m){
         const meta = rec.meta, px = x.getImageData(0, 0, iw, ih).data, p = S.source === 'video' ? poseFor(meta.t) : null;
         const base = p ? {e: p.e, n: p.n, hd: p.hd + (meta.yaw||0)} : meta.base;
         tileClock++;
-        await paint({cam: meta.cam, pose: meta.pose, sc: meta.sc, px, iw, ih, grid: meta.grid, gain: meta.gain}, base);
+        await paint({cam: meta.cam, pose: meta.pose, sc: meta.sc, px, iw, ih, grid: meta.grid, gain: meta.gain, lines: linesAt(meta.t)}, base);
         if (i % 15 === 14) await flushTiles(base, false);
       } catch(e){}
       if (i % 4 === 0) prog(0.2 + 0.75*(i+1)/S.kf.length, `Improving map: repainting the road (${i+1}/${S.kf.length})`);
@@ -567,6 +591,10 @@ async function improve(m){
   }
   await flushTiles(null, false);
   for (const T of [...tiles.values()]){ T.unsaved = true; await saveTile(T, false); }
+  // tiles the live route touched but the refined one didn't: back to how they were
+  for (const k of (S.resetPending || [])){ const [i, j] = k.split(',').map(Number); await tileGet(i, j, 'tilebak:'); const T = tiles.get(k); T.dirty = true; T.unsaved = true; await saveTile(T, false); }
+  S.resetPending = null; await flushTiles(null, false);
+  await delRange('tilebak:'+S.key+':'); S.touched = new Set();
   stats.ms = Math.round(performance.now() - t0); stats.lines = out.length; stats.inferredLines = out.filter(L => L.inferred).length;
   stats.vMed = ctx.vMed != null ? +ctx.vMed.toFixed(1) : null;
   return {lines: out.map(L => pack(L, {inferred: L.inferred})), absorbed, stats, route: poses.map(p => [+p.e.toFixed(2), +p.n.toFixed(2)])};
@@ -581,7 +609,7 @@ async function handle(m){
   switch (m.type){
     case 'reset':
       await paintPending(true); await flushTiles(null, true);
-      statD = null; prevLg = null; statN = 0;
+      statD = null; prevLg = null; statN = 0; S.touched = new Set();
       S.key = m.key; S.source = m.source || 'video'; S.frames = []; S.speeds = []; S.tracks = []; S.pending = []; S.prevBev = null; S.vHist = []; S.v = null; S.dirty = false; S.refined = false;
       await delRange('kf:'+S.key+':'); S.kf = []; kfIdx = 0; lastKfT = -1e9;
       break;
