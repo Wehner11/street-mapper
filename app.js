@@ -1,0 +1,555 @@
+// App: modes, sensors, the mapping loop, the camera view, and the controls.
+{
+const $ = id => document.getElementById(id);
+const V = Vision, W = World, M3 = Map3D;
+const D2R = Math.PI/180;
+
+// ---------- modes ----------
+const ICON = {
+  walk: '<circle cx="13" cy="4" r="2"/><path d="m9 21 2-6 3 3v3M7 12l3-4h4l2 4M11 15l1-7"/>',
+  car: '<path d="M5 16h14M5 16v-3l2-5h10l2 5v3M5 16v2M19 16v2"/><circle cx="8" cy="13" r=".8"/><circle cx="16" cy="13" r=".8"/>',
+  side: '<rect x="3" y="5" width="18" height="12" rx="3"/><path d="M3 11h18M10 17v3h4v-3"/>',
+};
+const MODES = {
+  walk: {name:'Walking', h:1.35, maxG:16, maxO:30, lanes:false, det:2,
+    tip:'Hold the phone upright at chest height, pointed along the sidewalk, and press Start mapping.',
+    card:'Phone at chest height, pointed along the sidewalk. Best detail: sidewalks, mailboxes, trees, house shapes.',
+    art:'<svg viewBox="0 0 84 60"><circle cx="30" cy="12" r="5"/><path d="M30 17v18l-6 18M30 35l6 18M30 22l12 4"/><rect x="42" y="20" width="6" height="11" rx="1.5"/><path d="M50 26h28" stroke-dasharray="3 3"/></svg>'},
+  car: {name:'Car', h:1.25, maxG:24, maxO:45, lanes:true, det:3,
+    tip:'Mount the phone on the windshield, camera facing the road, and press Start mapping before you drive.',
+    card:'Windshield mount, back camera facing the road. Lane lines, signs, highway markers, medians.',
+    art:'<svg viewBox="0 0 84 60"><path d="M6 44h72M10 44v-9l9-15h38l12 15v9"/><path d="M22 22l-6 13h22V22Z"/><rect x="40" y="23" width="5" height="9" rx="1"/><path d="M46 28h34" stroke-dasharray="3 3"/></svg>'},
+  side: {name:'Side window', h:1.2, maxG:14, maxO:35, lanes:false, det:3,
+    tip:'Point the back camera out the side window, roughly level, close to the glass, and press Start mapping.',
+    card:'Back camera out a side window, roughly level. Less detail, but catches sidewalks, houses, trees, mailboxes and signs beside the road.',
+    art:'<svg viewBox="0 0 84 60"><rect x="8" y="10" width="44" height="34" rx="6"/><path d="M8 27h44"/><rect x="38" y="20" width="6" height="11" rx="1.5"/><path d="M44 26h36" stroke-dasharray="3 3"/></svg>'},
+};
+
+const set = { mode:'walk', side:'left', hs:{walk:1.35, car:1.25, side:1.2}, fov:66, tilt:18, exag:2, night:'auto', showSeg:true, showGrid:true, showLeg:true, useDet:true };
+try { const s = JSON.parse(localStorage.getItem('sm-settings')||'{}'); Object.assign(set, s, {hs:Object.assign(set.hs, s.hs||{})}); } catch(e){}
+const saveSet = () => { try{ localStorage.setItem('sm-settings', JSON.stringify(set)); }catch(e){} };
+const mode = () => MODES[set.mode];
+const yaw = () => set.mode==='side' ? (set.side==='left' ? -Math.PI/2 : Math.PI/2) : 0;
+
+const video = document.createElement('video');
+video.muted = true; video.playsInline = true; video.setAttribute('playsinline','');
+const cv = $('camv'), g = cv.getContext('2d');
+const maskCv = document.createElement('canvas'), maskG = maskCv.getContext('2d');
+const canFilter = 'filter' in g;
+
+const S = {
+  running:false, source:null,
+  fix:null, pos:{e:0,n:0,alt:null}, vel:{e:0,n:0}, fixT:0, speed:0,
+  compass:null, travel:0, travelOk:false,
+  pitch:set.tilt*D2R, roll:0, tiltOk:false,
+  seg:null, marks:[], dets:[], laneDots:[], segMs:0, detMs:0, frames:0, walked:0,
+  watch:null, wake:null, iter:0, track:null, torch:false,
+};
+
+// ---------- helpers ----------
+let msgT;
+function say(t, ms=2800){ const m=$('msg'); m.textContent=t; m.classList.add('show'); clearTimeout(msgT); msgT=setTimeout(()=>m.classList.remove('show'), ms); }
+const fmtArea = m2 => m2>=1000 ? (m2/1000).toFixed(1)+'k m²' : Math.round(m2)+' m²';
+const angDiff = (a,b) => Math.atan2(Math.sin(a-b), Math.cos(a-b));
+
+// ---------- views ----------
+function showTab(map){
+  $('tabCam').setAttribute('aria-pressed', !map); $('tabMap').setAttribute('aria-pressed', map);
+  $('camSec').hidden = map; $('mapSec').hidden = !map; M3.visible = map;
+  if (map){ M3.resize(); renderCounts(true); }
+}
+$('tabCam').onclick = () => showTab(false);
+$('tabMap').onclick = () => showTab(true);
+$('mini').onclick = () => showTab(true);
+const syncViewBtns = () => { $('follow').setAttribute('aria-pressed', M3.follow && !M3.top); $('topdown').setAttribute('aria-pressed', M3.top); };
+M3.onFree = syncViewBtns;
+$('follow').onclick = () => { M3.top = false; M3.follow = true; syncViewBtns(); };
+$('topdown').onclick = () => { M3.setTop(!M3.top); syncViewBtns(); };
+
+const LEG = [['Sidewalk','#f2f5f3'],['Road','#5a6068'],['Lane line','#ffd23c'],['Grass','#5cc858'],['Mulch','#9c683e'],['Rock','#aaa69e'],['Plants','#1e8c46'],['Tree','#28e678'],['House','#78aaff'],['Pole','#ffd23c'],['Sign','#ff5ac8']];
+$('legend').innerHTML = LEG.map(([n,c])=>`<span><i style="background:${c}"></i>${n}</span>`).join('');
+
+// ---------- mode picker ----------
+function renderModes(){
+  $('modes').innerHTML = Object.entries(MODES).map(([k,m])=>`<button type="button" class="mcard" data-m="${k}" aria-pressed="${set.mode===k}">${m.art}<div><b>${m.name}</b><span>${m.card}</span></div></button>`).join('');
+  $('sideRow').hidden = set.mode!=='side';
+  for (const b of $('sideSeg').children) b.setAttribute('aria-pressed', b.dataset.v===set.side);
+}
+function applyMode(){
+  $('modeIco').innerHTML = ICON[set.mode]; $('modeName').textContent = set.mode==='side' ? (set.side==='left'?'Left window':'Right window') : mode().name;
+  $('introTip').textContent = mode().tip; $('hMode').textContent = mode().name.toLowerCase();
+  $('camH').value = set.hs[set.mode]; $('hOut').textContent = (+set.hs[set.mode]).toFixed(2)+' m';
+  M3.setMode(set.mode); renderModes();
+}
+$('modeBtn').onclick = () => { renderModes(); $('modeDlg').showModal(); };
+$('modes').onclick = e => { const b = e.target.closest('.mcard'); if (!b) return; set.mode = b.dataset.m; saveSet(); applyMode(); };
+$('sideSeg').onclick = e => { const v = e.target.dataset?.v; if (!v) return; set.side = v; saveSet(); applyMode(); };
+
+// ---------- settings ----------
+const rng = [['fov','fov','fOut',v=>v+'°'],['tilt','tilt','tOut',v=>v+'°'],['exag','exag','xOut',v=>'×'+v]];
+for (const [id,k,out,f] of rng){ const el=$(id); el.value=set[k]; $(out).textContent=f(+el.value);
+  el.oninput = () => { set[k]=+el.value; $(out).textContent=f(set[k]); if(k==='exag') M3.setExag(set.exag); if(k==='tilt'&&!S.tiltOk) S.pitch=set.tilt*D2R; saveSet(); }; }
+$('camH').oninput = () => { set.hs[set.mode] = +$('camH').value; $('hOut').textContent = set.hs[set.mode].toFixed(2)+' m'; saveSet(); };
+for (const k of ['showSeg','showGrid','showLeg','useDet']){ $(k).checked=set[k]; $(k).onchange=()=>{ set[k]=$(k).checked; saveSet(); $('legend').hidden=!set.showLeg; }; }
+$('legend').hidden = !set.showLeg;
+function applyNight(){ V.night.force = set.night==='on' ? true : set.night==='off' ? false : null; for (const b of $('nightSeg').children) b.setAttribute('aria-pressed', b.dataset.v===set.night); }
+$('nightSeg').onclick = e => { const v = e.target.dataset?.v; if (!v) return; set.night = v; saveSet(); applyNight(); };
+$('set').onclick = () => $('dlg').showModal();
+$('clr').onclick = e => { e.preventDefault(); if ($('clr').dataset.armed){ W.clear(); delete $('clr').dataset.armed; $('clr').textContent='Clear map'; say('Map cleared'); renderCounts(true); }
+  else { $('clr').dataset.armed=1; $('clr').textContent='Tap again to clear'; setTimeout(()=>{ delete $('clr').dataset.armed; $('clr').textContent='Clear map'; }, 3000); } };
+async function offerFile(name, type, txt){
+  try { const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([txt],{type})); a.download=name; document.body.appendChild(a); a.click(); a.remove(); return true; }
+  catch(e){ try{ await navigator.clipboard.writeText(txt); say('Copied to the clipboard instead'); }catch(e2){ say('Saving files is blocked here'); } return false; }
+}
+const today = () => new Date().toLocaleDateString('en-CA');
+$('exp').onclick = async e => { e.preventDefault(); if (!W.origin){ say('Nothing to export yet. Map with GPS first.'); return; }
+  if (await offerFile('street-map-'+today()+'.geojson','application/geo+json',JSON.stringify(W.geojson()))) say('Map exported as GeoJSON'); };
+$('bak').onclick = async e => { e.preventDefault(); if (await offerFile('street-map-backup-'+today()+'.json','application/json',JSON.stringify(W.serialize()))) say('Backup saved. Load it on any device to continue this map.'); };
+$('res').onclick = e => { e.preventDefault(); $('bfile').click(); };
+$('bfile').onchange = async () => {
+  const f = $('bfile').files[0]; if (!f) return;
+  try { const d = JSON.parse(await f.text()); if (d.v!==1) throw 0; W.restore(d); await W.save(); say('Backup loaded'); renderCounts(true); status(); }
+  catch(e){ say('That file is not a Street mapper backup'); }
+  $('bfile').value='';
+};
+
+// ---------- sensors ----------
+function onOrient(ev){
+  if (ev.beta==null || S.source!=='live') return;
+  const b=ev.beta*D2R, gm=(ev.gamma||0)*D2R;
+  const pitch = Math.asin(Math.max(-1,Math.min(1,Math.cos(b)*Math.cos(gm))));
+  let roll = Math.atan2(Math.cos(b)*Math.sin(gm), Math.sin(b)) - (screen.orientation?.angle ?? window.orientation ?? 0)*D2R;
+  const k = set.mode==='walk' ? 0.3 : 0.12;            // heavier smoothing against car vibration
+  S.pitch += (pitch-S.pitch)*k; S.roll += angDiff(roll,S.roll)*k; S.tiltOk = true;
+  let hd = null;
+  if (ev.webkitCompassHeading!=null) hd = ev.webkitCompassHeading*D2R;
+  else if (ev.absolute && ev.alpha!=null){
+    const a=ev.alpha*D2R;
+    hd = Math.atan2(-Math.sin(gm)*Math.cos(a) - Math.cos(gm)*Math.sin(b)*Math.sin(a), -Math.sin(gm)*Math.sin(a) + Math.cos(gm)*Math.sin(b)*Math.cos(a));
+  }
+  if (hd!=null) S.compass = S.compass==null ? hd : S.compass + angDiff(hd,S.compass)*0.15;
+}
+addEventListener('deviceorientationabsolute', onOrient);
+addEventListener('deviceorientation', onOrient);
+
+function onFix(p){
+  const c = p.coords; if (c.accuracy > 60){ status(); return; }
+  const L = W.toLocal(c.latitude, c.longitude);
+  W.ensureDEM(c.latitude, c.longitude);
+  const now = performance.now();
+  const moving = c.speed!=null && c.speed > (set.mode==='walk'?0.7:1.5) && c.heading!=null && !isNaN(c.heading);
+  if (!S.fix){ S.pos.e=L.e; S.pos.n=L.n; }
+  else {
+    const pred = predict(now), k = set.mode==='walk' ? Math.min(0.6, Math.max(0.2, 6/c.accuracy)) : 0.7;
+    const pe=pred.e, pn=pred.n; S.pos.e = pe + (L.e-pe)*k; S.pos.n = pn + (L.n-pn)*k;
+    if (S.running) S.walked += Math.hypot(S.pos.e-S.last.e, S.pos.n-S.last.n);
+  }
+  S.last = {e:S.pos.e, n:S.pos.n};
+  S.speed = c.speed||0;
+  if (moving){ const h=c.heading*D2R; S.vel = {e:Math.sin(h)*c.speed, n:Math.cos(h)*c.speed}; S.travel = S.travelOk ? S.travel + angDiff(h,S.travel)*0.6 : h; S.travelOk = true; }
+  else S.vel = {e:0,n:0};
+  S.fixT = now;
+  if (c.altitude!=null) S.pos.alt = S.pos.alt==null ? c.altitude : S.pos.alt + (c.altitude-S.pos.alt)*0.2;
+  S.fix = {acc:c.accuracy, t:Date.now()};
+  if (S.running) W.addPath(S.pos.e, S.pos.n, c.altitude!=null && (c.altitudeAccuracy??99) < 25 ? S.pos.alt : null);
+  status();
+}
+// Dead reckoning between GPS fixes (they come about once a second; a car moves 25 m in that time).
+function predict(now){ const dt = Math.min(2, (now - S.fixT)/1000); return {e:S.pos.e + S.vel.e*dt, n:S.pos.n + S.vel.n*dt}; }
+// Direction the camera looks, in radians clockwise from north.
+function camHeading(){
+  if (S.source==='video') return 0;
+  if (set.mode==='walk'){ if (S.compass!=null) return S.compass; return S.travelOk ? S.travel : 0; }
+  if (S.travelOk) return S.travel + yaw();
+  return S.compass ?? 0;
+}
+function travelHeading(){ return set.mode==='walk' ? camHeading() : (S.travelOk ? S.travel : camHeading()-yaw()); }
+
+// ---------- start / stop ----------
+async function startLive(){
+  try { if (typeof DeviceOrientationEvent!=='undefined' && DeviceOrientationEvent.requestPermission) await DeviceOrientationEvent.requestPermission(); } catch(e){}
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({audio:false, video:{facingMode:{ideal:'environment'}, width:{ideal:1280}, height:{ideal:720}, frameRate:{ideal:30}}}); }
+  catch(e){ say('The camera is blocked here. Open this app in your phone’s browser, or tap Video to map a recorded clip.', 6500); return false; }
+  await swapMap('walk');
+  S.source='live'; video.srcObject = stream; await video.play().catch(()=>{});
+  S.track = stream.getVideoTracks()[0];
+  const caps = S.track.getCapabilities?.() || {};
+  $('torch').hidden = !caps.torch;
+  if (navigator.geolocation) S.watch = navigator.geolocation.watchPosition(onFix, e=>{ if(e.code===1) say('Location is blocked. Allow location for this page to map.', 6000); }, {enableHighAccuracy:true, maximumAge:0, timeout:30000});
+  else say('No GPS available here', 4000);
+  try { S.wake = await navigator.wakeLock?.request('screen'); } catch(e){}
+  return true;
+}
+$('torch').onclick = async () => { S.torch = !S.torch; try { await S.track.applyConstraints({advanced:[{torch:S.torch}]}); $('torch').setAttribute('aria-pressed', S.torch); } catch(e){ say('The light can’t be turned on here'); } };
+function stopAll(){
+  S.running=false;
+  if (video.srcObject){ video.srcObject.getTracks().forEach(t=>t.stop()); video.srcObject=null; }
+  if (S.source==='video') video.pause();
+  if (S.watch!=null) navigator.geolocation.clearWatch(S.watch); S.watch=null;
+  try{ S.wake?.release(); }catch(e){} S.wake=null; $('torch').hidden = true;
+  W.save(); $('goTxt').textContent='Start mapping'; $('go').classList.remove('on'); status();
+}
+$('go').onclick = async () => {
+  if (S.running){ stopAll(); say('Stopped. The map is saved on this phone.'); return; }
+  $('go').disabled = true; const ok = await startLive(); $('go').disabled = false;
+  if (ok) begin();
+};
+function begin(){
+  S.running=true; S.iter=0; $('intro').hidden=true;
+  $('goTxt').textContent='Stop mapping'; $('go').classList.add('on');
+  loop(); laneLoop();
+}
+$('vid').onclick = () => $('file').click();
+$('file').onchange = async () => {
+  const f = $('file').files[0]; if (!f) return;
+  if (S.running) stopAll();
+  await swapMap('video');
+  S.source='video'; S.pitch=set.tilt*D2R; S.roll=0; S.tiltOk=false; S.travel=0; S.travelOk=true;
+  const last = W.path[W.path.length-1]; S.start = last ? {e:last[0], n:last[1]+3} : {e:0,n:0};
+  S.pos = {e:S.start.e, n:S.start.n, alt:null}; S.vel={e:0,n:0}; S.fix={acc:0,t:Date.now()};
+  video.srcObject = null; video.src = URL.createObjectURL(f); video.loop=false;
+  video.onended = null; video.pause();
+  await new Promise(r => { if (video.readyState>=1) r(); else video.onloadedmetadata = r; });
+  S.vstep = 0.2; S.autoTilt = []; await seekTo(0);
+  say('Video mode: videos have no GPS, so the route is drawn as a straight line.', 5000);
+  begin(); $('file').value='';
+};
+async function swapMap(key){
+  if (W.key === key) return;
+  if (W.key) await W.save();
+  W.key = key; W.objs=[]; W.cells.clear(); W.lanes.clear(); W.path=[]; W.alts=[]; W.origin=null; W.rebucket();
+  await W.load(); W.dirty={cells:true,objs:true,path:true,terrain:true,lanes:true};
+}
+
+// ---------- the mapping loop (AI runs in a background worker, so the screen stays smooth) ----------
+function seekTo(t){ return new Promise(r => { const done = () => { video.removeEventListener('seeked', done); r(); }; video.addEventListener('seeked', done); video.currentTime = t; setTimeout(done, 3000); }); }
+// No tilt sensor (recorded video): estimate the tilt from where the far ground meets the horizon.
+function autoTilt(r, cam){
+  const {lab, W:MW, H:MH} = r, tops = [];
+  for (let x=0; x<MW; x+=2){ for (let y=0; y<MH; y++){ const c = V.CLASSES[lab[y*MW+x]]; if (c && c.kind==='ground'){ tops.push(y); break; } } }
+  if (tops.length < MW/8) return;
+  tops.sort((a,b)=>a-b);
+  const vh = (tops[Math.floor(tops.length*0.08)] + 0.5) * cam.vh/MH;      // far edge of the ground ≈ horizon
+  const p = Math.atan((cam.vh/2 - vh)/cam.f);
+  if (p < -0.35 || p > 0.8) return;
+  S.autoTilt.push(p); if (S.autoTilt.length > 12) S.autoTilt.shift();
+  const sorted = [...S.autoTilt].sort((a,b)=>a-b); S.pitch = sorted[sorted.length>>1];
+}
+function camModel(){ const vw=video.videoWidth, vh=video.videoHeight; return {vw, vh, f:(Math.max(vw,vh)/2)/Math.tan(set.fov*D2R/2)}; }
+function poseNow(){ return {h:set.hs[set.mode], pitch:S.pitch, roll:S.roll}; }
+function baseNow(){
+  if (S.source==='video'){ S.pos.e = S.start.e; S.pos.n = S.start.n + video.currentTime*(set.mode==='walk'?1.3:set.mode==='car'?11:8); W.addPath(S.pos.e, S.pos.n, null); return {e:S.pos.e, n:S.pos.n, hd:yaw()}; }
+  const p = predict(performance.now()); return {e:p.e, n:p.n, hd:camHeading()};
+}
+function toWorld(gp, base){ const s=Math.sin(base.hd), c=Math.cos(base.hd); return {e: base.e + gp.fwd*s + gp.right*c, n: base.n + gp.fwd*c - gp.right*s}; }
+const rgb = c => [c[0]/255, c[1]/255, c[2]/255];
+
+async function loop(){
+  if (!S.running) return;
+  if (video.readyState < 2 || !V.segOk){ setTimeout(loop, 150); return; }
+  const cam = camModel(), pose = poseNow(), base = baseNow(), canMap = !!S.fix;
+  const doDet = set.useDet && V.detOk && (S.iter++ % mode().det === 0);
+  try {
+    const detP = doDet ? (async()=>{ const t0=performance.now(); const d = await V.detect(video); S.detMs=performance.now()-t0; return d; })() : null;
+    const r = await V.segment(video, set.mode==='walk');
+    S.segMs = r.ms; S.frames++;
+    if (maskCv.width!==r.W){ maskCv.width=r.W; maskCv.height=r.H; }
+    maskG.putImageData(V.maskImage(r.lab, r.W, r.H), 0, 0);
+    if (S.source==='video' && set.tiltAuto!==false){ autoTilt(r, cam); pose.pitch = S.pitch; }
+    S.seg = r; S.segPose = {cam, pose, base};
+    S.marks = integrate(r, cam, pose, base, canMap);
+    if (detP) S.dets = integrateDet(await detP, cam, pose, base, canMap);
+    else if (!set.useDet) S.dets = [];
+  } catch(e){ console.error(e); say('AI error: '+e.message); }
+  if (S.frames % 20 === 0) W.save();
+  status();
+  if (S.source==='video'){
+    // recorded video: step through it frame by frame so nothing is skipped, however slow the phone
+    const next = video.currentTime + S.vstep;
+    if (next >= video.duration - 0.05){ stopAll(); say('Video mapped. Open the 3D map to see it.', 4000); return; }
+    await seekTo(next);
+  }
+  setTimeout(loop, 10);
+}
+// Lane lines run on their own faster timer in car mode, using the latest scene mask.
+function laneLoop(){
+  if (!S.running) return;
+  if (mode().lanes && video.readyState>=2 && S.seg){
+    const cam = camModel(), pose = poseNow(), base = baseNow();
+    const dots = V.lanes(video, S.seg, cam, pose, 28), pts = [];
+    if (S.fix){ const w = V.night.on ? 0.7 : 1;
+      for (const d of dots){ const p = toWorld(d.gp, base); W.voteLane(p.e, p.n, d.yellow, w/(1+d.gp.dist/10)); if (pts.length<120) pts.push([p.e,p.n,0.06, d.yellow?1:1, d.yellow?0.82:1, d.yellow?0.24:1]); } }
+    if (pts.length) M3.addPoints(pts);
+    S.laneDots = dots;
+  } else S.laneDots = [];
+  setTimeout(laneLoop, 140);
+}
+
+// Scene mask -> ground votes, object sightings and point-cloud points.
+function integrate(r, cam, pose, base, canMap){
+  const {lab, W:MW, H:MH} = r, sx = cam.vw/MW, sy = cam.vh/MH, marks = [], pts = [];
+  const night = r.night, wN = night ? 0.45 : 1, maxG = night ? Math.min(mode().maxG, 11) : mode().maxG;
+  if (canMap){
+    for (let y=1; y<MH; y+=2) for (let x=(y>>1)&1; x<MW; x+=2){
+      const c = V.CLASSES[lab[y*MW+x]]; if (!c || c.kind!=='ground') continue;
+      const gp = V.toGround((x+0.5)*sx, (y+0.5)*sy, cam, pose, maxG); if (!gp) continue;
+      const w = toWorld(gp, base), fillK = night && c.g!=='road' && c.g!=='sidewalk' ? 0.25 : 1; W.voteGround(w.e, w.n, c.g, wN*fillK/(1+gp.dist/4));
+      if ((x+y)%4===1) { const k = rgb(c.col), j = gp.dist*0.03; pts.push([w.e+(Math.random()-0.5)*j*4, w.n+(Math.random()-0.5)*j*4, 0.06, k[0]*0.55, k[1]*0.55, k[2]*0.55]); }
+    }
+  }
+  for (const b of V.blobs(lab, MW, MH)){
+    const u = (b.bx+0.5)*sx, v = (b.y1+1)*sy, wpx = (b.x1-b.x0+1)*sx;
+    let gp = null, w = 0, h = 0, hd = null, label = '', img = null;
+    if (b.o==='sign'){
+      const d = cam.f*0.6/wpx; if (d<1 || d>(night?18:28)) continue;
+      gp = V.atDistance(((b.x0+b.x1+1)/2)*sx, ((b.y0+b.y1+1)/2)*sy, d, cam, pose); label='Sign';
+      hd = base.hd + Math.PI;                                     // the sign faces you
+      if (wpx >= 26) img = V.snap(video, b.x0*sx, b.y0*sy, wpx, (b.y1-b.y0+1)*sy);
+    } else {
+      if (b.touchesBottom) continue;
+      gp = V.toGround(u, v, cam, pose, b.o==='house' ? mode().maxO+10 : mode().maxO); if (!gp) continue;
+      if (night && gp.dist > (b.o==='house'?25:15)) continue;
+      w = b.touchesSide ? 0 : wpx*gp.dist/cam.f;                  // cut off by the frame edge: width unknown
+      if (!b.touchesTop) h = V.heightAt(u, b.y0*sy, gp.dist, cam, pose);   // top out of frame: height unknown
+      // low "trees" are shrubs; short "poles" are utility boxes or bollards
+      if (b.o==='tree' && h>0 && h<2.2) b.o = 'shrub';
+      if ((b.o==='pole'||b.o==='light') && h>0 && h<1.8){ if (w>=0.35) b.o = 'box'; else h = 0; }   // thin short piece = pole partly hidden
+      if (b.o==='house' || b.o==='fence'){
+        const A = V.toGround((b.bl+0.5)*sx, v, cam, pose, 60), B = V.toGround((b.br+0.5)*sx, v, cam, pose, 60);
+        if (A && B){
+          const wa = toWorld(A, base), wb = toWorld(B, base);
+          w = Math.hypot(wb.e-wa.e, wb.n-wa.n);
+          let ne = -(wb.n-wa.n), nn = (wb.e-wa.e);
+          const me=(wa.e+wb.e)/2-base.e, mn=(wa.n+wb.n)/2-base.n; if (ne*me+nn*mn < 0){ ne=-ne; nn=-nn; }
+          hd = Math.atan2(ne, nn);
+          gp = {fwd:(A.fwd+B.fwd)/2, right:(A.right+B.right)/2, dist:(A.dist+B.dist)/2};
+        }
+        if (b.touchesSide && b.o==='house') w = Math.max(w, 8);
+      }
+      label = {tree:'Tree', shrub:'Shrub', box:'Utility box', house:'House', pole:'Pole', light:'Streetlight', fence:'Fence'}[b.o];
+    }
+    if (canMap){
+      const wp = toWorld(gp, base); W.sight(b.o, wp.e, wp.n, w, h, false, hd, wN, img, wpx);
+      // vertical point columns for the point cloud
+      const col = rgb(V.CLASSES[{tree:4,shrub:17,box:93,house:25,pole:93,light:87,sign:43,fence:32}[b.o]].col);
+      const n = b.o==='house' ? 40 : 14;
+      for (let i=0;i<n;i++){
+        const xx = b.x0 + Math.random()*(b.x1-b.x0+1), yy = b.y0 + Math.random()*(b.y1-b.y0+1);
+        if (lab[Math.min(MH-1,yy|0)*MW + Math.min(MW-1,xx|0)] !== lab[(b.y1)*MW + b.bx]) continue;
+        const q = V.atDistance(xx*sx, yy*sy, gp.dist, cam, pose), wq = toWorld(q, base);
+        pts.push([wq.e, wq.n, Math.max(0, q.up), col[0], col[1], col[2]]);
+      }
+    }
+    marks.push({u, v: b.o==='sign' ? (b.y1+1)*sy : v, x0:b.x0*sx, y0:b.y0*sy, x1:(b.x1+1)*sx, y1:(b.y1+1)*sy, text:`${label} · ${gp.dist.toFixed(1)} m`, o:b.o});
+  }
+  if (pts.length) M3.addPoints(pts);
+  return marks;
+}
+function integrateDet(dets, cam, pose, base, canMap){
+  const out = [], agents = [];
+  for (const d of dets){
+    const spec = V.DET[d.class], [x,y,w,h] = d.bbox; let gp = null;
+    if (spec.ground) gp = V.toGround(x+w/2, y+h, cam, pose, 60);
+    else { const dist = cam.f*spec.w/w; if (dist>1 && dist<40) gp = V.atDistance(x+w/2, y+h/2, dist, cam, pose); }
+    out.push({x,y,w,h, text: spec.label + (gp?` · ${gp.dist.toFixed(1)} m`:''), kind: spec.agent ? 'agent' : spec.o==='stop' ? 'stop' : 'obj'});
+    if (!gp || !canMap) continue;
+    const wp = toWorld(gp, base);
+    if (spec.agent){
+      // place the box centre a little behind the contact point
+      const depth = {car:2.2,truck:3.5,bus:5,person:0.3,bike:0.9}[spec.agent]||1, s=Math.sin(base.hd), c=Math.cos(base.hd);
+      agents.push({kind:spec.agent, e:wp.e+s*depth, n:wp.n+c*depth, hd:base.hd});
+    } else {
+      const img = (spec.o==='stop'||spec.o==='tlight') && w>=26 ? V.snap(video, x, y, w, h) : null;
+      W.sight(spec.o, wp.e, wp.n, 0, 0, false, base.hd+Math.PI, V.night.on?0.6:1, img, w);
+    }
+  }
+  if (agents.length) M3.setAgents(agents);
+  return out;
+}
+
+// ---------- camera view ----------
+function coverRect(){ const cw=cv.width, ch=cv.height, vw=video.videoWidth||16, vh=video.videoHeight||9; const s=Math.max(cw/vw, ch/vh); return {s, ox:(cw-vw*s)/2, oy:(ch-vh*s)/2}; }
+const COL = {tree:'#28e678', shrub:'#1e8c46', box:'#c0c8c4', house:'#78aaff', pole:'#ffd23c', light:'#fff08a', sign:'#ff5ac8', fence:'#c88cff'};
+let dpr = 1;
+function draw(t){
+  requestAnimationFrame(draw);
+  if ($('camSec').hidden) return;
+  dpr = Math.min(devicePixelRatio||1, 2);
+  const cw = Math.round(cv.clientWidth*dpr), ch = Math.round(cv.clientHeight*dpr);
+  if (cv.width!==cw || cv.height!==ch){ cv.width=cw; cv.height=ch; }
+  g.fillStyle='#000'; g.fillRect(0,0,cw,ch);
+  if (video.readyState < 2) return;
+  const R = coverRect(), X = u => R.ox+u*R.s, Y = v => R.oy+v*R.s, VW = video.videoWidth*R.s, VH = video.videoHeight*R.s;
+  // at night, show the brightened picture the AI is working from
+  if (V.night.on && canFilter){ g.filter = `brightness(${Math.min(3.2, Math.max(1.3, V.night.gain*0.9)).toFixed(2)}) contrast(1.1) saturate(0.55)`; }
+  g.drawImage(video, R.ox, R.oy, VW, VH); if (canFilter) g.filter = 'none';
+  const cam = camModel(), pose = poseNow();
+  if (S.seg && set.showSeg){ g.globalAlpha=0.45; g.imageSmoothingEnabled=true; g.drawImage(maskCv, R.ox, R.oy, VW, VH); g.globalAlpha=1; }
+  g.font = `600 ${Math.round(13*dpr)}px Archivo, system-ui, sans-serif`; g.lineJoin='round';
+  if (set.showGrid){
+    const hv = V.horizonV(cam, pose);
+    g.setLineDash([8*dpr,6*dpr]); g.strokeStyle='rgba(95,227,238,.85)'; g.lineWidth=1.5*dpr;
+    g.beginPath(); g.moveTo(0, Y(hv)); g.lineTo(cw, Y(hv)); g.stroke(); g.setLineDash([]);
+    g.strokeStyle='rgba(95,227,238,.5)'; g.lineWidth=1*dpr;
+    for (const d of (set.mode==='walk'?[2,5,10,15,20]:[5,10,20,30])){
+      g.beginPath(); let first=true, lab=null;
+      for (let r=-14; r<=14; r+=0.5){ const p=V.project(d, r, cam, pose); if(!p){first=true;continue;} if(first){g.moveTo(X(p.u),Y(p.v));first=false;} else g.lineTo(X(p.u),Y(p.v)); if(Math.abs(r)<0.01) lab=p; }
+      g.stroke(); if (lab && Y(lab.v)>0 && Y(lab.v)<ch) label(d+' m', X(lab.u)+6*dpr, Y(lab.v)-4*dpr, 'rgba(5,13,9,.75)', '#5fe3ee');
+    }
+    // sweeping scan line, for a sense of what is being processed
+    const sweep = (t/1600)%1, sv = hv + (cam.vh-hv)*sweep;
+    if (sv>0){ const gr = g.createLinearGradient(0, Y(sv)-24*dpr, 0, Y(sv)); gr.addColorStop(0,'rgba(95,227,238,0)'); gr.addColorStop(1,'rgba(95,227,238,.22)'); g.fillStyle=gr; g.fillRect(0, Y(sv)-24*dpr, cw, 24*dpr); }
+  }
+  for (const d of S.laneDots){ g.fillStyle = d.yellow ? '#ffd23c' : '#ffffff'; g.fillRect(X(d.u)-2*dpr, Y(d.v)-2*dpr, 4*dpr, 4*dpr); }
+  for (const m of S.marks){
+    const c = COL[m.o]||'#fff';
+    g.strokeStyle=c; g.lineWidth=2*dpr; corners(X(m.x0), Y(m.y0), (m.x1-m.x0)*R.s, (m.y1-m.y0)*R.s);
+    g.fillStyle=c; g.beginPath(); g.arc(X(m.u), Y(m.v), 5*dpr, 0, 7); g.fill();
+    label(m.text, X(m.x0)+2*dpr, Y(m.y0)-5*dpr, c, '#05100a');
+  }
+  for (const d of S.dets){
+    const c = d.kind==='stop' ? '#ff3b4a' : d.kind==='agent' ? '#b18cff' : '#ffffff';
+    g.strokeStyle=c; g.lineWidth=2.5*dpr; corners(X(d.x), Y(d.y), d.w*R.s, d.h*R.s);
+    label(d.text, X(d.x), Y(d.y)-6*dpr, c, d.kind==='stop'?'#fff':'#05100a');
+  }
+  $('camhud').innerHTML = S.running || S.frames ? `<span>AI</span> <b>${Math.round(S.segMs)} ms</b> <span>· objects</span> <b>${Math.round(S.detMs)} ms</b> <span>· tilt</span> <b>${Math.round(pose.pitch/D2R)}°</b> <span>· heading</span> <b>${Math.round(((camHeading()/D2R)%360+360)%360)}°</b>` : '';
+  $('nightBanner').hidden = !V.night.on || !S.running; $('nightChip').hidden = !V.night.on;
+}
+function corners(x, y, w, h){
+  const k = Math.min(14*dpr, w/3, h/3);
+  g.beginPath();
+  g.moveTo(x, y+k); g.lineTo(x, y); g.lineTo(x+k, y); g.moveTo(x+w-k, y); g.lineTo(x+w, y); g.lineTo(x+w, y+k);
+  g.moveTo(x+w, y+h-k); g.lineTo(x+w, y+h); g.lineTo(x+w-k, y+h); g.moveTo(x+k, y+h); g.lineTo(x, y+h); g.lineTo(x, y+h-k);
+  g.stroke();
+}
+function label(t, x, y, bg, fg){
+  const w=g.measureText(t).width+10*dpr, h=19*dpr;
+  x = Math.max(2, Math.min(cv.width-w-2, x)); y = Math.max(h+2, y);
+  g.fillStyle=bg; g.fillRect(x, y-h+4*dpr, w, h); g.fillStyle=fg; g.fillText(t, x+5*dpr, y);
+}
+
+// ---------- mini map (heading-up, 50 m around you) ----------
+const mini = $('mini'), mg = mini.getContext('2d');
+const GC = {road:'#3a4148', sidewalk:'#eef3f0', grass:'#3f9a4c', mulch:'#7a4c2c', rock:'#8d8b86', plants:'#1d7a3f'};
+const OC = {shrub:'#1e8c46', box:'#c0c8c4', tree:'#28e678', house:'#78aaff', pole:'#ffd23c', light:'#fff08a', sign:'#ff5ac8', stop:'#ff3b4a', hydrant:'#ff3b3b', mailbox:'#3d7bff', bench:'#b07a45', tlight:'#ff3b4a', fence:'#c88cff', meter:'#9aa5a0'};
+function drawMini(){
+  if ($('camSec').hidden) return;
+  const Wd = mini.width, R = 50, k = Wd/2/R, b = S.source ? baseNow() : {e:S.pos.e, n:S.pos.n};
+  const hd = travelHeading(), sn = Math.sin(hd), cs = Math.cos(hd);
+  const P = (e,n) => { const de=e-b.e, dn=n-b.n; return [Wd/2 + (de*cs - dn*sn)*k, Wd/2 - (de*sn + dn*cs)*k]; };
+  mg.fillStyle = '#06120c'; mg.fillRect(0,0,Wd,Wd);
+  mg.save(); mg.beginPath(); mg.arc(Wd/2, Wd/2, Wd/2, 0, 7); mg.clip();
+  const ci0 = Math.floor((b.e-R)/W.CELL), ci1 = Math.floor((b.e+R)/W.CELL), cj0 = Math.floor((b.n-R)/W.CELL), cj1 = Math.floor((b.n+R)/W.CELL), sz = W.CELL*k*2+0.5;
+  for (let i=ci0;i<=ci1;i+=2) for (let j=cj0;j<=cj1;j+=2){
+    const v = W.cells.get(i+','+j); if (!v) continue; const t = W.cellType(v); if (!t) continue;
+    const [x,y] = P((i+0.5)*W.CELL, (j+0.5)*W.CELL); mg.fillStyle = GC[t]; mg.fillRect(x-sz/2, y-sz/2, sz, sz);
+  }
+  for (const [key,v] of W.lanes){ const t=W.laneType(v); if(!t) continue; const [i,j]=key.split(',').map(Number), e=i*W.LANE, n=j*W.LANE; if (Math.abs(e-b.e)>R||Math.abs(n-b.n)>R) continue; const [x,y]=P(e,n); mg.fillStyle=t==='yellow'?'#ffd23c':'#fff'; mg.fillRect(x-1,y-1,2,2); }
+  mg.strokeStyle='#5fe3ee'; mg.lineWidth=2; mg.beginPath();
+  W.path.slice(-200).forEach((p,i)=>{ const [x,y]=P(p[0],p[1]); i?mg.lineTo(x,y):mg.moveTo(x,y); }); mg.stroke();
+  for (const ob of W.real()){ if (Math.abs(ob.e-b.e)>R||Math.abs(ob.n-b.n)>R) continue; const [x,y]=P(ob.e,ob.n); mg.fillStyle=OC[ob.o]||'#fff'; mg.beginPath(); mg.arc(x,y,ob.o==='house'?5:3,0,7); mg.fill(); }
+  mg.restore();
+  mg.fillStyle='#5fe3ee'; mg.beginPath(); mg.moveTo(Wd/2, Wd/2-10); mg.lineTo(Wd/2+7, Wd/2+8); mg.lineTo(Wd/2, Wd/2+4); mg.lineTo(Wd/2-7, Wd/2+8); mg.closePath(); mg.fill();
+  if (set.mode==='side'){ const a = yaw(); mg.strokeStyle='rgba(95,227,238,.6)'; mg.beginPath(); mg.moveTo(Wd/2,Wd/2); mg.lineTo(Wd/2+Math.sin(a)*40, Wd/2-Math.cos(a)*40); mg.stroke(); }
+}
+setInterval(drawMini, 450);
+
+// ---------- tap to tag ----------
+const TAGS = [['mailbox','Mailbox'],['tree','Tree'],['sign','Sign'],['stop','Stop sign'],['hydrant','Hydrant'],['pole','Pole'],['bench','Bench']];
+let tagAt = null;
+cv.addEventListener('click', ev => {
+  const menu = $('tagmenu');
+  if (menu.classList.contains('show')){ menu.classList.remove('show'); return; }
+  if (video.readyState<2) return;
+  const R = coverRect(), rect = cv.getBoundingClientRect();
+  const u = ((ev.clientX-rect.left)*dpr - R.ox)/R.s, v = ((ev.clientY-rect.top)*dpr - R.oy)/R.s;
+  const gp = V.toGround(u, v, camModel(), poseNow(), 40);
+  if (!gp){ say('Tap where the object meets the ground'); return; }
+  if (!S.fix){ say('Waiting for GPS before tagging'); return; }
+  tagAt = toWorld(gp, baseNow());
+  menu.innerHTML = TAGS.map(([k,n])=>`<button data-k="${k}">${n}</button>`).join('') + `<button data-k="">Cancel</button>`;
+  const sec = $('camSec').getBoundingClientRect();
+  menu.style.left = Math.max(8, Math.min(sec.width-248, ev.clientX-sec.left-120))+'px';
+  menu.style.top = Math.max(56, Math.min(sec.height-160, ev.clientY-sec.top+12))+'px';
+  menu.classList.add('show');
+});
+$('tagmenu').addEventListener('click', ev => {
+  const k = ev.target.dataset?.k; if (k===undefined) return;
+  ev.stopPropagation(); $('tagmenu').classList.remove('show');
+  if (k && tagAt){ W.sight(k, tagAt.e, tagAt.n, 0, 0, true); W.save(); say(TAGS.find(t=>t[0]===k)[1]+' added to the map'); }
+});
+
+// ---------- signs: snapshots, read by Claude where available ----------
+let sample = null;
+const signObjs = () => W.real().filter(o => (o.o==='sign'||o.o==='stop'||o.o==='tlight') && o.img);
+function renderSigns(){
+  const L = signObjs();
+  $('signs').replaceChildren(...L.map(o => { const f=document.createElement('figure'), im=document.createElement('img'), c=document.createElement('figcaption'), b=document.createElement('b');
+    im.src=o.img; im.alt=''; b.textContent = o.label || (o.o==='stop'?'Stop sign':'Not read yet'); c.append(b, o.text ? o.text : ''); f.append(im,c); return f; }));
+  if (!L.length) $('signs').textContent = 'No sign snapshots yet. Signs get a snapshot once they are close enough to read.';
+  $('runId').hidden = !sample || !L.length;
+  $('signNote').textContent = sample ? 'Claude reads each sign snapshot, including street names, highway mile markers and route shields.' : 'Sign reading by Claude works when this app is opened inside Claude. Save a backup here and load it there to read these signs.';
+}
+$('idSigns').onclick = () => { renderSigns(); $('signDlg').showModal(); };
+$('runId').onclick = async e => {
+  e.preventDefault(); if (!sample) return;
+  const L = signObjs().filter(o=>!o.label || o.label==='Sign'); if (!L.length){ say('All signs are already read'); return; }
+  $('runId').disabled = true; $('runId').textContent = 'Reading…';
+  try {
+    for (let i=0;i<L.length;i+=6){
+      const batch = L.slice(i,i+6), blobs = await Promise.all(batch.map(o=>fetch(o.img).then(r=>r.blob()).catch(()=>null)));
+      const res = await sample.json(`You are reading road sign snapshots from a street-mapping app (US roads). There are ${batch.length} images, in order. For each, return an object {"i": index from 0, "category": one of "regulatory","warning","guide","street name","highway marker","traffic light","not a sign", "name": short common name such as "Stop", "Speed limit 35", "Mile marker 182", "I-25 shield", "No parking", "Main St", "text": any readable text or ""}. Reply with only a JSON array.`, {images: blobs.filter(Boolean), modelTier:'quick'});
+      for (const r of (Array.isArray(res)?res:[])){ const o = batch[r.i]; if (!o) continue;
+        if (r.category==='not a sign'){ o.label='Not a sign'; o.c = 0; continue; }
+        o.cat = String(r.category||''); o.label = String(r.name||'Sign').slice(0,40); o.text = String(r.text||'').slice(0,80); }
+    }
+    W.dirty.objs = true; M3.refreshObjs(); await W.save(); renderSigns(); say('Signs read');
+  } catch(err){ say(err?.code==='not_granted' ? 'Claude access was not allowed' : 'Couldn’t read the signs right now'); }
+  $('runId').disabled = false; $('runId').textContent = 'Identify with Claude';
+};
+
+// ---------- status + counts ----------
+function status(){
+  const real = W.real(), live = S.source==='live';
+  $('gpsChip').className = 'chip ' + (S.source==='video' ? '' : S.fix && Date.now()-S.fix.t < 5000 ? 'ok' : S.running ? 'wait' : '');
+  $('gpsTxt').textContent = S.source==='video' ? 'Video' : !S.running ? 'GPS' : !S.fix ? 'Finding GPS' :
+    set.mode==='walk' ? `±${Math.round(S.fix.acc)} m` : `${Math.round(S.speed*2.237)} mph`;
+  const b = S.source ? baseNow() : S.pos; M3.setPose(b.e, b.n, travelHeading());
+  if (M3.visible) renderCounts();
+  $('idSigns').hidden = !signObjs().length;
+}
+setInterval(() => { if (S.running) { const b = baseNow(); M3.setPose(b.e, b.n, travelHeading()); } }, 50);
+let lastCounts = 0;
+function renderCounts(force){
+  const now = performance.now(); if (!force && now-lastCounts < 1200) return; lastCounts = now;
+  const area = {}; for (const v of W.cells.values()){ const t=W.cellType(v); if(t) area[t]=(area[t]||0)+W.CELL*W.CELL; }
+  const n = {}; for (const ob of W.real()) n[ob.o]=(n[ob.o]||0)+1;
+  let len=0; for (let i=1;i<W.path.length;i++) len+=Math.hypot(W.path[i][0]-W.path[i-1][0], W.path[i][1]-W.path[i-1][1]);
+  let lw=0, ly=0; for (const v of W.lanes.values()){ const t=W.laneType(v); if(t==='white') lw++; else if(t==='yellow') ly++; }
+  const meds = W.medians, total = Object.values(n).reduce((a,b)=>a+b,0);
+  $('sumTxt').textContent = `${len>=1000?(len/1000).toFixed(2)+' km':Math.round(len)+' m'} · ${total} objects`;
+  const rows = [['h','Ground']].concat(W.GTYPES.filter(t=>area[t]).map(t=>[W.GNAME[t], fmtArea(area[t])]))
+    .concat(lw||ly ? [['Lane lines', `${Math.round(lw*W.LANE*2)} m white · ${Math.round(ly*W.LANE*2)} m yellow`]] : [])
+    .concat(meds.length ? [['h','Medians']].concat(meds.slice(0,6).map(m=>[(m.round?'Circle island':'Median')+` · ${Math.round(m.area)} m²`, m.fills.join(' + ')+(m.trees?` · ${m.trees} trees`:'')])) : [])
+    .concat([['h','Objects']]).concat(Object.keys(W.OBJ).filter(k=>n[k]).map(k=>[W.OBJ[k].name, n[k]]))
+    .concat([['Topography', S.source==='video' ? 'off for videos' : {on:'loaded', off:'unavailable here', loading:W.origin?'loading':'after GPS'}[W.demStatus()]]]);
+  $('counts').innerHTML = rows.map(([a,b])=> a==='h' ? `<span class="h">${b}</span>` : `<span>${a}</span><b>${b}</b>`).join('');
+}
+
+// ---------- boot ----------
+addEventListener('visibilitychange', () => { if (document.hidden) W.save(); });
+if (innerWidth < 700) $('panel').open = false;
+M3.init($('mapv')); M3.setExag(set.exag); applyMode(); applyNight();
+requestAnimationFrame(draw);
+(async () => {
+  W.key = 'walk'; await W.load();
+  if (W.path.length){ const l=W.path[W.path.length-1]; S.pos.e=l[0]; S.pos.n=l[1]; }
+  status(); renderCounts(true);
+  window.claude?.use?.('sample').then(async s => { if (s && (await s.limits?.())?.images) { sample = s; } status(); }).catch(()=>{});
+  await V.load((t, f) => { $('load').textContent = t; if (f!=null) $('loadBar').style.width = Math.round(f*100)+'%'; });
+  $('loadBar').style.width = '100%';
+  $('load').textContent = V.segOk ? 'Ready. Press Start mapping.' : 'The scene AI could not load on this device. Details: ' + (V.segErr||'unknown error');
+  $('go').disabled = !V.segOk;
+})();
+}

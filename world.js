@@ -1,0 +1,213 @@
+// World: the map being built. Local coordinates are meters east (e) and north (n) of the first GPS fix.
+{
+const CELL = 0.5;                       // ground grid cell size, meters
+const LANE = 0.2;                       // lane-line cell size, meters
+const GTYPES = ['road','sidewalk','grass','mulch','rock','plants'];
+const GCOL = {road:0x3a3f45, sidewalk:0xeef2ef, grass:0x4fc25a, mulch:0x8a5a36, rock:0x9c9a94, plants:0x1f8a48};
+const GNAME = {road:'Road', sidewalk:'Sidewalk', grass:'Grass', mulch:'Mulch / dirt', rock:'Rock', plants:'Plants'};
+// Objects: merge radius (m) and how many sightings before it counts as real.
+const OBJ = {
+  tree:   {r:2.2, need:3, name:'Trees'},
+  house:  {r:7,   need:3, name:'Houses'},
+  pole:   {r:1.2, need:3, name:'Poles'},
+  light:  {r:1.5, need:3, name:'Streetlights'},
+  sign:   {r:1.6, need:3, name:'Signs'},
+  fence:  {r:2.5, need:4, name:'Fences'},
+  stop:   {r:2,   need:2, name:'Stop signs'},
+  hydrant:{r:1.2, need:2, name:'Hydrants'},
+  bench:  {r:1.5, need:2, name:'Benches'},
+  tlight: {r:2,   need:2, name:'Traffic lights'},
+  meter:  {r:1,   need:2, name:'Parking meters'},
+  mailbox:{r:1,   need:1, name:'Mailboxes'},
+  shrub:  {r:1.5, need:3, name:'Shrubs'},
+  box:    {r:1.2, need:3, name:'Utility boxes'},
+};
+
+const W = {CELL, LANE, GTYPES, GCOL, GNAME, OBJ,
+  origin:null,          // {lat, lon}
+  cells:new Map(),      // "i,j" -> Float32Array(GTYPES.length) of votes
+  lanes:new Map(),      // "i,j" (LANE m cells) -> [white votes, yellow votes]
+  medians:[],           // found by W.findMedians()
+  objs:[],              // {id,o,e,n,w,h,c(count),t(last seen ms),manual}
+  path:[],              // [e,n,alt|null,t]
+  alts:[],              // own elevation samples [e,n,alt]
+  dirty:{cells:true, objs:true, path:true, terrain:true, lanes:true},
+  nextId:1,
+};
+
+W.toLocal = (lat, lon) => {
+  if (!W.origin) W.origin = {lat, lon};
+  const k = Math.cos(W.origin.lat*Math.PI/180);
+  return {e:(lon-W.origin.lon)*111320*k, n:(lat-W.origin.lat)*110540};
+};
+W.toLatLon = (e, n) => {
+  const k = Math.cos(W.origin.lat*Math.PI/180);
+  return {lat: W.origin.lat + n/110540, lon: W.origin.lon + e/(111320*k)};
+};
+
+// Ground votes
+W.voteGround = (e, n, g, wgt) => {
+  const gi = GTYPES.indexOf(g); if (gi<0) return;
+  const key = Math.floor(e/CELL)+','+Math.floor(n/CELL);
+  let v = W.cells.get(key); if(!v){ v=new Float32Array(GTYPES.length); W.cells.set(key,v); }
+  v[gi] += wgt; W.dirty.cells = true;
+};
+W.cellType = (v) => { let b=-1,bi=-1,s=0; for(let i=0;i<v.length;i++){s+=v[i]; if(v[i]>b){b=v[i];bi=i;}} return s>=1.2? GTYPES[bi] : null; };
+
+W.voteLane = (e, n, yellow, wgt) => {
+  const key = Math.floor(e/LANE)+','+Math.floor(n/LANE);
+  let v = W.lanes.get(key); if(!v){ v=[0,0]; W.lanes.set(key,v); }
+  v[yellow?1:0] += wgt; W.dirty.lanes = true;
+};
+W.laneType = v => (v[0]+v[1] >= 1.5) ? (v[1] > v[0]*0.6 ? 'yellow' : 'white') : null;
+
+// Object sightings: merge into the nearest existing object of the same kind.
+W.sight = (o, e, n, w, h, manual, hd, wgt=1, img=null, imgSize=0) => {
+  const spec = OBJ[o]; let best=null, bd=spec.r;
+  for (const ob of W.objs){ if(ob.o!==o) continue; const d=Math.hypot(ob.e-e, ob.n-n); if(d<bd){bd=d;best=ob;} }
+  const now = Date.now();
+  if (best){
+    const k = 1/Math.min(best.c+1, 12);
+    best.e += (e-best.e)*k; best.n += (n-best.n)*k;
+    if(w) best.w = best.w? best.w+(w-best.w)*k : w;
+    if(h) best.h = best.h? best.h+(h-best.h)*k : h;
+    best.c+=wgt; best.t=now; if(img && imgSize>(best.imgSize||0)){ best.img=img; best.imgSize=imgSize; } if(manual) best.manual=true; if(hd!=null&&best.hd==null) best.hd=hd;
+  } else W.objs.push({id:W.nextId++, o, e, n, w:w||0, h:h||0, c: manual?99:wgt, t:now, manual:!!manual, hd: hd??null, img, imgSize});
+  W.dirty.objs = true;
+};
+W.real = () => W.objs.filter(ob => ob.c >= OBJ[ob.o].need);
+
+// Medians: islands of grass / mulch / rock / plants mostly surrounded by road.
+W.findMedians = () => {
+  const fill = new Map(), road = new Set();
+  for (const [k,v] of W.cells){ const t=W.cellType(v); if(!t) continue; if(t==='road') road.add(k); else if(t!=='sidewalk') fill.set(k,t); }
+  const seen = new Set(), out = [];
+  for (const k0 of fill.keys()){
+    if (seen.has(k0)) continue;
+    const q=[k0], comp=[]; seen.add(k0); let edgeRoad=0, edgeOther=0, edgeWalk=0;
+    while (q.length){
+      const k=q.pop(); comp.push(k); const [i,j]=k.split(',').map(Number);
+      for (const [a,b] of [[1,0],[-1,0],[0,1],[0,-1]]){
+        const nk=(i+a)+','+(j+b);
+        if (fill.has(nk)){ if(!seen.has(nk)){ seen.add(nk); q.push(nk); } }
+        else if (road.has(nk)) edgeRoad++; else { edgeOther++; const nv=W.cells.get(nk); if (nv && W.cellType(nv)==='sidewalk') edgeWalk++; }
+      }
+    }
+    const edges = edgeRoad+edgeOther;
+    if (comp.length < 24 || edgeRoad < edges*0.6 || edgeWalk > edges*0.1) continue;   // a median sits in the road, not beside a sidewalk
+    const mix = {}; let se=0, sn=0, mi=1e9, Mi=-1e9, mj=1e9, Mj=-1e9;
+    for (const k of comp){ const t=fill.get(k); mix[t]=(mix[t]||0)+1; const [i,j]=k.split(',').map(Number); se+=i; sn+=j; mi=Math.min(mi,i); Mi=Math.max(Mi,i); mj=Math.min(mj,j); Mj=Math.max(Mj,j); }
+    const wI=Mi-mi+1, wJ=Mj-mj+1, ratio=Math.min(wI,wJ)/Math.max(wI,wJ), full=comp.length/(wI*wJ);
+    const fills = Object.entries(mix).sort((a,b)=>b[1]-a[1]).filter(([,c])=>c>=comp.length*0.15).map(([t])=>t);
+    const e=(se/comp.length+0.5)*CELL, n=(sn/comp.length+0.5)*CELL;
+    const trees = W.real().filter(o=>o.o==='tree' && o.e>=mi*CELL-1 && o.e<=(Mi+1)*CELL+1 && o.n>=mj*CELL-1 && o.n<=(Mj+1)*CELL+1).length;
+    out.push({e, n, area: comp.length*CELL*CELL, fills, trees, round: ratio>0.7 && full>0.6 && comp.length>60, cells: comp});
+  }
+  W.medians = out; return out;
+};
+
+W.addPath = (e, n, alt) => {
+  const last = W.path[W.path.length-1];
+  if (last && Math.hypot(last[0]-e, last[1]-n) < 0.8) return;
+  W.path.push([e, n, alt, Date.now()]); W.dirty.path = true;
+  if (alt!=null){ const s=[e,n,alt]; W.alts.push(s); bucket(s); if (W.alts.length%5===0) W.dirty.terrain = true; }
+};
+
+// ---- Topography (AWS Terrain Tiles, Terrarium encoding) ----
+const Z = 15, tiles = new Map(); let demOk = null;
+W.demStatus = () => demOk===null ? 'loading' : demOk ? 'on' : 'off';
+function tileXY(lat, lon){ const n=2**Z; const x=(lon+180)/360*n; const r=lat*Math.PI/180; const y=(1-Math.log(Math.tan(r)+1/Math.cos(r))/Math.PI)/2*n; return {x,y}; }
+W.ensureDEM = (lat, lon) => {
+  const {x,y} = tileXY(lat,lon);
+  for (let dx=-1;dx<=1;dx++) for(let dy=-1;dy<=1;dy++){
+    const tx=Math.floor(x)+dx, ty=Math.floor(y)+dy, key=tx+'/'+ty;
+    if (tiles.has(key)) continue; tiles.set(key, null);
+    const img = new Image(); img.crossOrigin='anonymous';
+    img.onload = () => {
+      try{
+        const c=document.createElement('canvas'); c.width=c.height=256; const g=c.getContext('2d',{willReadFrequently:true});
+        g.drawImage(img,0,0); const d=g.getImageData(0,0,256,256).data, h=new Float32Array(65536);
+        for(let i=0;i<65536;i++) h[i]=d[i*4]*256+d[i*4+1]+d[i*4+2]/256-32768;
+        tiles.set(key,h); demOk=true; W.dirty.terrain=true;
+      }catch(e){ demOk = demOk||false; }
+    };
+    img.onerror = () => { if(demOk===null) demOk=false; };
+    img.src = `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${Z}/${tx}/${ty}.png`;
+  }
+};
+function demAt(lat, lon){
+  const {x,y} = tileXY(lat,lon), tx=Math.floor(x), ty=Math.floor(y), h=tiles.get(tx+'/'+ty);
+  if(!h) return null;
+  const px=(x-tx)*256-0.5, py=(y-ty)*256-0.5, x0=Math.max(0,Math.min(254,Math.floor(px))), y0=Math.max(0,Math.min(254,Math.floor(py)));
+  const fx=Math.min(1,Math.max(0,px-x0)), fy=Math.min(1,Math.max(0,py-y0)), i=y0*256+x0;
+  return h[i]*(1-fx)*(1-fy)+h[i+1]*fx*(1-fy)+h[i+256]*(1-fx)*fy+h[i+257]*fx*fy;
+}
+// Elevation at a local point: topography, nudged toward your own measurements nearby.
+let offset = null, base0 = null;
+const altGrid = new Map();
+function bucket(s){ const k=Math.floor(s[0]/20)+','+Math.floor(s[1]/20); let L=altGrid.get(k); if(!L){L=[];altGrid.set(k,L);} L.push(s); }
+W.rebucket = () => { altGrid.clear(); for (const s of W.alts) bucket(s); };
+W.prepElevation = () => {
+  // offset between your GPS altitude and the topography (different reference heights)
+  const diffs=[];
+  if (W.origin) for (let i=0;i<W.alts.length;i+=Math.max(1,Math.floor(W.alts.length/300))){ const [e,n,a]=W.alts[i]; const ll=W.toLatLon(e,n), d=demAt(ll.lat,ll.lon); if(d!=null) diffs.push(a-d); }
+  diffs.sort((a,b)=>a-b); offset = diffs.length ? diffs[diffs.length>>1] : null;
+  base0 = null; base0 = W.elev(0,0,true);
+};
+W.elev = (e, n, raw) => {
+  if (!W.origin) return 0;
+  const ll = W.toLatLon(e,n), d = demAt(ll.lat, ll.lon);
+  // own samples within ~40 m, inverse-distance weighted (looked up through 20 m buckets)
+  let sw=0, sv=0; const bi=Math.floor(e/20), bj=Math.floor(n/20);
+  for (let a=-2;a<=2;a++) for (let b=-2;b<=2;b++){
+    const L = altGrid.get((bi+a)+','+(bj+b)); if (!L) continue;
+    for (let i=Math.max(0,L.length-60); i<L.length; i++){
+      const s=L[i], dd=Math.hypot(s[0]-e, s[1]-n); if(dd>40) continue;
+      const w=1/(1+dd*dd/25); sw+=w;
+      sv+= w*(d!=null && offset!=null ? Math.max(-3, Math.min(3, s[2]-offset-d)) : s[2]);
+    }
+  }
+  let h;
+  if (d!=null){ h = d + (sw? sv/sw * Math.min(1, sw) : 0); }
+  else if (sw){ h = sv/sw; }
+  else h = base0 ?? 0;
+  return raw ? h : h - (base0 ?? h);
+};
+
+// ---- Save / load (IndexedDB on this device) ----
+const DB='street-mapper', ST='map';
+function idb(){ return new Promise((res,rej)=>{ const r=indexedDB.open(DB,1); r.onupgradeneeded=()=>r.result.createObjectStore(ST); r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error); }); }
+W.serialize = () => ({v:1, lanes:[...W.lanes].map(([k,v])=>[k,[Math.round(v[0]*10)/10,Math.round(v[1]*10)/10]]), origin:W.origin, nextId:W.nextId, objs:W.objs, path:W.path, alts:W.alts,
+  cells:[...W.cells].map(([k,v])=>[k, Array.from(v, x=>Math.round(x*10)/10)])});
+W.save = async () => { try{ const db=await idb(); await new Promise((res,rej)=>{const tx=db.transaction(ST,'readwrite'); tx.objectStore(ST).put(W.serialize(),W.key||'walk'); tx.oncomplete=res; tx.onerror=()=>rej(tx.error);}); }catch(e){} };
+W.restore = (d) => {
+    W.origin=d.origin; W.nextId=d.nextId||1; W.objs=d.objs||[]; W.path=d.path||[]; W.alts=d.alts||[];
+    W.cells=new Map((d.cells||[]).map(([k,v])=>[k,Float32Array.from(v)])); W.lanes=new Map(d.lanes||[]);
+    W.dirty={cells:true,objs:true,path:true,terrain:true,lanes:true}; W.rebucket();
+};
+W.load = async () => {
+  try{
+    const db=await idb(); const d=await new Promise((res,rej)=>{const r=db.transaction(ST).objectStore(ST).get(W.key||'walk'); r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error);});
+    if(!d||d.v!==1) return false;
+    W.origin=d.origin; W.nextId=d.nextId||1; W.objs=d.objs||[]; W.path=d.path||[]; W.alts=d.alts||[];
+    W.restore(d); return true;
+  }catch(e){ return false; }
+};
+W.clear = () => { W.origin=null; W.cells.clear(); W.lanes.clear(); W.medians=[]; W.objs=[]; W.path=[]; W.alts=[]; altGrid.clear(); W.nextId=1; offset=null; base0=null; W.dirty={cells:true,objs:true,path:true,terrain:true,lanes:true}; W.save(); };
+
+// GeoJSON export with real latitude/longitude.
+W.geojson = () => {
+  const F=[];
+  if(!W.origin) return {type:'FeatureCollection',features:F};
+  const ll=(e,n)=>{const p=W.toLatLon(e,n);return [+p.lon.toFixed(7),+p.lat.toFixed(7)];};
+  if (W.path.length>1) F.push({type:'Feature',properties:{kind:'walk path'},geometry:{type:'LineString',coordinates:W.path.map(p=>ll(p[0],p[1]))}});
+  for (const m of W.findMedians()) F.push({type:'Feature',properties:{kind:'median', fill:m.fills.join(' + '), area_m2:Math.round(m.area), trees:m.trees, island_circle:m.round},geometry:{type:'Point',coordinates:ll(m.e,m.n)}});
+  for (const [k,v] of W.lanes){ const t=W.laneType(v); if(!t) continue; const [i,j]=k.split(',').map(Number); F.push({type:'Feature',properties:{kind:'lane line',color:t},geometry:{type:'Point',coordinates:ll((i+.5)*LANE,(j+.5)*LANE)}}); }
+  for (const ob of W.real()) F.push({type:'Feature',properties:{kind:ob.o, name:ob.label||null, text:ob.text||null, width_m:+(+ob.w).toFixed(2), height_m:+(+ob.h).toFixed(2), sightings:ob.c, tagged_by_hand:ob.manual},geometry:{type:'Point',coordinates:ll(ob.e,ob.n)}});
+  for (const [k,v] of W.cells){ const t=W.cellType(v); if(!t) continue; const [i,j]=k.split(',').map(Number);
+    F.push({type:'Feature',properties:{kind:'ground',surface:t},geometry:{type:'Polygon',coordinates:[[ll(i*CELL,j*CELL),ll((i+1)*CELL,j*CELL),ll((i+1)*CELL,(j+1)*CELL),ll(i*CELL,(j+1)*CELL),ll(i*CELL,j*CELL)]]}}); }
+  return {type:'FeatureCollection',features:F};
+};
+
+window.World = W;
+}

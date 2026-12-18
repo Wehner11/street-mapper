@@ -1,0 +1,383 @@
+// Map3D: the dark HD-map view. three.js axes: x = east, y = up, z = -north.
+{
+const W = World;
+const M = {exag: 2, follow: true, top: false, visible: false, mode: 'walk', onFree: null};
+let renderer, scene, cam, ctl, el;
+let terrain, groundTex, gctx, gcan, ccan, cctx, sky, pts, agentsG, pathMesh, walker, carIcon, walkIcon, ring, objGroup, labelGroup, medGroup;
+const TER = {size: 360, step: 3, cx: 0, cn: 0, res: 0.25};
+const UP = (e,n) => W.elev(e,n) * M.exag;
+const pos = {e:0, n:0, hd:0};
+const COL = {road:'#465059', sidewalk:'#e9f1ee', grass:'#3f9a4c', mulch:'#7a4c2c', rock:'#8d8b86', plants:'#1d7a3f'};
+
+// ---- terrain shader: height-tinted green ground, contour lines, a fine grid, and the painted map layer ----
+const terrainMat = () => new THREE.ShaderMaterial({
+  extensions:{derivatives:true},
+  uniforms:{ uTex:{value:null}, uL:{value:Array.from({length:24},()=>new THREE.Vector3(0,0,0))}, uOrigin:{value:new THREE.Vector2()}, uSize:{value:TER.size}, uExag:{value:2},
+    uLo:{value:0}, uHi:{value:1}, uFog:{value:new THREE.Color(0x030b07)}, uCam:{value:new THREE.Vector3()}, uTime:{value:0}, uMe:{value:new THREE.Vector2()} },
+  vertexShader:`
+    varying vec3 vW;
+    void main(){ vW = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+  fragmentShader:`
+    uniform sampler2D uTex; uniform vec3 uL[24]; uniform vec2 uOrigin; uniform float uSize, uExag, uLo, uHi, uTime; uniform vec3 uFog, uCam; uniform vec2 uMe;
+    varying vec3 vW;
+    float line(float v, float w){ float fw = fwidth(v); if (fw < 1e-5) return 0.0; float d = abs(fract(v-0.5)-0.5)/fw; return 1.0 - clamp(d/w, 0.0, 1.0); }
+    void main(){
+      float hm = vW.y / uExag;                       // height in meters
+      float k = clamp((vW.y-uLo)/max(uHi-uLo,0.001), 0.0, 1.0);
+      vec3 col = mix(vec3(0.012,0.05,0.03), vec3(0.05,0.2,0.1), k);
+      vec3 n = normalize(cross(dFdx(vW), dFdy(vW)));
+      float lit = 0.55 + 0.45*max(dot(n, normalize(vec3(-0.4,0.8,0.3))), 0.0);
+      col *= lit;
+      // grid every 3 m, stronger every 30 m
+      float g1 = max(line(vW.x/3.0,1.0), line(vW.z/3.0,1.0));
+      float g2 = max(line(vW.x/30.0,1.2), line(vW.z/30.0,1.2));
+      col += vec3(0.1,0.45,0.25)*g1*0.16 + vec3(0.2,0.8,0.45)*g2*0.18;
+      // contour lines every 1 m of height, brighter every 5 m
+      float c1 = line(hm, 1.0), c5 = line(hm/5.0, 1.4);
+      col += vec3(0.25,0.95,0.55)*(c1*0.22 + c5*0.45);
+      // painted map layer (sidewalks, road, fills, lane lines)
+      vec2 uv = vec2((vW.x-uOrigin.x)/uSize + 0.5, (-vW.z-uOrigin.y)/uSize + 0.5);
+      if (uv.x>0.0 && uv.x<1.0 && uv.y>0.0 && uv.y<1.0){ vec4 t = texture2D(uTex, uv); col = mix(col, t.rgb, t.a); }
+      // warm pools of light under streetlights
+      vec2 wp = vec2(vW.x, -vW.z);
+      for (int i=0;i<24;i++){ if (uL[i].z <= 0.0) continue; float dl = distance(wp, uL[i].xy); col += vec3(1.0,0.78,0.45) * uL[i].z * 0.13 * exp(-dl*dl/22.0); }
+      // soft glow around you
+      float dm = length(vec2(vW.x, -vW.z) - uMe);
+      col += vec3(0.2,0.8,0.9) * 0.05 * (1.0-smoothstep(0.0, 10.0, dm));
+      float pulse = fract(uTime*0.5);
+      col += vec3(0.3,0.9,1.0) * 0.22 * (1.0-pulse) * (1.0 - smoothstep(0.0, 0.6, abs(dm - pulse*18.0)));
+      float f = smoothstep(110.0, 230.0, distance(vW, uCam));
+      gl_FragColor = vec4(mix(col, uFog, f), 1.0);
+    }`
+});
+
+M.init = (container) => {
+  el = container;
+  renderer = new THREE.WebGLRenderer({antialias:true, alpha:true});
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  renderer.setClearColor(0x000000, 0);
+  el.appendChild(renderer.domElement);
+  scene = new THREE.Scene();
+  scene.fog = new THREE.Fog(0x030b07, 110, 240);
+  cam = new THREE.PerspectiveCamera(50, 1, 0.1, 2000);
+  cam.position.set(-20, 24, 30);
+  ctl = new THREE.OrbitControls(cam, renderer.domElement);
+  ctl.enableDamping = true; ctl.maxPolarAngle = Math.PI*0.48; ctl.minDistance = 4; ctl.maxDistance = 500;
+  scene.add(new THREE.HemisphereLight(0xd8fff0, 0x06140c, 0.85));
+  const sun = new THREE.DirectionalLight(0xffffff, 0.65); sun.position.set(-60, 120, 40); scene.add(sun);
+
+  // sky dome with a horizon glow and stars
+  sky = new THREE.Mesh(new THREE.SphereGeometry(900, 32, 16), new THREE.ShaderMaterial({side:THREE.BackSide, depthWrite:false, fog:false,
+    vertexShader:`varying vec3 vP; void main(){ vP = normalize(position); gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
+    fragmentShader:`varying vec3 vP;
+      float h(vec3 p){ return fract(sin(dot(p, vec3(12.9898,78.233,45.164)))*43758.5453); }
+      void main(){ float y = vP.y;
+        vec3 c = mix(vec3(0.02,0.07,0.045), vec3(0.004,0.012,0.02), smoothstep(0.0, 0.5, y));
+        c += vec3(0.05,0.22,0.16) * exp(-abs(y)*14.0);
+        vec3 q = floor(vP*260.0); float st = step(0.9965, h(q)) * smoothstep(0.08, 0.4, y);
+        gl_FragColor = vec4(c + st*vec3(0.7,0.85,0.8), 1.0); }`}));
+  scene.add(sky);
+
+  // painted map layer: fills at one pixel per cell (smoothed when scaled up), lane lines and curbs on top
+  const px = Math.round(TER.size/TER.res);
+  gcan = document.createElement('canvas'); gcan.width = gcan.height = px; gctx = gcan.getContext('2d');
+  ccan = document.createElement('canvas'); ccan.width = ccan.height = Math.round(TER.size/W.CELL); cctx = ccan.getContext('2d');
+  groundTex = new THREE.CanvasTexture(gcan); groundTex.minFilter = THREE.LinearMipmapLinearFilter; groundTex.anisotropy = 4;
+
+  const g = new THREE.PlaneGeometry(TER.size, TER.size, TER.size/TER.step, TER.size/TER.step); g.rotateX(-Math.PI/2);
+  terrain = new THREE.Mesh(g, terrainMat()); terrain.material.uniforms.uTex.value = groundTex; scene.add(terrain);
+
+  pathMesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({color:0x5fe3ee, transparent:true, opacity:0.55, blending:THREE.AdditiveBlending, depthWrite:false, side:THREE.DoubleSide}));
+  scene.add(pathMesh);
+
+  // you: a walker puck or a small car, with a heading wedge
+  walker = new THREE.Group();
+  const glow = new THREE.MeshBasicMaterial({color:0x5fe3ee});
+  walkIcon = new THREE.Group();
+  const dot = new THREE.Mesh(new THREE.SphereGeometry(0.45, 24, 14), glow); dot.position.y = 0.6; walkIcon.add(dot);
+  const wedge = new THREE.Mesh(new THREE.ConeGeometry(0.9, 2.4, 3), new THREE.MeshBasicMaterial({color:0x5fe3ee, transparent:true, opacity:0.4}));
+  wedge.rotation.x = -Math.PI/2; wedge.position.set(0, 0.35, -1.8); walkIcon.add(wedge);
+  carIcon = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.7, 4.4), new THREE.MeshLambertMaterial({color:0x5fe3ee, emissive:0x0b4a52}));
+  body.position.y = 0.55; carIcon.add(body);
+  const cab = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.6, 2.2), new THREE.MeshLambertMaterial({color:0x9ff3f8, emissive:0x0b4a52}));
+  cab.position.set(0, 1.15, 0.2); carIcon.add(cab);
+  const beam = new THREE.Mesh(new THREE.ConeGeometry(3, 12, 24, 1, true), new THREE.MeshBasicMaterial({color:0xbff8ff, transparent:true, opacity:0.08, depthWrite:false, side:THREE.DoubleSide}));
+  beam.rotation.x = -Math.PI/2; beam.position.set(0, 0.5, -8.2); carIcon.add(beam);
+  walker.add(walkIcon, carIcon); carIcon.visible = false;
+  ring = new THREE.Mesh(new THREE.RingGeometry(1.2, 1.45, 48), new THREE.MeshBasicMaterial({color:0x5fe3ee, transparent:true, depthWrite:false}));
+  ring.rotation.x = -Math.PI/2; ring.position.y = 0.08; walker.add(ring);
+  scene.add(walker);
+
+  objGroup = new THREE.Group(); labelGroup = new THREE.Group(); medGroup = new THREE.Group(); agentsG = new THREE.Group();
+  scene.add(objGroup, labelGroup, medGroup, agentsG);
+
+  // live point cloud (what the camera saw in the last half minute)
+  const NP = 40000, pg = new THREE.BufferGeometry();
+  pg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(NP*3),3).setUsage(THREE.DynamicDrawUsage));
+  pg.setAttribute('color', new THREE.BufferAttribute(new Float32Array(NP*3),3).setUsage(THREE.DynamicDrawUsage));
+  pg.setAttribute('born', new THREE.BufferAttribute(new Float32Array(NP).fill(-1e6),1).setUsage(THREE.DynamicDrawUsage));
+  pts = new THREE.Points(pg, new THREE.ShaderMaterial({transparent:true, depthWrite:false, blending:THREE.AdditiveBlending,
+    uniforms:{uTime:{value:0}, uScale:{value:300}},
+    vertexShader:`attribute vec3 color; attribute float born; uniform float uTime, uScale; varying vec3 vC; varying float vA;
+      void main(){ vC = color; float age = uTime - born; vA = age < 0.0 ? 0.0 : max(0.12, 1.0 - age/25.0) * step(age, 600.0);
+        vec4 mv = modelViewMatrix*vec4(position,1.0); gl_PointSize = clamp(0.085*uScale/-mv.z, 1.0, 5.0); gl_Position = projectionMatrix*mv; }`,
+    fragmentShader:`varying vec3 vC; varying float vA; void main(){ vec2 d = gl_PointCoord-0.5; float r = dot(d,d); if (r>0.25) discard; gl_FragColor = vec4(vC, vA*(1.0-r*3.0)); }`}));
+  pts.frustumCulled = false; pts.userData = {n:NP, head:0}; scene.add(pts);
+  ctl.addEventListener('start', () => { if (M.follow && !M.top){ M.follow = false; M.onFree && M.onFree(); } });
+  const ro = new ResizeObserver(M.resize); ro.observe(el);
+  M.resize();
+  requestAnimationFrame(loop);
+};
+M.refreshObjs = () => { W.dirty.objs = true; };
+M.resize = () => { const w = el.clientWidth||1, h = el.clientHeight||1; renderer.setSize(w, h, false); cam.aspect = w/h; cam.updateProjectionMatrix(); };
+M.setPose = (e, n, hd) => { pos.e=e; pos.n=n; pos.hd=hd; };
+M.setMode = (m) => { M.mode = m; carIcon.visible = m!=='walk'; walkIcon.visible = m==='walk'; };
+
+function rebuildTerrain(){
+  W.prepElevation();
+  TER.cx = Math.round(pos.e/TER.step)*TER.step; TER.cn = Math.round(pos.n/TER.step)*TER.step;
+  const g = terrain.geometry, p = g.attributes.position, half = TER.size/2, cols = TER.size/TER.step+1;
+  let lo=Infinity, hi=-Infinity;
+  for (let i=0;i<p.count;i++){
+    const ix=i%cols, iz=(i/cols)|0, e=TER.cx-half+ix*TER.step, n=TER.cn+half-iz*TER.step, h=UP(e,n);
+    if(h<lo)lo=h; if(h>hi)hi=h; p.setXYZ(i, e, h, -n);
+  }
+  p.needsUpdate = true; g.computeBoundingSphere();
+  const u = terrain.material.uniforms; u.uOrigin.value.set(TER.cx, TER.cn); u.uExag.value = M.exag; u.uLo.value = lo; u.uHi.value = hi;
+  W.dirty.cells = W.dirty.lanes = W.dirty.objs = W.dirty.path = true;
+}
+
+// Paint sidewalks, road, fills and lane lines onto the terrain's map layer.
+function paintGround(){
+  const px = gcan.width, k = 1/TER.res, x0 = TER.cx - TER.size/2, n1 = TER.cn + TER.size/2;
+  gctx.clearRect(0,0,px,px);
+  const cs = W.CELL*k, cp = ccan.width;
+  cctx.clearRect(0,0,cp,cp);
+  for (const [key,v] of W.cells){
+    const t = W.cellType(v); if (!t) continue;
+    const [i,j] = key.split(',').map(Number), x = i - Math.round(x0/W.CELL), y = Math.round(n1/W.CELL) - j - 1;
+    if (x<0||y<0||x>=cp||y>=cp) continue;
+    cctx.globalAlpha = t==='road' ? 0.85 : t==='sidewalk' ? 0.95 : 0.8;
+    cctx.fillStyle = COL[t]; cctx.fillRect(x, y, 1, 1);
+  }
+  cctx.globalAlpha = 1;
+  gctx.imageSmoothingEnabled = true; gctx.imageSmoothingQuality = 'high';
+  gctx.drawImage(ccan, 0, 0, px, px);
+  // curb edges: sidewalk cells next to road get a bright rim
+  gctx.globalAlpha = 1; gctx.fillStyle = '#ffffff';
+  for (const [key,v] of W.cells){
+    if (W.cellType(v)!=='sidewalk') continue;
+    const [i,j] = key.split(',').map(Number);
+    for (const [a,b] of [[1,0],[-1,0],[0,1],[0,-1]]){
+      const nv = W.cells.get((i+a)+','+(j+b)); if (!nv || W.cellType(nv)!=='road') continue;
+      const x = (i*W.CELL - x0)*k, y = (n1 - (j+1)*W.CELL)*k;
+      if (a===1) gctx.fillRect(x+cs-1, y, 1.2, cs); if (a===-1) gctx.fillRect(x, y, 1.2, cs);
+      if (b===1) gctx.fillRect(x, y, cs, 1.2); if (b===-1) gctx.fillRect(x, y+cs-1, cs, 1.2);
+    }
+  }
+  const ls = W.LANE*k;
+  for (const [key,v] of W.lanes){
+    const t = W.laneType(v); if (!t) continue;
+    const [i,j] = key.split(',').map(Number), x = (i*W.LANE - x0)*k, y = (n1 - (j+1)*W.LANE)*k;
+    gctx.fillStyle = t==='yellow' ? '#ffd23c' : '#ffffff'; gctx.fillRect(x-0.2, y-0.2, ls+0.4, ls+0.4);
+  }
+  // median outlines
+  W.findMedians();
+  gctx.strokeStyle = '#5fe3ee'; gctx.lineWidth = 1.5; gctx.globalAlpha = 0.9;
+  for (const m of W.medians){
+    const set = new Set(m.cells);
+    for (const key of m.cells){
+      const [i,j] = key.split(',').map(Number), x = (i*W.CELL - x0)*k, y = (n1 - (j+1)*W.CELL)*k;
+      if (!set.has((i+1)+','+j)) { gctx.beginPath(); gctx.moveTo(x+cs,y); gctx.lineTo(x+cs,y+cs); gctx.stroke(); }
+      if (!set.has((i-1)+','+j)) { gctx.beginPath(); gctx.moveTo(x,y); gctx.lineTo(x,y+cs); gctx.stroke(); }
+      if (!set.has(i+','+(j+1))) { gctx.beginPath(); gctx.moveTo(x,y); gctx.lineTo(x+cs,y); gctx.stroke(); }
+      if (!set.has(i+','+(j-1))) { gctx.beginPath(); gctx.moveTo(x,y+cs); gctx.lineTo(x+cs,y+cs); gctx.stroke(); }
+    }
+  }
+  gctx.globalAlpha = 1;
+  groundTex.needsUpdate = true;
+  rebuildMedianLabels();
+}
+
+function rebuildPath(){
+  const P = W.path; pathMesh.geometry.dispose();
+  if (P.length < 2){ pathMesh.geometry = new THREE.BufferGeometry(); return; }
+  const v = [], half = 0.45;
+  for (let i=0;i<P.length;i++){
+    const a = P[Math.max(0,i-1)], b = P[Math.min(P.length-1,i+1)];
+    let dx = b[0]-a[0], dn = b[1]-a[1]; const L = Math.hypot(dx,dn)||1; dx/=L; dn/=L;
+    const y = UP(P[i][0],P[i][1])+0.12, re = dn*half, rn = -dx*half;
+    v.push(P[i][0]-re, y, -(P[i][1]-rn), P[i][0]+re, y, -(P[i][1]+rn));
+  }
+  const idx = []; for (let i=0;i<P.length-1;i++){ const a=i*2; idx.push(a,a+1,a+2, a+1,a+3,a+2); }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(v,3)); g.setIndex(idx);
+  pathMesh.geometry = g;
+}
+
+// ---- objects: clean low-poly HD-map shapes ----
+const lam = (c, e=0) => new THREE.MeshLambertMaterial({color:c, emissive:e});
+const MAT = {trunk:lam(0x4d3a28), leaf1:lam(0x27b863,0x06301a), leaf2:lam(0x3fdc7e,0x07381e), pole:lam(0x9aa5a0), cap:new THREE.MeshBasicMaterial({color:0xfff2a8}),
+  stop:lam(0xe0242f,0x3a0508), white:lam(0xffffff,0x222222), plate:lam(0xff5cc8,0x3a0a2c), warn:lam(0xffd23c,0x3a2c05), guide:lam(0x1f9e4f,0x05301a),
+  hwy:lam(0x2f6bff,0x081a40), hyd:lam(0xff3b3b,0x400808), bench:lam(0xb07a45), mail:lam(0x3d7bff,0x0a1a40), tl:lam(0x1a201d),
+  red:new THREE.MeshBasicMaterial({color:0xff4040}), fence:lam(0xc58cff,0x200a30),
+  house:new THREE.MeshLambertMaterial({color:0x9fc3ff, emissive:0x0a1830, transparent:true, opacity:0.5, depthWrite:false}),
+  roof:new THREE.MeshLambertMaterial({color:0x6f9cff, emissive:0x0a1830, transparent:true, opacity:0.75}),
+  foot:new THREE.MeshBasicMaterial({color:0x78aaff, transparent:true, opacity:0.18, depthWrite:false})};
+MAT.leaf1.flatShading = MAT.leaf2.flatShading = true;
+const edge = new THREE.LineBasicMaterial({color:0xcfe2ff, transparent:true, opacity:0.9});
+const box = (w,h,d,m,y) => { const o=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),m); o.position.y=y??h/2; return o; };
+const cyl = (r,h,m,y,seg=8) => { const o=new THREE.Mesh(new THREE.CylinderGeometry(r,r,h,seg),m); o.position.y=y??h/2; return o; };
+const withEdges = (mesh) => { const e=new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry), edge); e.position.copy(mesh.position); e.rotation.copy(mesh.rotation); return e; };
+const signMat = ob => { const c = ob.cat||''; return c==='warning'?MAT.warn : c==='guide'||c==='street name'?MAT.guide : c==='highway marker'?MAT.hwy : c==='regulatory'?MAT.white : MAT.plate; };
+function model(ob){
+  const g = new THREE.Group();
+  switch(ob.o){
+    case 'tree': { const h=Math.min(18,Math.max(4,ob.h||7)), w=Math.min(h*0.75,9,Math.max(2,ob.w||4));
+      g.add(cyl(0.16,h*0.5,MAT.trunk));
+      const a=new THREE.Mesh(new THREE.IcosahedronGeometry(w/2,1),MAT.leaf1); a.position.y=h-w*0.6; a.scale.y=Math.max(0.9,(h*0.5)/w); g.add(a);
+      const b=new THREE.Mesh(new THREE.IcosahedronGeometry(w*0.34,1),MAT.leaf2); b.position.set(w*0.08,h-w*0.15,-w*0.05); g.add(b); break; }
+    case 'house': { const w=Math.min(24,Math.max(7,ob.w||10)), d=10, h=Math.min(9,Math.max(3,ob.h||5));
+      const g2=new THREE.Group(); g2.position.z=-d/2; g.add(g2);
+      const f=new THREE.Mesh(new THREE.PlaneGeometry(w+2,d+2).rotateX(-Math.PI/2),MAT.foot); f.position.y=0.06; g2.add(f);
+      const b=box(w,h,d,MAT.house); g2.add(b, withEdges(b));
+      const sh=new THREE.Shape([new THREE.Vector2(-d/2-0.4,0),new THREE.Vector2(d/2+0.4,0),new THREE.Vector2(0,Math.min(3.5,d*0.3))]);
+      const rg=new THREE.ExtrudeGeometry(sh,{depth:w+0.8,bevelEnabled:false}); rg.rotateY(Math.PI/2); rg.translate(-w/2-0.4,h,0);
+      const r=new THREE.Mesh(rg,MAT.roof); g2.add(r, withEdges(r));
+      const door=box(1,2.1,0.05,MAT.cap); door.position.set(0,1.05,d/2+0.03); g2.add(door);
+      g.rotation.y=-(ob.hd||0); break; }
+    case 'shrub': { const w=Math.min(3,Math.max(0.8,ob.w||1.5)); const b=new THREE.Mesh(new THREE.IcosahedronGeometry(w/2,1),MAT.leaf1); b.scale.y=0.7; b.position.y=w*0.3; g.add(b); break; }
+    case 'box': g.add(box(0.6,Math.max(0.6,Math.min(1.6,ob.h||1)),0.5,MAT.pole)); break;
+    case 'pole': { const h=Math.max(4,Math.min(12,ob.h||7)); g.add(cyl(0.1,h,MAT.pole)); break; }
+    case 'light': { const h=Math.max(5,Math.min(12,ob.h||8)); g.add(cyl(0.1,h,MAT.pole)); const arm=box(1.4,0.08,0.08,MAT.pole,h); arm.position.x=0.6; g.add(arm); const l=box(0.6,0.15,0.3,MAT.cap,h-0.1); l.position.x=1.2; g.add(l); break; }
+    case 'sign': { g.add(cyl(0.04,2.2,MAT.pole)); const c=ob.cat;
+      if (c==='warning'){ const p=box(0.7,0.7,0.04,MAT.warn,2.55); p.rotation.z=Math.PI/4; g.add(p); }
+      else if (c==='highway marker'){ g.add(box(0.5,1.0,0.04,MAT.hwy,2.6)); }
+      else g.add(box(c==='guide'||c==='street name'?1.3:0.7, c==='street name'?0.3:0.8, 0.04, signMat(ob), 2.6));
+      g.rotation.y=-(ob.hd||0); break; }
+    case 'stop': { g.add(cyl(0.04,2.1,MAT.pole)); const s=new THREE.Mesh(new THREE.CylinderGeometry(0.4,0.4,0.05,8),MAT.stop); s.rotation.x=Math.PI/2; s.rotation.y=Math.PI/8; s.position.y=2.45; g.add(s); g.rotation.y=-(ob.hd||0); break; }
+    case 'tlight': { g.add(cyl(0.1,5,MAT.pole)); g.add(box(0.35,1,0.35,MAT.tl,5.2)); const r=new THREE.Mesh(new THREE.SphereGeometry(0.11,10,8),MAT.red); r.position.set(0,5.5,0.18); g.add(r); break; }
+    case 'hydrant': g.add(cyl(0.16,0.7,MAT.hyd,undefined,12)); g.add(cyl(0.1,0.12,MAT.hyd,0.76,12)); break;
+    case 'bench': g.add(box(1.5,0.08,0.45,MAT.bench,0.45)); g.add(box(1.5,0.4,0.06,MAT.bench,0.7)); break;
+    case 'meter': g.add(cyl(0.05,1.2,MAT.pole)); g.add(box(0.25,0.35,0.2,MAT.pole,1.35)); break;
+    case 'mailbox': { g.add(cyl(0.05,1.0,MAT.pole)); const m=new THREE.Mesh(new THREE.CylinderGeometry(0.14,0.14,0.5,12,1,false,0,Math.PI),MAT.mail); m.rotation.x=Math.PI/2; m.rotation.z=Math.PI/2; m.position.y=1.05; g.add(m); g.add(box(0.28,0.14,0.5,MAT.mail,0.98)); break; }
+    case 'fence': g.add(box(Math.max(1,Math.min(15,ob.w||3)),1.2,0.08,MAT.fence)); g.rotation.y=-(ob.hd||0); break;
+  }
+  return g;
+}
+// Text labels (identified signs, medians)
+const labelCache = new Map();
+function textSprite(text, color='#e8f3ec'){
+  const key = text+color; if (labelCache.has(key)) return labelCache.get(key).clone();
+  const c = document.createElement('canvas'), x = c.getContext('2d'), fs = 40;
+  x.font = `700 ${fs}px Archivo, system-ui, sans-serif`; const w = Math.ceil(x.measureText(text).width)+36;
+  c.width = w; c.height = fs+26; x.font = `700 ${fs}px Archivo, system-ui, sans-serif`;
+  x.fillStyle = 'rgba(4,14,9,.86)'; x.beginPath(); x.roundRect ? x.roundRect(0,0,w,c.height,18) : x.rect(0,0,w,c.height); x.fill();
+  x.fillStyle = color; x.textBaseline = 'middle'; x.fillText(text, 18, c.height/2+2);
+  const t = new THREE.CanvasTexture(c); t.minFilter = THREE.LinearFilter;
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({map:t, depthTest:false, transparent:true}));
+  s.scale.set(w/c.height*1.1, 1.1, 1); s.renderOrder = 10; labelCache.set(key, s); return s.clone();
+}
+const shadowTex = (() => { const c=document.createElement('canvas'); c.width=c.height=64; const x=c.getContext('2d'); const g=x.createRadialGradient(32,32,2,32,32,32); g.addColorStop(0,'rgba(0,0,0,.6)'); g.addColorStop(1,'rgba(0,0,0,0)'); x.fillStyle=g; x.fillRect(0,0,64,64); return new THREE.CanvasTexture(c); })();
+const shadowMat = new THREE.MeshBasicMaterial({map:shadowTex, transparent:true, depthWrite:false});
+const shadowGeo = new THREE.PlaneGeometry(1,1).rotateX(-Math.PI/2);
+const cache = new Map();
+function rebuildObjs(){
+  const live = new Set(), lights = [];
+  for (const ob of W.real()){
+    live.add(ob.id);
+    const sig = [ob.o, Math.round(ob.w||0), Math.round(ob.h||0), ob.cat||'', ob.label||'', (ob.hd||0).toFixed(1), M.exag].join('|');
+    let c = cache.get(ob.id);
+    if (!c || c.sig !== sig){
+      if (c){ objGroup.remove(c.m); if (c.l) labelGroup.remove(c.l); }
+      const m = model(ob);
+      const r = ob.o==='house' ? 0 : ob.o==='tree' ? Math.min(8,Math.max(2,(ob.w||3.5)))*1.3 : 1.2;
+      if (r){ const sh = new THREE.Mesh(shadowGeo, shadowMat); sh.scale.set(r,1,r); sh.position.y = 0.05; m.add(sh); }
+      objGroup.add(m);
+      let l = null; if (ob.label){ l = textSprite(ob.label, ob.o==='stop'?'#ff8a94':'#e8f3ec'); labelGroup.add(l); }
+      c = {m, l, sig}; cache.set(ob.id, c);
+    }
+    const y = UP(ob.e,ob.n); c.m.position.set(ob.e, y, -ob.n); if (c.l) c.l.position.set(ob.e, y+3.6, -ob.n);
+    if (ob.o==='light' || ob.o==='tlight') lights.push(ob);
+  }
+  for (const [id,c] of cache) if (!live.has(id)){ objGroup.remove(c.m); if (c.l) labelGroup.remove(c.l); cache.delete(id); }
+  lights.sort((a,b)=>Math.hypot(a.e-pos.e,a.n-pos.n)-Math.hypot(b.e-pos.e,b.n-pos.n));
+  const U = terrain.material.uniforms.uL.value;
+  for (let i=0;i<24;i++){ const L = lights[i]; if (L) U[i].set(L.e, L.n, L.o==='light'?1:0.5); else U[i].set(0,0,0); }
+}
+
+// Feed the point cloud: arr of [e, n, heightAboveGround, r, g, b] (colors 0..1)
+M.addPoints = (arr) => {
+  const g = pts.geometry, P = g.attributes.position.array, C = g.attributes.color.array, B = g.attributes.born.array, N = pts.userData.n, now = performance.now()/1000;
+  let h = pts.userData.head;
+  for (const p of arr){ const y = UP(p[0],p[1]) + p[2]; P[h*3]=p[0]; P[h*3+1]=y; P[h*3+2]=-p[1]; C[h*3]=p[3]; C[h*3+1]=p[4]; C[h*3+2]=p[5]; B[h]=now; h=(h+1)%N; }
+  pts.userData.head = h;
+  g.attributes.position.needsUpdate = g.attributes.color.needsUpdate = g.attributes.born.needsUpdate = true;
+};
+// Moving things seen right now (cars, people, bikes): shown as boxes that fade out.
+const AG = {car:[1.9,1.5,4.5,0xb18cff], truck:[2.4,2.8,7,0xb18cff], bus:[2.6,3.2,11,0xb18cff], person:[0.6,1.75,0.6,0xff9a5c], bike:[0.6,1.6,1.8,0xffd23c]};
+const agentGeo = {}, agentMat = {};
+M.setAgents = (list) => {
+  const now = performance.now();
+  for (const a of list){
+    const s = AG[a.kind]; if (!s) continue;
+    if (!agentGeo[a.kind]){ agentGeo[a.kind] = new THREE.BoxGeometry(s[0],s[1],s[2]); agentMat[a.kind] = s[3]; }
+    const g = new THREE.Group();
+    const m = new THREE.Mesh(agentGeo[a.kind], new THREE.MeshBasicMaterial({color:s[3], transparent:true, opacity:0.28, depthWrite:false}));
+    const e = new THREE.LineSegments(new THREE.EdgesGeometry(agentGeo[a.kind]), new THREE.LineBasicMaterial({color:s[3], transparent:true}));
+    m.position.y = e.position.y = s[1]/2; g.add(m, e);
+    g.position.set(a.e, UP(a.e,a.n), -a.n); g.rotation.y = -(a.hd||0); g.userData.t = now;
+    agentsG.add(g);
+  }
+};
+function fadeAgents(now){
+  for (let i=agentsG.children.length-1;i>=0;i--){
+    const g = agentsG.children[i], age = (now - g.userData.t)/1000;
+    if (age > 2.5){ agentsG.remove(g); g.children.forEach(c=>c.material.dispose()); continue; }
+    const k = 1 - age/2.5; g.children[0].material.opacity = 0.28*k; g.children[1].material.opacity = k;
+  }
+}
+function rebuildMedianLabels(){
+  while (medGroup.children.length) medGroup.remove(medGroup.children[0]);
+  for (const m of W.medians){
+    const name = (m.round ? 'Circle island · ' : 'Median · ') + m.fills.map(f=>({grass:'grass',mulch:'mulch',rock:'rock',plants:'plants'}[f])).join(' + ') + (m.trees?` · ${m.trees} trees`:'');
+    const s = textSprite(name, '#5fe3ee'); s.position.set(m.e, UP(m.e,m.n)+2.2, -m.n); medGroup.add(s);
+  }
+}
+
+let lastT = 0, lastPaint = 0, lastObj = 0;
+const camOff = new THREE.Vector3();
+function loop(t){
+  requestAnimationFrame(loop);
+  if (!M.visible) return;
+  if (Math.hypot(pos.e-TER.cx, pos.n-TER.cn) > TER.size*0.28) W.dirty.terrain = true;
+  if (W.dirty.terrain && t-lastT > 6000){ lastT=t; W.dirty.terrain=false; rebuildTerrain(); }
+  else if ((W.dirty.cells || W.dirty.lanes) && t-lastPaint > 1500){ lastPaint=t; W.dirty.cells=W.dirty.lanes=false; paintGround(); }
+  else if (W.dirty.objs && t-lastObj > 1000){ lastObj=t; W.dirty.objs=false; rebuildObjs(); }
+  else if (W.dirty.path){ W.dirty.path=false; rebuildPath(); }
+  fadeAgents(t);
+  const y = UP(pos.e,pos.n);
+  walker.position.set(pos.e, y, -pos.n); walker.rotation.y = -pos.hd;
+  const s = 1 + 0.25*Math.sin(t/300); ring.scale.set(s,s,s); ring.material.opacity = 0.5 + 0.3*Math.sin(t/300);
+  const u = terrain.material.uniforms; u.uCam.value.copy(cam.position); u.uTime.value = t/1000; u.uMe.value.set(pos.e, pos.n);
+  pts.material.uniforms.uTime.value = t/1000; pts.material.uniforms.uScale.value = el.clientHeight*renderer.getPixelRatio()/ (2*Math.tan(cam.fov*Math.PI/360));
+  sky.position.copy(cam.position);
+  const tgt = new THREE.Vector3(pos.e, y, -pos.n);
+  if (M.follow){
+    if (M.top){ ctl.target.lerp(tgt, 0.15); cam.position.lerp(new THREE.Vector3(pos.e, y+(M.mode==='walk'?38:80), -pos.n+0.01), 0.15); }
+    else {
+      // chase camera: behind and above, turning with you
+      const back = M.mode==='walk' ? 16 : 26, up = M.mode==='walk' ? 10 : 13;
+      camOff.set(-Math.sin(pos.hd)*back, up, Math.cos(pos.hd)*back);
+      ctl.target.lerp(tgt.clone().add(new THREE.Vector3(Math.sin(pos.hd)*6, 0, -Math.cos(pos.hd)*6)), 0.12);
+      cam.position.lerp(tgt.clone().add(camOff), 0.06);
+    }
+  }
+  ctl.update();
+  renderer.render(scene, cam);
+}
+M.setTop = (on) => { M.top = on; M.follow = true; };
+M.setExag = (x) => { M.exag = x; W.dirty.terrain = true; lastT = 0; };
+
+window.Map3D = M;
+}
