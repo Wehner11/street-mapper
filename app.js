@@ -198,7 +198,7 @@ $('go').onclick = async () => {
   if (ok) begin();
 };
 function begin(){
-  S.running=true; S.iter=0; S.sizeSet = false; $('intro').hidden=true; V.resetLanes(); V.resetGlare(); S.dashA = 0; V.dashV = 0; V.dashProf = null; S.dashP = null;
+  S.running=true; S.iter=0; S.sizeSet = false; S.vpH = []; S.calHs = []; S.calH = null; $('intro').hidden=true; V.resetLanes(); V.resetGlare(); S.dashA = 0; V.dashV = 0; V.dashProf = null; S.dashP = null;
   $('goTxt').textContent='Stop mapping'; $('go').classList.add('on');
   loop(); laneLoop();
 }
@@ -299,7 +299,63 @@ function autoTilt(r, cam){
   const sorted = [...S.autoTilt].sort((a,b)=>a-b); S.pitch = sorted[sorted.length>>1];
 }
 function camModel(){ const vw=video.videoWidth, vh=video.videoHeight; return {vw, vh, f:(Math.max(vw,vh)/2)/Math.tan(set.fov*D2R/2)}; }
-function poseNow(){ return {h:set.hs[set.mode], pitch:S.pitch, roll:S.roll}; }
+function poseNow(){ return {h: (set.mode==='car' && S.calH) ? S.calH : set.hs[set.mode], pitch:S.pitch, roll:S.roll}; }
+
+// ---------- self-calibration from lane lines (car mode) ----------
+// Lane lines are parallel on the road, so in the picture they meet at the horizon point: that gives the
+// camera's tilt. And the gap between the two lines of your own lane (≈3.6 m on highways) gives the camera's
+// height. Works for any mount, any phone, and for videos (which have no tilt sensor).
+const LANE_W = 3.6;
+const median = a => { const s = [...a].sort((x,y)=>x-y); return s[s.length>>1]; };
+function imageLines(dots, cam){
+  let pool = dots.map(d=>({u:d.u, v:d.v})); const out = [], tol = Math.max(3, cam.vw*0.008);
+  for (let k=0; k<4 && pool.length >= 6; k++){
+    let best = null;
+    for (let it=0; it<80; it++){
+      const p = pool[(Math.random()*pool.length)|0], q = pool[(Math.random()*pool.length)|0];
+      if (Math.abs(p.v-q.v) < cam.vh*0.02) continue;
+      const B = (q.u-p.u)/(q.v-p.v), A = p.u - B*p.v; if (Math.abs(B) > 6) continue;
+      let n = 0; for (const d of pool) if (Math.abs(d.u - (A+B*d.v)) < tol) n++;
+      if (!best || n > best.n) best = {A, B, n};
+    }
+    if (!best || best.n < 6) break;
+    const inl = pool.filter(d => Math.abs(d.u - (best.A+best.B*d.v)) < tol);
+    let n=0, sv=0, su=0, svv=0, suv=0, vmin=1e9, vmax=-1e9;
+    for (const d of inl){ n++; sv+=d.v; su+=d.u; svv+=d.v*d.v; suv+=d.u*d.v; vmin=Math.min(vmin,d.v); vmax=Math.max(vmax,d.v); }
+    const den = n*svv - sv*sv;
+    if (vmax - vmin >= cam.vh*0.06 && Math.abs(den) > 1e-6){ const B = (n*suv - sv*su)/den; out.push({A:(su - B*sv)/n, B, n, vmin}); }
+    pool = pool.filter(d => !inl.includes(d));
+  }
+  return out;
+}
+function calibrate(lanes, cam, now){
+  if (set.mode!=='car' || !cam) return;
+  // find straight lines among the raw paint points right in the picture (no road geometry needed yet)
+  // skip points on the hood/dash zone and the bottom of the picture (hood edges, gauges, reflections)
+  const lines = imageLines((S.laneDots || []).filter(d => d.v < cam.vh*0.85 && !V.inGlare(d.u, d.v, cam)), cam);
+  const left = lines.filter(l=>l.B < -0.05), right = lines.filter(l=>l.B > 0.05);
+  if (!left.length || !right.length) return;
+  S.vpH = S.vpH || []; S.calHs = S.calHs || [];
+  const cur = S.vpH.length >= 8 ? median(S.vpH) : null;
+  for (const l of left) for (const r of right){
+    const v = (r.A - l.A)/(l.B - r.B), u = l.A + l.B*v;
+    if (!(v > cam.vh*0.05 && v < cam.vh*0.75)) continue;
+    if (v > Math.min(l.vmin, r.vmin) - 2) continue;                   // the horizon is above the paint, never below it
+    if (u < cam.vw*0.15 || u > cam.vw*0.85) continue;                  // roads run roughly ahead
+    if (cur != null && Math.abs(v - cur) > cam.vh*0.08) continue;      // once settled, ignore wild outliers
+    S.vpH.push(v); if (S.vpH.length > 60) S.vpH.shift();
+  }
+  if (S.vpH.length >= 8){
+    const vp = median(S.vpH), p = Math.atan((cam.vh/2 - vp)/cam.f);
+    S.vpPitch = p;
+    if (!S.tiltOk) S.pitch = S.pitch + (p - S.pitch)*0.3;          // no tilt sensor (videos): use the horizon point
+    // your own lane = the nearest line on each side (smallest slope in the picture)
+    const el = left.reduce((a,b)=> Math.abs(b.B) < Math.abs(a.B) ? b : a), er = right.reduce((a,b)=> b.B < a.B ? b : a);
+    const h = LANE_W*Math.cos(p)/(er.B - el.B);
+    if (h > 0.6 && h < 5){ S.calHs.push(h); if (S.calHs.length > 80) S.calHs.shift(); }
+    if (S.calHs.length >= 15) S.calH = median(S.calHs);
+  }
+}
 function baseNow(){
   if (S.source==='video'){ S.pos.e = S.start.e; S.pos.n = S.start.n + video.currentTime*(set.mode==='walk'?1.3:set.mode==='car'?11:8); W.addPath(S.pos.e, S.pos.n, null); return {e:S.pos.e, n:S.pos.n, hd:yaw()}; }
   const p = predict(performance.now()); return {e:p.e, n:p.n, hd:camHeading()};
@@ -327,7 +383,7 @@ async function loop(){
     S.segMs = r.ms; S.frames++;
     if (maskCv.width!==r.W){ maskCv.width=r.W; maskCv.height=r.H; }
     maskG.putImageData(V.maskImage(r.lab, r.W, r.H), 0, 0);
-    if (S.source==='video' && set.tiltAuto!==false){ autoTilt(r, cam); pose.pitch = S.pitch; }
+    if (S.source==='video' && set.tiltAuto!==false && !(S.vpH && S.vpH.length >= 8)){ autoTilt(r, cam); pose.pitch = S.pitch; }
     S.seg = r; S.segPose = {cam, pose, base};
     findDash(r, cam);
     S.marks = integrate(r, cam, pose, base, canMap);
@@ -364,7 +420,8 @@ function laneStep(){
     const cam = camModel(), pose = poseNow(), base = baseNow();
     V.laneStrict = set.mode==='walk';
     const dots = V.lanes(video, S.seg, cam, pose, set.mode==='walk' ? 18 : 28), pts = [];
-    const lanes = V.fitLanes(dots, performance.now(), cam, pose), inLane = new Set();
+    const tNow = performance.now(), lanes = V.fitLanes(dots, tNow, cam, pose), inLane = new Set();
+    calibrate(lanes, cam, tNow);
     for (const L of lanes) if (L.pts && L.seen === lanes[0]?.seen) for (const d of L.pts) inLane.add(d);
     // at speed each spot is seen only a few times, so each sighting counts more
     const rate = Math.min(1, Math.max(0.1, (Math.max(12, S.laneMs*2) || 140)/140));   // runs more often now: each pass counts a bit less
@@ -555,10 +612,11 @@ function draw(t){
     g.strokeStyle=c; g.lineWidth=2.5*dpr; corners(X(d.x), Y(d.y), d.w*R.s, d.h*R.s);
     label(d.text, X(d.x), Y(d.y)-6*dpr, c, d.kind==='stop'?'#fff':'#05100a');
   }
+  const cal = set.mode==='car' && S.calH ? ` <span>· cam</span> <b>${S.calH.toFixed(1)} m</b>` : '';
   const lr = S.running && mode().lanes && S.laneMs ? ` <span>· lanes</span> <b>${Math.round(Math.min(S.camFps||60, 1000/Math.max(set.mode==='walk'?60:12, S.laneMs*2)))}/s</b>` : '';
   const gl = V.glare.frac > 0.03 ? ` <span>· glare</span> <b style="color:#ffb44a">${Math.round(V.glare.frac*100)}%</b>` : '';
   const eng = V.backend==='gpu' ? 'GPU' : 'CPU', fps = S.segMs ? Math.min(99, 1000/S.segMs) : 0;
-  $('camhud').innerHTML = S.running || S.frames ? `<span>scene AI (${eng}, ${V.size()})</span> <b>${fps.toFixed(fps<10?1:0)}/s</b> <span>· objects</span> <b>${Math.round(S.detMs)} ms</b> <span>· tilt</span> <b>${Math.round(pose.pitch/D2R)}°</b> <span>· heading</span> <b>${Math.round(((camHeading()/D2R)%360+360)%360)}°</b>${lr}${gl}` : '';
+  $('camhud').innerHTML = S.running || S.frames ? `<span>scene AI (${eng}, ${V.size()})</span> <b>${fps.toFixed(fps<10?1:0)}/s</b> <span>· objects</span> <b>${Math.round(S.detMs)} ms</b> <span>· tilt</span> <b>${Math.round(pose.pitch/D2R)}°</b> <span>· heading</span> <b>${Math.round(((camHeading()/D2R)%360+360)%360)}°</b>${cal}${lr}${gl}` : '';
   $('nightBanner').hidden = !V.night.on || !S.running; $('nightChip').hidden = !V.night.on;
 }
 // Glare areas get an amber hatch so you can see what the AI is ignoring.
@@ -741,7 +799,7 @@ function renderCounts(force){
 }
 
 // ---------- recording for Claude: snapshots + numbers, exported as one file to upload in chat ----------
-window.App = {S, get set(){ return set; }};
+window.App = {S, get set(){ return set; }, vt: () => video.currentTime};   // test hook
 const REC = (() => {
   // On by default: always keeps the latest snapshots, saved on the phone so a page reload doesn't lose them.
   const R = {on:true, frames:[], fixes:[], errors:[], t0:Date.now(), last:0};

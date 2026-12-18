@@ -239,7 +239,7 @@ V.segment = async (src, blend, cutV, square=false) => {
 // (2) "stuck" overlays: textured areas that do not change while the car moves
 // (dashboard reflected in the windshield, the hood, the phone mount). Both are masked out.
 const GW = 64, gcv = document.createElement('canvas'), ggx = gcv.getContext('2d', {willReadFrequently:true});
-let gPrev = null, gStat = null, gEdge = null;
+let gPrev = null, gStat = null, gEdge = null, gLum = null;
 V.glare = {m:null, W:GW, H:0, frac:0, n:0};
 V.findGlare = (src, cam, pose, moving) => {
   const GH = Math.max(8, Math.round(GW*cam.vh/cam.vw)), N = GW*GH;
@@ -247,11 +247,11 @@ V.findGlare = (src, cam, pose, moving) => {
   ggx.drawImage(src, 0, 0, GW, GH);
   const d = ggx.getImageData(0,0,GW,GH).data, Y = new Float32Array(N), clip = new Uint8Array(N);
   for (let i=0;i<N;i++){ const r=d[i*4], g=d[i*4+1], b=d[i*4+2]; Y[i]=r*0.3+g*0.59+b*0.11; clip[i] = Math.min(r,g,b) >= 236 ? 1 : 0; }
-  if (!gPrev || gPrev.length!==N){ gPrev = Y.slice(); gStat = new Float32Array(N).fill(20); gEdge = new Float32Array(N); V.glare.n = 0; }
+  if (!gPrev || gPrev.length!==N){ gPrev = Y.slice(); gStat = new Float32Array(N).fill(20); gEdge = new Float32Array(N); gLum = Y.slice(); V.glare.n = 0; }
   let ms = 0;
   for (let y=0;y<GH;y++) for (let x=0;x<GW;x++){
     const i=y*GW+x, e=(x<GW-1 ? Math.abs(Y[i]-Y[i+1]) : 0) + (y<GH-1 ? Math.abs(Y[i]-Y[i+GW]) : Math.abs(Y[i]-Y[i-GW]));
-    gEdge[i] = gEdge[i]*0.9 + e*0.1;
+    gEdge[i] = gEdge[i]*0.9 + e*0.1; gLum[i] = gLum[i]*0.9 + Y[i]*0.1;
     if (moving){ gStat[i] = gStat[i]*0.85 + Math.abs(Y[i]-gPrev[i])*0.15; }
     ms += gStat[i];
   }
@@ -262,8 +262,13 @@ V.findGlare = (src, cam, pose, moving) => {
   const ct = V.glare.colTop = new Float32Array(GW).fill(GH);
   if (V.glare.n > 12 && ms > 1.5){
     for (let y=0;y<GH;y++){ let c=0; for (let x=0;x<GW;x++) if (gStat[y*GW+x] < ms*0.3) c++; rs[y] = c/GW; }
-    for (let x=0;x<GW;x++){ let miss=0, top=GH;
-      for (let y=GH-1;y>GH*0.3;y--){ if (gStat[y*GW+x] < ms*0.3){ top=y; miss=0; } else if (++miss > 1) break; }
+    // Only cells with something in them (texture or light) can prove "frozen": pure black night areas
+    // never change either, but that's darkness, not dashboard. Black cells neither extend nor break the run.
+    for (let x=0;x<GW;x++){ let miss=0, top=GH, dark=0;
+      for (let y=GH-1;y>GH*0.3;y--){ const i=y*GW+x, info = gEdge[i] > 4 || gLum[i] > 28;
+        if (!info){ if (++dark > GH*0.15) break; continue; }
+        dark = 0;
+        if (gStat[i] < ms*0.3){ top=y; miss=0; } else if (++miss > 1) break; }
       ct[x] = top; }
   }
   const m = new Uint8Array(N), hv = Math.max(0, (V.horizonV(cam, pose)/cam.vh)*GH + GH*0.08);
@@ -298,7 +303,9 @@ V.resetGlare = () => { gPrev = null; V.glare.m = null; V.glare.frac = 0; V.glare
 const LW = 320, lc = document.createElement('canvas'), lg2 = lc.getContext('2d', {willReadFrequently:true});
 const ROAD = new Set([6, 54]);   // road, runway
 // paint can never be on these (cars, people, sky, trees, buildings, grass, walls)
-const NOT_ROAD = k => !!k && (k.kind==='veh' || k.kind==='obj');   // only cars/people and upright things (trees, poles, houses) rule paint out
+// Cars/people always rule paint out. Upright things (trees, poles, houses) only by day: at night the AI often
+// calls the whole dark road "building", and the paint checks (continuity, perspective, parallel lines) are enough.
+const NOT_ROAD = k => !!k && (k.kind==='veh' || (k.kind==='obj' && !V.night.on));
 V.lanes = (src, seg, cam, pose, maxD=30) => {
   const LH = Math.round(LW*cam.vh/cam.vw); if (lc.width!==LW||lc.height!==LH){ lc.width=LW; lc.height=LH; }
   lg2.drawImage(src, 0, 0, LW, LH);
@@ -312,10 +319,10 @@ V.lanes = (src, seg, cam, pose, maxD=30) => {
     // yellow paint is dim in plain brightness; lift it by its red+green strength
     for (let x=0;x<LW;x++){ const p=(y*LW+x)*4, r=d[p], gg=d[p+1], b=d[p+2]; Y[x]=Math.max(r*0.3+gg*0.59+b*0.11, (r+gg)*0.47 - b*0.15); }
     const k = Math.max(2, Math.min(18, Math.round(0.4/mpp)));
-    const row = []; let run = 0; const st = V._st || (V._st = {runs:0, width:0, glare:0, seg:0, veh:0});
+    const row = []; let run = 0, con = 0; const st = V._st || (V._st = {runs:0, width:0, glare:0, seg:0, veh:0});
     for (let x=k; x<LW-k; x++){
       const bg = Math.max(Y[x-k], Y[x+k]), T = Math.max(night?10:11, bg*(night?0.3:0.13));
-      if (Y[x]-bg > T){ run++; continue; }
+      if (Y[x]-bg > T){ run++; con += Y[x]-bg; continue; }
       if (run>0){
         const wm = run*mpp, xc = x - (run>>1) - 1; st.runs++; if (!(wm >= 0.04 && wm <= 0.8)) st.width++;
         if (wm >= 0.04 && wm <= 0.8){
@@ -333,11 +340,11 @@ V.lanes = (src, seg, cam, pose, maxD=30) => {
           if (ok){
             const p=(y*LW+xc)*4, r=d[p], gg=d[p+1], b=d[p+2];
             const gp = V.toGround(u, v, cam, pose, maxD);
-            if (gp) row.push({x:xc, y, u, v, gp, yellow: (r+gg)/2 - b > 38 && r > gg*0.75, k, ri: rows.length});
+            if (gp) row.push({x:xc, y, u, v, gp, yellow: (r+gg)/2 - b > 38 && r > gg*0.75, k, ri: rows.length, con: con/run});
           }
         }
       }
-      run = 0;
+      run = 0; con = 0;
     }
     rows.push(row);
   }
@@ -419,7 +426,8 @@ V.fitLanes = (dots, now=performance.now(), cam=null, pose=null) => {
       const cov = seen >= 8 ? covered/seen : null;
       // decide: coverage when there's enough of the line in view, the gap test otherwise
       const dashNow = cov != null ? (cov < 0.72 ? 1 : 0) : (gaps>=1 ? 1 : 0);
-      fresh.push({a:fit[0], b:fit[1], c:fit[2]||0, f0, f1, n:pts.length, yellow, dashNow, cov, paint, pts});
+      const cons = pts.map(p=>p.con||0).sort((a,b)=>a-b), con = cons[cons.length>>1];
+      fresh.push({a:fit[0], b:fit[1], c:fit[2]||0, f0, f1, n:pts.length, yellow, dashNow, cov, paint, pts, con});
     }
   }
   // 3b. real lane lines run side by side: drop any "line" that isn't parallel to the best one
@@ -429,7 +437,16 @@ V.fitLanes = (dots, now=performance.now(), cam=null, pose=null) => {
     for (let i=fresh.length-1;i>=0;i--){ const L = fresh[i]; if (L===ref) continue;
       if (Math.abs(L.b-ref.b) > 0.045 || Math.abs(L.c-ref.c) > 0.003) fresh.splice(i,1); }
   }
-  for (let i=fresh.length-1;i>=0;i--) if (Math.abs(fresh[i].c) > 0.012) fresh.splice(i,1);   // tighter than any highway or street bend
+  for (let i=fresh.length-1;i>=0;i--) if (Math.abs(fresh[i].c) > 0.012) fresh.splice(i,1);
+  // faint ghosts: a reflection of the dash or a tar seam is much dimmer than the real paint beside it
+  if (fresh.length > 1){ const top = Math.max(...fresh.map(L=>L.con||0));
+    for (let i=fresh.length-1;i>=0;i--) if ((fresh[i].con||0) < top*(V.night.on ? 0.33 : 0.22)) fresh.splice(i,1); }   // tighter than any highway or street bend
+  // nothing is painted inside a lane: a short line sitting between two long lines one lane apart is
+  // a hood reflection, a crack or a skid mark
+  { const longL = fresh.filter(L => L.f1 - L.f0 > 10).sort((x,y)=>x.a-y.a);
+    for (let i=fresh.length-1;i>=0;i--){ const L = fresh[i]; if (L.f1 - L.f0 > 10) continue;
+      for (let j=0;j+1<longL.length;j++){ const l=longL[j], r=longL[j+1];
+        if (r.a - l.a < 5 && L.a > l.a + 0.6 && L.a < r.a - 0.6){ fresh.splice(i,1); break; } } } }
   // 4. match to last frame's lines and blend; keep a line alive briefly if it's missed
   const next = [];
   for (const L of fresh){
