@@ -116,3 +116,39 @@ video mode in a headless browser (same code as the phone).
   - 27 of 27 test phrases matched correctly.
 - **3D signs in their real shape**: octagon stop, downward triangle yield, diamond warnings, pentagon school, round, shield, pennant and crossbuck. Each has its real colours, the words as read, and a grey back. Business signs stand on a tall pylon.
 - **Signs on signal mast arms.** A sign 2.6 m or higher within 3.5 m of a signal's mast arm (no turn on red, no U-turn, street names) is hung from the arm instead of floating on its own post.
+
+## Dec 18 evening — intersections, roundabouts, sidewalks, dividers
+- **Intersections (intersections.js).** After a drive, the Improve-map pass looks for junctions. Evidence:
+  - sharp turns (45° or more within 30 m);
+  - stretches where all lane lines along the road stop (cross-street lines don't count);
+  - stop lines and crosswalks;
+  - traffic lights (3 or more count strongly);
+  - stop signs.
+- **Shape.** Each junction gets its shape from the ground grid:
+  - Centre: the paved point farthest from any curb. With 3 or more signals facing different ways, it starts from the middle of the signals.
+  - Legs: directions where a 6 m strip is road. Cars and unseen ground don't count against it. A side street within 15° of square is snapped square.
+  - Width of each leg, measured across it.
+  - Curb corners.
+- **Unseen legs.** A signal head's facing adds a leg. At a signalized junction, a square direction that was never seen becomes an "inferred" leg. A direction seen and not road stays closed, so a signalized T stays a T.
+- **Grouping.** Every signal and stop sign within 45 m is grouped onto its junction, which is then called signalized, stop-controlled or uncontrolled.
+- **Roundabouts.**
+  - A steady left-hand arc (8–40 m radius) with a circle fit gives the centre and radius.
+  - A short arc counts only with the right swerve in and out, so a plain left turn is never taken for one.
+  - Legs come from the road seen around it.
+- **Lines inside junctions.** Lines the gap filler carried across a junction are cut; paint actually seen there is kept and tagged as a guide line.
+- **Test results:**
+  - Four-way with 3 lanes each way, driven straight, right and left, with 0, 8 and 16 cars hiding the view, day (24 m ground reach) and night (11 m): 18 of 18 four-way with all 5 signals, legs at exactly 0/90/180/270°, centre within about 5 m.
+  - Must-not-find cases are clean: gentle bends, a highway off-ramp, a highway curve with an overpass gap, and a plain left turn.
+  - Tests are in tests/.
+- **Sidewalks.** In daylight the sidewalk class now reaches 40 m from the car (30 m side window, 25 m walking), so sidewalks across a wide road or down a side street register. After the drive, continuous sidewalk strips are traced along each side:
+  - curb offset and width;
+  - driveway gaps bridged;
+  - ended at side streets.
+  - Drawn test street: centre within 0.15 m, width within 0.3 m.
+- **Dividers.** Where walls and barriers meet the ground is recorded each frame. After the drive these are traced:
+  - concrete (Jersey) barriers between directions;
+  - edge barriers;
+  - raised medians, meaning a grass, plant, rock or concrete strip with the other direction's road beyond, on the left.
+  - Drawn test: centre barrier within 0.1 m, median centre within 0.15 m and width within 0.7 m, edge barrier within 0.1 m.
+  - Drawn in 3D as a real Jersey profile or a curbed strip, and exported.
+- **Videos: stopped in traffic.** Videos have no speed. When the view ahead stands still for most of 2 s, the car is now treated as stopped (no fake distance), and it ramps back up when moving. On the daytime four-way clip, 14 s of waiting at the light had become 150 m of fake road.

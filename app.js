@@ -220,6 +220,7 @@ $('file').onchange = async () => {
   await swapMap('video');
   S.source='video'; S.pitch=set.tilt*D2R; S.roll=0; S.tiltOk=false; S.travel=0; S.travelOk=true;
   const last = W.path[W.path.length-1]; S.start = last ? {e:last[0], n:last[1]+3} : {e:0,n:0};
+  S.vDist = 0; S.vT = null; S.stopH = []; S.vStopped = false; S.vStopT = null;
   S.pos = {e:S.start.e, n:S.start.n, alt:null}; S.vel={e:0,n:0}; S.fix={acc:0,t:Date.now()};
   video.srcObject = null; video.src = URL.createObjectURL(f); video.loop=false;
   video.onended = null; video.pause();
@@ -399,9 +400,10 @@ function calibrate(lanes, cam, now){
 }
 function baseNow(){
   // car: motion read off the lane lines (Post), instead of a straight line / between GPS fixes
-  const pp = set.mode==='car' && Post.on ? (S.source==='video' ? Post.poseAt(video.currentTime, 11) : (Post.pose && Post.pose.t!=null && performance.now()/1000 - Post.pose.t < 1 ? Post.poseAt(performance.now()/1000, S.speed||0) : null)) : null;
+  const pp = set.mode==='car' && Post.on ? (S.source==='video' ? Post.poseAt(video.currentTime, vidSpeed()) : (Post.pose && Post.pose.t!=null && performance.now()/1000 - Post.pose.t < 1 ? Post.poseAt(performance.now()/1000, S.speed||0) : null)) : null;
   if (pp){ if (S.source==='video'){ S.pos.e = pp.e; S.pos.n = pp.n; W.addPath(pp.e, pp.n, null); } return {e:pp.e, n:pp.n, hd:pp.hd + yaw()}; }
-  if (S.source==='video'){ S.pos.e = S.start.e; S.pos.n = S.start.n + video.currentTime*(set.mode==='walk'?1.3:set.mode==='car'?11:8); W.addPath(S.pos.e, S.pos.n, null); return {e:S.pos.e, n:S.pos.n, hd:yaw()}; }
+  if (S.source==='video'){ const t = video.currentTime, dt = S.vT != null && t >= S.vT ? Math.min(1, t - S.vT) : t; S.vT = t; S.vDist = (S.vDist || 0) + dt*vidSpeed();
+    S.pos.e = S.start.e; S.pos.n = S.start.n + S.vDist; W.addPath(S.pos.e, S.pos.n, null); return {e:S.pos.e, n:S.pos.n, hd:yaw()}; }
   const p = predict(performance.now()); return {e:p.e, n:p.n, hd:camHeading()};
 }
 function toWorld(gp, base){ const s=Math.sin(base.hd), c=Math.cos(base.hd); return {e: base.e + gp.fwd*s + gp.right*c, n: base.n + gp.fwd*c - gp.right*s}; }
@@ -417,6 +419,7 @@ async function loop(){
     // glare map: blown-out patches always; stuck windshield reflections only behind glass while moving
     const moving = set.mode!=='walk' && (S.source==='video' || (S.speed||0) > 2);
     V.findGlare(video, cam, pose, moving);
+    if (S.source==='video') noteStop(video.currentTime, !!V.glare.stopped);
     // never send the dashboard to the AI: cut the picture where the dash covers the whole width
     let cutV = video.videoHeight;
     if (set.mode!=='walk' && V.dashProf){ let deep = 0; V.dashProf.forEach((v,i)=>{ if (!(V.pillars && V.pillars[i]) && v < cam.vh) deep = Math.max(deep, v); }); if (deep) cutV = Math.min(cam.vh, deep + cam.vh*0.02); }
@@ -486,14 +489,14 @@ function laneStep(){
     const dots = V.lanes(video, S.seg, cam, pose, set.mode==='walk' ? 18 : 28), pts = [];
     const tNow = performance.now(), lanes = V.fitLanes(dots, tNow, cam, pose), inLane = new Set();
     calibrate(lanes, cam, tNow);
-    if (set.mode==='car'){ if (S.source==='video') Post.lanes(video.currentTime, lanes, tNow, 11);
+    if (set.mode==='car'){ if (S.source==='video') Post.lanes(video.currentTime, lanes, tNow, vidSpeed());
       else if (S.fix){ const g = predict(performance.now()); Post.live(performance.now()/1000, {e:g.e, n:g.n, hd:travelHeading(), v:S.speed||0}, lanes, tNow); } }
     for (const L of lanes) if (L.pts && L.seen === lanes[0]?.seen) for (const d of L.pts) inLane.add(d);
     // at speed each spot is seen only a few times, so each sighting counts more
     const rate = Math.min(1, Math.max(0.1, (Math.max(12, S.laneMs*2) || 140)/140));   // runs more often now: each pass counts a bit less
     if (S.fix){ const w = (V.night.on ? 0.7 : 1) * Math.min(4, Math.max(1, (S.speed||0)/6)) * rate;
       // the ground right under the car is road — you're driving on it
-      const spd = S.source==='video' ? 11 : (S.speed||0);
+      const spd = S.source==='video' ? vidSpeed() : (S.speed||0);
       if (set.mode==='car' && spd > 3) for (let f=0.5; f<=4; f+=0.5) for (let r=-1; r<=1; r+=0.5){ const p = toWorld({fwd:f, right:r}, base); W.voteGround(p.e, p.n, 'road', 0.5); }
       // between two lane lines one lane apart is road, whatever the scene AI thinks (at night it often can't tell)
       if (set.mode!=='walk' && ((S.laneFill = (S.laneFill||0) + 1) % 4 === 0)){
@@ -532,6 +535,21 @@ function signRead(ob){
 }
 
 
+// Videos carry no speed. Assume cruising speed, except while the view ahead stands still (waiting at a light,
+// in traffic): then the car is stopped. A stop must hold for most of 2 s (single still readings happen while
+// moving), and pulling away ramps back up over ~4 s instead of jumping to cruising speed.
+const VCRUISE = () => set.mode==='walk' ? 1.3 : set.mode==='car' ? 11 : 8;
+function noteStop(t, still){
+  const H = S.stopH || (S.stopH = []); if (H.length && t <= H[H.length-1].t + 0.04){ if (t < H[H.length-1].t - 1) H.length = 0; else return; }
+  H.push({t, still}); while (H.length && H[0].t < t - 2) H.shift();
+  const stopNow = H.length >= 4 && H.filter(h => h.still).length >= H.length*0.85 && t - H[0].t > 1.2;
+  if (stopNow){ S.vStopT = t; S.vStopped = true; } else if (S.vStopped && !H.slice(-3).some(h => h.still)) S.vStopped = false;
+}
+function vidSpeed(){
+  if (S.vStopped) return 0.01;
+  const since = S.vStopT != null ? video.currentTime - S.vStopT : 99;
+  return VCRUISE()*Math.max(0.15, Math.min(1, since/4));
+}
 // Scene mask -> ground votes, object sightings and point-cloud points.
 function integrate(r, cam, pose, base, canMap){
   const {lab, W:MW, H:MH} = r, sx = cam.vw/MW, sy = cam.vh/MH, marks = [], pts = [];
