@@ -316,13 +316,16 @@ function findDashOld(r, cam){
   V.dashV = frac > 0 ? cam.vh*(1-frac) : 0;
 }
 function autoTilt(r, cam){
-  const {lab, W:MW, H:MH} = r, tops = [];
-  for (let x=0; x<MW; x+=2){ for (let y=0; y<MH; y++){ const c = V.CLASSES[lab[y*MW+x]]; if (c && c.kind==='ground'){ tops.push(y); break; } } }
-  if (tops.length < MW/8) return;
+  const {lab, W:MW, H:MH} = r, tops = [], car = set.mode !== 'walk';
+  // from a car: the far end of the road itself, in the middle half of the picture (lawns, hedges and roofs at the
+  // sides, which the scene AI can call ground, once pulled the "horizon" up and gave a 29° tilt)
+  const x0 = car ? Math.floor(MW*0.25) : 0, x1 = car ? Math.ceil(MW*0.75) : MW;
+  for (let x=x0; x<x1; x+=2){ for (let y=0; y<MH; y++){ const k = lab[y*MW+x], c = V.CLASSES[k]; if (car ? k === 0 : (c && c.kind==='ground')){ tops.push(y); break; } } }
+  if (tops.length < (x1-x0)/8) return;
   tops.sort((a,b)=>a-b);
-  const vh = (tops[Math.floor(tops.length*0.08)] + 0.5) * cam.vh/MH;      // far edge of the ground ≈ horizon
+  const vh = (tops[Math.floor(tops.length*(car ? 0.3 : 0.08))] + 0.5) * cam.vh/MH;      // far edge of the road ≈ horizon
   const p = Math.atan((cam.vh/2 - vh)/cam.f);
-  if (p < -0.35 || p > 0.8) return;
+  if (car ? (p < -0.2 || p > 0.25) : (p < -0.35 || p > 0.8)) return;   // a dashcam is close to level: a wild reading is a misread, not a tilt
   S.autoTilt.push(p); if (S.autoTilt.length > 12) S.autoTilt.shift();
   const sorted = [...S.autoTilt].sort((a,b)=>a-b); S.pitch = sorted[sorted.length>>1];
 }
