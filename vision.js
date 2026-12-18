@@ -271,7 +271,9 @@ V.findGlare = (src, cam, pose, moving) => {
     // never change either, but that's darkness, not dashboard. Black cells neither extend nor break the run.
     for (let x=0;x<GW;x++){ let miss=0, top=GH, dark=0;
       for (let y=GH-1;y>GH*0.3;y--){ const i=y*GW+x, info = gEdge[i] > 4 || gLum[i] > 28;
-        if (!info){ if (++dark > GH*0.15) break; continue; }
+        // a long black stretch ends the trace, except low in the picture: the dark steering-wheel/footwell area
+        // under a glowing instrument cluster at night
+        if (!info){ if (++dark > GH*0.15 && y < GH*0.6) break; continue; }
         dark = 0;
         if (gStat[i] < ms*0.3){ top=y; miss=0; } else if (++miss > 1) break; }
       ct[x] = top; }
