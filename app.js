@@ -599,6 +599,7 @@ function integrateDet(dets, cam, pose, base, canMap){
   const out = [], agents = [];
   for (const d of dets){
     const spec = V.DET[d.class], [x,y,w,h] = d.bbox; let gp = null;
+    if (w*h > cam.vw*cam.vh*0.45 || (w > cam.vw*0.8 && h > cam.vh*0.5)) continue;   // fills the picture: that's your own cab/car, seen from inside
     if (spec.ground) gp = V.toGround(x+w/2, y+h, cam, pose, 60);
     // Car mode: other cars are seen from behind or head-on, so their box width is their real width (≈1.85 m).
     // That gives a second distance that still works at night when the tyres/bottom edge can't be seen.

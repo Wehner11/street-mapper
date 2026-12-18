@@ -587,6 +587,7 @@ V.snap = (src, x, y, w, h) => {
   return sc2.toDataURL('image/jpeg', 0.8);
 };
 
+const dsc = document.createElement('canvas'), dsg = dsc.getContext('2d');
 V.detect = async (src) => {
   if(!V.detOk) return [];
   const min = V.night.on ? 0.35 : 0.45;
@@ -594,7 +595,8 @@ V.detect = async (src) => {
   if (V.detWorker && self.createImageBitmap){
     // the detector works at ~300 px inside anyway: hand it a 640-wide copy, not the full 1080p frame
     const sw = src.videoWidth || src.width, sh = src.videoHeight || src.height, k = sw > 640 ? 640/sw : 1;
-    const img = k < 1 ? await createImageBitmap(src, {resizeWidth: Math.round(sw*k), resizeHeight: Math.round(sh*k), resizeQuality: 'medium'}) : await createImageBitmap(src), id = ++wid;
+    let from = src; if (k < 1){ const W2 = Math.round(sw*k), H2 = Math.round(sh*k); if (dsc.width!==W2 || dsc.height!==H2){ dsc.width=W2; dsc.height=H2; } dsg.drawImage(src, 0, 0, W2, H2); from = dsc; }
+    const img = await createImageBitmap(from), id = ++wid;
     r = await new Promise(res => { dpend.set(id, res); V.detWorker.postMessage({type:'run', id, img, min}, [img]); setTimeout(()=>{ if (dpend.has(id)){ dpend.delete(id); res([]); } }, 8000); });
     if (k < 1) r = r.map(d => ({...d, bbox: d.bbox.map(v => v/k)}));
   } else r = await V.det.detect(src, 20, min);
