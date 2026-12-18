@@ -126,11 +126,13 @@ W.consolidate = (final) => {
 let frozen = [], pathStart = 0;
 const plainLine = L => ({id:L.id, pts:Array.from(L.pts, v=>Math.round(v*100)/100), paint:Array.from(L.paint||[]), inf:Array.from(L.inf||[]), yellow:!!L.yellow, dashed:!!L.dashed, ev:L.ev||1, conf:L.conf!=null?L.conf:1, inferred:L.inferred||null});
 // A drive starts: what's on the map already stays; this drive's lines are added on top.
-W.freezeLines = () => { frozen = W.lines.slice(); pathStart = W.path.length; };
+W.freezeLines = () => { frozen = W.lines.map(plainLine); W.lines = frozen.slice(); liveL.clear(); pathStart = W.path.length; };
 W.frozenLines = () => frozen;
-W.setLiveLines = (list) => { W.lines = frozen.concat(list.map(plainLine)); W.dirty.lines = true; };
+const liveL = new Map();
+W.setLiveLines = (changed, ids) => { for (const L of changed) liveL.set(L.id, L); const keep = new Set(ids); for (const k of liveL.keys()) if (!keep.has(k)) liveL.delete(k);
+  W.lines = frozen.concat([...liveL.values()]); W.dirty.lines = true; };
 // The detailed pass is done: its lines replace this drive's live ones and the earlier lines it merged in.
-W.setImprovedLines = (list, absorbed) => { const gone = new Set(absorbed||[]); W.lines = frozen.filter(L => !gone.has(L.id)).concat(list.map(plainLine)); frozen = W.lines.slice(); W.dirty.lines = true; };
+W.setImprovedLines = (list, absorbed) => { const gone = new Set(absorbed||[]); W.lines = frozen.filter(L => !gone.has(L.id)).concat(list.map(plainLine)); frozen = W.lines.slice(); liveL.clear(); W.dirty.lines = true; };
 // Video drives: the route as worked out over the whole drive replaces the one drawn while it ran.
 W.setRoute = (pts) => { W.path.length = Math.min(W.path.length, pathStart); let last = null;
   for (const [e,n] of pts){ if (last && Math.hypot(last[0]-e, last[1]-n) < 0.8) continue; last = [e, n, null, Date.now()]; W.path.push(last); } W.dirty.path = true; };
@@ -155,6 +157,11 @@ W.findCulDeSacs = () => {
     const bu = (suuu+suvv)/2, bv = (svvv+svuu)/2, uc = (bu*svv - bv*suv)/det, vc = (suu*bv - suv*bu)/det;
     const r = Math.sqrt(uc*uc + vc*vc + (suu+svv)/pts.length);
     if (r < 4 || r > 25) continue;
+    // a real loop: the route stays at about the same distance from the centre and goes most of the way round
+    const cx = mx+uc, cy = my+vc, dists = pts.map(p => Math.hypot(p[0]-cx, p[1]-cy)), mean = dists.reduce((a,b)=>a+b,0)/dists.length;
+    const sd = Math.sqrt(dists.reduce((a,d)=>a+(d-mean)**2,0)/dists.length);
+    const angs = new Set(pts.map(p => Math.floor((Math.atan2(p[0]-cx, p[1]-cy)+Math.PI)/(Math.PI/6))));
+    if (sd > r*0.25 || angs.size < 9 || len < Math.PI*r) continue;
     const c = {e: mx+uc, n: my+vc, r: r + 3.5};
     if (!out.some(o => Math.hypot(o.e-c.e, o.n-c.n) < o.r)) out.push(c);
     i = j;
@@ -262,7 +269,7 @@ W.elev = (e, n, raw) => {
 // ---- Save / load (IndexedDB on this device) ----
 const DB='street-mapper', ST='map';
 function idb(){ return new Promise((res,rej)=>{ const r=indexedDB.open(DB,1); r.onupgradeneeded=()=>r.result.createObjectStore(ST); r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error); }); }
-W.serialize = () => ({v:1, lines:W.lines, lanes:[...W.lanes].map(([k,v])=>[k,[Math.round(v[0]*10)/10,Math.round(v[1]*10)/10]]), origin:W.origin, nextId:W.nextId, objs:W.objs, path:W.path, alts:W.alts,
+W.serialize = () => ({v:1, lines:W.lines.map(plainLine), lanes:[...W.lanes].map(([k,v])=>[k,[Math.round(v[0]*10)/10,Math.round(v[1]*10)/10]]), origin:W.origin, nextId:W.nextId, objs:W.objs, path:W.path, alts:W.alts,
   cells:[...W.cells].map(([k,v])=>[k, Array.from(v, x=>Math.round(x*10)/10)])});
 W.save = async () => { try{ const db=await idb(); await new Promise((res,rej)=>{const tx=db.transaction(ST,'readwrite'); tx.objectStore(ST).put(W.serialize(),W.key||'walk'); tx.oncomplete=res; tx.onerror=()=>rej(tx.error);}); }catch(e){} };
 W.kvPut = async (k, v) => { try{ const db=await idb(); await new Promise((res,rej)=>{const tx=db.transaction(ST,'readwrite'); tx.objectStore(ST).put(v,k); tx.oncomplete=res; tx.onerror=()=>rej(tx.error);}); }catch(e){} };
@@ -274,6 +281,7 @@ W.restore = (d) => {
     W.dirty={cells:true,objs:true,path:true,terrain:true,lanes:true,lines:true,tiles:true}; W.rebucket();
 };
 W.load = async () => {
+  W.lines = []; frozen = []; liveL.clear(); pathStart = 0; for (const t of W.tiles.values()) t.bm?.close?.(); W.tiles.clear(); W.clearTiles = true; W.dirty.lines = true;
   try{
     const db=await idb(); const d=await new Promise((res,rej)=>{const r=db.transaction(ST).objectStore(ST).get(W.key||'walk'); r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error);});
     if(!d||d.v!==1) return false;

@@ -33,7 +33,7 @@ function startWorker(){
   try { worker = new Worker('postproc-worker.js'); } catch(e){ worker = null; return; }
   worker.onmessage = (ev) => {
     const m = ev.data;
-    if (m.type === 'lanes'){ W.setLiveLines(m.lines); P.stats.fuseMs = m.ms; P.stats.tracks = m.tracks; }
+    if (m.type === 'lanes'){ W.setLiveLines(m.changed, m.ids); P.stats.fuseMs = m.ms; P.stats.tracks = m.tracks; }
     else if (m.type === 'speed'){ if (m.v != null) P.v = m.v; P.stats.vq = m.q; P.stats.vRaw = m.raw; }
     else if (m.type === 'tiles'){ for (const t of m.tiles) W.setTile(t); }
     else if (m.type === 'imgdone'){ busyImg = Math.max(0, busyImg-1); P.stats.imgMs = m.ms; }
@@ -53,6 +53,7 @@ P.begin = (source, start, hd, yaw) => {
   P.rate = {lat:0, yaw:0}; P.improved = null; P.oncoming = 0; P.gpsV = []; P.stats = {frames:0, matched:0, ms:0, msMax:0, sent:0, imgs:0, capMs:0};
   W.freezeLines();
   P.post({type:'reset', key: W.key || 'walk', source, e: start.e, n: start.n});
+  P.post({type:'loadTiles', key: W.key || 'walk'});
 };
 P.speed = (fallback) => (P.v != null ? P.v : fallback);
 
@@ -147,9 +148,11 @@ P.capture = (video, r, cam, pose, base, t, minGap) => {
   if (busyImg > 1 || t - lastImgT < (minGap||0)) return;
   const c0 = performance.now();
   const sc = Math.min(1, 960/cam.vw), w = Math.round(cam.vw*sc), h = Math.round(cam.vh*sc);
+  // per label: 1 = a vehicle (never road), 2 = ground (road, sidewalk, grass...). By day only ground is painted;
+  // at night the AI often calls the dark road something else, so then only vehicles are left out.
   const nk = Object.keys(V.CLASSES).length;
   if (!kinds || kindsN !== nk){ kindsN = nk; kinds = new Uint8Array(256);
-    for (const k in V.CLASSES){ const c = V.CLASSES[k]; if (c && c.kind==='veh') kinds[k] = 1; } }
+    for (const k in V.CLASSES){ const c = V.CLASSES[k]; if (c && c.kind==='veh') kinds[k] = 1; else if (c && c.kind==='ground') kinds[k] = 2; } }
   const G = V.glare, msg = {type:'img', t, sc, cam:{vw:cam.vw, vh:cam.vh, f:cam.f}, pose:{h:pose.h, pitch:pose.pitch, roll:pose.roll||0},
     base:{e:base.e, n:base.n, hd:base.hd}, yaw: P.yaw, dash: V.dashProf ? Float32Array.from(V.dashProf) : null, dashV: V.dashV||0,
     pillars: V.pillars ? V.pillars.map(x=>x?1:0) : null, glare: G && G.m ? {m: G.m.slice(), W: G.W, H: G.H} : null,

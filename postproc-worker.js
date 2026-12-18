@@ -12,7 +12,9 @@ async function keys(prefix){ try { const db = await idb(); return await new Prom
 async function delRange(prefix){ try { const db = await idb(); await new Promise((res, rej) => { const tx = db.transaction(ST, 'readwrite'); tx.objectStore(ST).delete(IDBKeyRange.bound(prefix, prefix + '\uffff')); tx.oncomplete = res; tx.onerror = () => rej(tx.error); }); } catch(e){} }
 
 // ---------------- state ----------------
-const S = {key:'walk', source:'video', frames:[], speeds:[], kf:[], tracks:[], nextId:1, lastEmit:0, dirty:false, pending:[], prevBev:null, vHist:[], v:null, origin:null};
+// useV: trust the speed read off the road texture. Off for now: at 640 px video, at night, or with only solid
+// lines in view it locks onto things fixed to the car and reads far too slow; the assumed speed is safer.
+const S = {useV:false, key:'walk', source:'video', frames:[], speeds:[], kf:[], tracks:[], nextId:1, lastEmit:0, dirty:false, pending:[], prevBev:null, vHist:[], v:null, origin:null};
 const median = a => { if (!a.length) return null; const s = a.slice().sort((x,y)=>x-y), n = s.length; return n%2 ? s[n>>1] : (s[n/2-1]+s[n/2])/2; };
 const sleep0 = () => new Promise(r => setTimeout(r, 0));
 
@@ -32,13 +34,31 @@ function badGrid(m){
   for (let y=0;y<GH;y++){ const v = (y+0.5)/GH*vh;
     for (let x=0;x<GW;x++){ const u = (x+0.5)/GW*vw; let bad = 0;
       if (m.pillars && m.pillars[Math.min(63, Math.floor(u/vw*64))]) bad = 1;
-      else if (m.dash ? v >= m.dash[Math.min(m.dash.length-1, Math.floor(u/vw*m.dash.length))] - vh*0.01 : (m.dashV && v >= m.dashV)) bad = 1;
+      else if (m.dash ? v >= m.dash[Math.min(m.dash.length-1, Math.floor(u/vw*m.dash.length))] - vh*0.04 : (m.dashV && v >= m.dashV)) bad = 1;
       else if (m.glare && m.glare.m){ const gx = Math.floor(u/vw*m.glare.W), gy = Math.floor(v/vh*m.glare.H); if (gx>=0 && gy>=0 && gx<m.glare.W && gy<m.glare.H && m.glare.m[gy*m.glare.W+gx] > 0) bad = 1; }
-      if (!bad && m.lab && m.MW){ const lx = Math.floor(u/vw*m.MW), ly = Math.floor(v/vh*m.MH); if (m.kinds[m.lab[ly*m.MW+lx]]) bad = 1; }
+      if (!bad && m.lab && m.MW){ const lx = Math.floor(u/vw*m.MW), ly = Math.floor(v/vh*m.MH), k = m.kinds[m.lab[ly*m.MW+lx]]; if (k === 1 || (!m.night && k !== 2)) bad = 1; }
       g[y*GW+x] = bad; } }
   const o = g.slice();   // grow by one cell: edges of cars smear onto the road otherwise
   for (let y=1;y<GH-1;y++) for (let x=1;x<GW-1;x++) if (g[y*GW+x]) { o[y*GW+x-1]=o[y*GW+x+1]=o[(y-1)*GW+x]=o[(y+1)*GW+x]=1; }
   return o;
+}
+
+// Parts of the picture that stay the same while driving are in the car (a phone on the dash, a mount, a sticker,
+// the hood): they must never be painted onto the road. Track how much each cell changes frame to frame.
+let statD = null, prevLg = null, statN = 0;
+function staticMask(px, iw, ih, grid){
+  const Lg = new Float32Array(GW*GH);
+  for (let y=0;y<GH;y++) for (let x=0;x<GW;x++){ let s = 0;
+    for (const [a,b] of [[0.3,0.3],[0.7,0.3],[0.3,0.7],[0.7,0.7]]){ const p = (Math.min(ih-1, Math.floor((y+b)/GH*ih))*iw + Math.min(iw-1, Math.floor((x+a)/GW*iw)))*4; s += px[p] + px[p+1] + px[p+2]; }
+    Lg[y*GW+x] = s/12; }
+  if (prevLg){ if (!statD) statD = new Float32Array(GW*GH).fill(12);
+    for (let i=0;i<GW*GH;i++) statD[i] += (Math.abs(Lg[i] - prevLg[i]) - statD[i])*0.12; statN++; }
+  prevLg = Lg;
+  if (statN < 10) return;
+  const lv = []; for (let i=Math.floor(GH*0.4)*GW;i<GW*GH;i+=3) if (!grid[i]) lv.push(statD[i]);
+  lv.sort((a,b)=>a-b); const typ = lv.length ? lv[lv.length>>1] : 0; if (typ < 2) return;   // not moving: everything is still
+  const thr = Math.max(1.0, typ*0.15);
+  for (let i=0;i<GW*GH;i++) if (statD[i] < thr) grid[i] = 1;
 }
 
 // ---------------- road photo mosaic ----------------
@@ -59,7 +79,7 @@ async function tileGet(i, j){
 // Paint one picture onto the ground tiles, seen from camera base {e,n,hd}. Closer views win (weight falls fast with range).
 async function paint(job, base){
   const {cam, pose, sc, px, iw, ih, grid} = job, proj = projector(cam, pose), o = {u:0, v:0};
-  const sn = Math.sin(base.hd), cs = Math.cos(base.hd), FMIN = 5.5, FMAX = 26, RMAX = 11, gain = job.gain || 1;
+  const sn = Math.sin(base.hd), cs = Math.cos(base.hd), FMIN = 5.5, FMAX = 26, RMAX = 9, gain = job.gain || 1;
   let e0 = 1e9, e1 = -1e9, n0 = 1e9, n1 = -1e9;
   for (const [f, r] of [[FMIN,-RMAX],[FMIN,RMAX],[FMAX,-RMAX],[FMAX,RMAX]]){ const e = base.e + f*sn + r*cs, n = base.n + f*cs - r*sn; e0 = Math.min(e0, e); e1 = Math.max(e1, e); n0 = Math.min(n0, n); n1 = Math.max(n1, n); }
   const vw = cam.vw, vh = cam.vh, gx = GW/vw, gy = GH/vh;
@@ -157,8 +177,9 @@ function speedFrom(job){
   // only trusted when the readings agree with each other (solid lines at night, or dashes passing at a multiple of
   // their spacing, give no usable reading; then the app keeps its assumed speed)
   if (S.vHist.length >= 6){ const md = median(S.vHist), mad = median(S.vHist.map(x => Math.abs(x - md)));
-    if (mad < md*0.15 && md > 2) S.v = S.v == null ? md : S.v + (md - S.v)*0.35; }
-  postMessage({type:'speed', v: S.v, q: +m.r.toFixed(2), raw: +v.toFixed(1)});
+    if (mad < md*0.15 && md > 2) S.vSeen = S.vSeen == null ? md : S.vSeen + (md - S.vSeen)*0.35; }
+  if (S.useV) S.v = S.vSeen;
+  postMessage({type:'speed', v: S.v, seen: S.vSeen, q: +m.r.toFixed(2), raw: +v.toFixed(1)});
 }
 
 // ---------------- pictures from the camera ----------------
@@ -167,6 +188,7 @@ async function onImg(m){
   const t0 = performance.now(), bm = m.bm, iw = bm.width, ih = bm.height;
   const c = new OffscreenCanvas(iw, ih), x = c.getContext('2d', {willReadFrequently:true}); x.drawImage(bm, 0, 0); bm.close();
   const px = x.getImageData(0, 0, iw, ih).data, grid = badGrid(m);
+  staticMask(px, iw, ih, grid);
   const job = {t: m.t, cam: m.cam, pose: m.pose, sc: m.sc, px, iw, ih, grid, base: m.base, yaw: m.yaw||0};
   job.gain = roadGain(job);
   speedFrom(job);
@@ -269,8 +291,8 @@ function buildTrack(T, sigma, minObs, minLen){
   return res;
 }
 // Two tracks that are really one painted line (lost for a moment, picked up again): merge them.
-function mergeTracks(tracks){
-  const live = tracks.filter(T => T.nObs >= 2);
+function mergeTracks(tracks, sNow){
+  const live = tracks.filter(T => T.nObs >= 2 && (sNow == null || T.lastS > sNow - 250));
   const pts = new Map(); for (const T of live){ const b = buildTrack(T, 1.5, 1, 1); const m = new Map(); if (b) for (const sg of b) for (const p of sg.pts) m.set(Math.floor(p.s), p); pts.set(T, m); }
   for (let a=0; a<live.length; a++){ const A = live[a]; if (A.dead) continue;
     for (let b=a+1; b<live.length; b++){ const B = live[b]; if (B.dead) continue;
@@ -293,10 +315,13 @@ function pack(L, extra){
 function emitLive(force){
   const now = performance.now(); if (!force && (now - S.lastEmit < 700 || !S.dirty)) return;
   S.lastEmit = now; S.dirty = false; const t0 = performance.now();
-  if ((S.mergeN = (S.mergeN||0) + 1) % 4 === 0 || force) S.tracks = mergeTracks(S.tracks);
-  const lines = [];
-  for (const T of S.tracks){ if (T.changed){ T.built = buildTrack(T, 2, 3, 8) || []; T.changed = false; } for (const L of (T.built||[])) lines.push(pack(L)); }
-  postMessage({type:'lanes', lines, tracks: S.tracks.length, ms: +(performance.now()-t0).toFixed(1)});
+  const sNow = S.frames.length ? S.frames[S.frames.length-1].pose.s : null;
+  if ((S.mergeN = (S.mergeN||0) + 1) % 4 === 0 || force) S.tracks = mergeTracks(S.tracks, force ? null : sNow);
+  // only what changed travels to the map (long drives would otherwise resend everything twice a second)
+  const changed = [], ids = [];
+  for (const T of S.tracks){ const was = T.changed; if (was){ T.built = (buildTrack(T, 2, 3, 8) || []).map((L, i) => pack({...L, id: 't'+T.id+'_'+i})); T.changed = false; }
+    for (const L of T.built){ ids.push(L.id); if (was) changed.push(L); } }
+  postMessage({type:'lanes', changed, ids, tracks: S.tracks.length, ms: +(performance.now()-t0).toFixed(1)});
 }
 
 // ---------------- the detailed pass after the drive ----------------
@@ -314,7 +339,7 @@ function refineRoute(){
     let acc = F[0].pose.hd; const uh = F.map((f,i) => i ? (acc += Math.atan2(Math.sin(f.pose.hd - F[i-1].pose.hd), Math.cos(f.pose.hd - F[i-1].pose.hd))) : acc), h = smoothArr(uh, 2);
     let s = 0; return F.map((f, i) => { if (i) s += Math.hypot(e[i]-e[i-1], n[i]-n[i-1]); return {e:e[i], n:n[i], hd:h[i], s}; });
   }
-  let good = S.speeds.filter(x => x.ok); const vAll0 = median(good.map(x=>x.v)) || 0;
+  let good = S.useV ? S.speeds.filter(x => x.ok) : []; const vAll0 = median(good.map(x=>x.v)) || 0;
   if (good.length < 6 || median(good.map(x => Math.abs(x.v - vAll0))) > vAll0*0.15) good = [];   // readings disagree: keep the drive's own steps
   const vAll = good.length ? vAll0 : null;
   const vAt = t => { if (!good.length) return null; const near = good.filter(x => Math.abs(x.t - t) <= 1.6).map(x => x.v); return near.length >= 3 ? median(near) : vAll; };
@@ -365,9 +390,28 @@ const slopeAt = (m, s) => { const a = m.st.get(s-3), b = m.st.get(s+3); return a
 // the road obviously continues, and lay out the other direction of a confirmed two-way road.
 function infer(R, M, stats, ctx){
   const occupied = (s, d, self, tol=0.8) => M.some(o => o !== self && o.st.has(s) && Math.abs(o.st.get(s).d - d) < tol);
+  // 2. the usual lane width here
+  const widths = [], sMin = Math.min(...M.map(m=>m.s0)), sMax = Math.max(...M.map(m=>m.s1));
+  for (let s = Math.ceil(sMin); s <= sMax; s += 3){ const ds = M.map(m => dAt(m, s)).filter(d => d != null).sort((a,b)=>a-b);
+    for (let i=0;i+1<ds.length;i++){ const g = ds[i+1]-ds[i]; if (g > 2.6 && g < 4.6) widths.push(g); } }
+  const LW = median(widths) || 3.6; stats.laneWidth = +LW.toFixed(2);
+  // 0. what can't be a lane marking: short pieces lying inside a lane between two long lines (hood reflections,
+  //    tar seams, skid marks), and pieces running across the others' direction
+  const lenOf = m => m.s1 - m.s0, slopes = M.filter(m => lenOf(m) > 25).map(m => endSlope(m, true));
+  const typSlope = median(slopes) ?? 0;
+  for (let i=M.length-1;i>=0;i--){ const m = M[i]; if (lenOf(m) > 30) continue;
+    let inside = 0, tot = 0;
+    for (const [s, p] of m.st){ tot++; const ds = M.filter(o => o !== m && lenOf(o) > 40).map(o => dAt(o, s)).filter(d => d != null);
+      const l = Math.max(-1e9, ...ds.filter(d => d < p.d - 0.6)), r = Math.min(1e9, ...ds.filter(d => d > p.d + 0.6)); if (r - l < 5) inside++; }
+    const crossing = Math.abs(endSlope(m, true) - typSlope) > 0.08;
+    // a short piece off the lane grid (not a whole number of lanes from a long line beside it) is not a lane line
+    const offs = M.filter(o => o !== m && lenOf(o) > 40).map(o => { const ds = []; for (const [s, p] of m.st){ const d = dAt(o, s); if (d != null) ds.push(Math.abs(p.d - d)); } return median(ds); }).filter(x => x != null);
+    const offGrid = lenOf(m) < 20 && offs.length && offs.every(x => { const k = Math.round(x/LW); return k < 1 || Math.abs(x - k*LW) > 0.7; });
+    if (offGrid){ M.splice(i, 1); stats.dropped = (stats.dropped||0) + 1; continue; }
+    if (inside > tot*0.5 || crossing){ M.splice(i, 1); stats.dropped = (stats.dropped||0) + 1; } }
   // 1. join pieces of one line across gaps (cars in the way, worn paint) when the ends line up: a Hermite curve
   //    through the gap keeps the road's curvature. Ends that point apart (a ramp splitting off) are not joined.
-  let joined = true;
+  const joinAll = () => { let joined = true;
   while (joined){ joined = false; M.sort((a,b) => a.s0 - b.s0);
     outer: for (const A of M){ for (const B of M){ if (A === B || B.s0 <= A.s1 || B.s0 - A.s1 > 80 || A.yellow !== B.yellow) continue;
       const gap = B.s0 - A.s1, mA = endSlope(A, true), mB = endSlope(B, false), dA = A.st.get(A.s1).d, dB = B.st.get(B.s0).d;
@@ -376,22 +420,11 @@ function infer(R, M, stats, ctx){
         A.st.set(s, {d: h00*dA + h10*gap*mA + h01*dB + h11*gap*mB, paint: A.dashed ? stylized(s) : 1, inf: true, dashed: A.dashed}); }
       for (const [s, p] of B.st) A.st.set(s, p);
       A.s1 = B.s1; A.ev += B.ev; M.splice(M.indexOf(B), 1); stats.joined++; joined = true; break outer; } } }
-  // 2. the usual lane width here
-  const widths = [], sMin = Math.min(...M.map(m=>m.s0)), sMax = Math.max(...M.map(m=>m.s1));
-  for (let s = Math.ceil(sMin); s <= sMax; s += 3){ const ds = M.map(m => dAt(m, s)).filter(d => d != null).sort((a,b)=>a-b);
-    for (let i=0;i+1<ds.length;i++){ const g = ds[i+1]-ds[i]; if (g > 2.6 && g < 4.6) widths.push(g); } }
-  const LW = median(widths) || 3.6; stats.laneWidth = +LW.toFixed(2);
-  // 3. a line missing between two lines two lanes apart (hidden by traffic all the way): put it back, dashed white
-  const mids = new Map();
-  for (let s = Math.ceil(sMin); s <= sMax; s++){ const here = M.map(m => dAt(m, s)).filter(d => d != null).sort((a,b)=>a-b);
-    for (let i=0;i+1<here.length;i++){ const g = here[i+1] - here[i]; if (g > LW*1.7 && g < LW*2.3){ const d = (here[i] + here[i+1])/2, key = Math.round(d/1.5); if (!mids.has(key)) mids.set(key, new Map()); mids.get(key).set(s, d); } } }
-  for (const run of mids.values()){ const ks = [...run.keys()].sort((a,b)=>a-b); let seg = [];
-    const flush = () => { if (seg.length >= 20){ const m = {id: 'inf'+(stats.added+1), st: new Map(), s0: seg[0], s1: seg[seg.length-1], yellow: false, dashed: true, ev: 0, inferred: 'missing lane line'};
-      for (const s of seg) m.st.set(s, {d: run.get(s), paint: stylized(s), inf: true, dashed: true}); M.push(m); stats.added++; } seg = []; };
-    for (const s of ks){ if (seg.length && s - seg[seg.length-1] > 3) flush(); seg.push(s); } flush(); }
+  };
+  joinAll();
   // 4. carry a line on where a parallel neighbour keeps going at the same spacing (≤ 100 m), stopping where
   //    anything else is, or where the neighbour bends away (ramps, lane drops: those lines really end)
-  for (const A of M.slice()){ if (A.inferred) continue;
+  for (const A of M.slice()){ if (A.inferred || A.s1 - A.s0 < 30) continue;
     for (const dir of [1, -1]){ const sEnd = dir > 0 ? A.s1 : A.s0, dEnd = A.st.get(sEnd).d, mA = endSlope(A, dir > 0);
       const nb = M.filter(B => B !== A && !B.inferred && B.st.has(sEnd) && Math.abs(B.st.get(sEnd).d - dEnd) > LW*0.7 && Math.abs(B.st.get(sEnd).d - dEnd) < LW*2.3 && (dir > 0 ? B.s1 > sEnd + 15 : B.s0 < sEnd - 15));
       if (!nb.length) continue;
@@ -401,6 +434,15 @@ function infer(R, M, stats, ctx){
       for (let s = sEnd + dir; Math.abs(s - sEnd) <= 100 && B.st.has(s); s += dir){ const sb = slopeAt(B, s); if (sb != null && Math.abs(sb - mB) > 0.04) break;
         const d = B.st.get(s).d + off; if (occupied(s, d, A)) break; A.st.set(s, {d, paint: A.dashed ? stylized(s) : 1, inf: true, dashed: A.dashed}); n++; }
       if (n){ if (dir > 0) A.s1 += n; else A.s0 -= n; stats.extended += n; } } }
+  joinAll();   // carried-on lines may now meet the next piece of the same line
+  // 3. a line missing between two lines two lanes apart (hidden by traffic all the way): put it back, dashed white
+  const mids = new Map();
+  for (let s = Math.ceil(sMin); s <= sMax; s++){ const here = M.map(m => dAt(m, s)).filter(d => d != null).sort((a,b)=>a-b);
+    for (let i=0;i+1<here.length;i++){ const g = here[i+1] - here[i]; if (g > LW*1.7 && g < LW*2.3){ const d = (here[i] + here[i+1])/2, key = Math.round(d/1.5); if (!mids.has(key)) mids.set(key, new Map()); mids.get(key).set(s, d); } } }
+  for (const run of mids.values()){ const ks = [...run.keys()].sort((a,b)=>a-b); let seg = [];
+    const flush = () => { if (seg.length >= 20){ const m = {id: 'inf'+(stats.added+1), st: new Map(), s0: seg[0], s1: seg[seg.length-1], yellow: false, dashed: true, ev: 0, inferred: 'missing lane line'};
+      for (const s of seg) m.st.set(s, {d: run.get(s), paint: stylized(s), inf: true, dashed: true}); M.push(m); stats.added++; } seg = []; };
+    for (const s of ks){ if (seg.length && s - seg[seg.length-1] > 3) flush(); seg.push(s); } flush(); }
   // 5. two-way road, only when confirmed: a yellow centre line on our left PLUS a second sign of traffic the other
   //    way (oncoming headlights/vehicles, or a dashed yellow passing zone), at town speeds, one or two lanes our way.
   //    The other side gets the same lanes, flagged inferred until a drive the other way confirms them.
@@ -472,7 +514,7 @@ async function improve(m){
   prog(0.05, 'Improving map: joining lane lines'); await sleep0();
   let tracks = [];
   S.frames.forEach((F, i) => addFrame(tracks, F, poses[i]));
-  tracks = mergeTracks(tracks);
+  tracks = mergeTracks(tracks, null);
   const lines = [];
   for (const T of tracks){ const b = buildTrack(T, 3, 5, 12); if (b) for (const L of b) lines.push(L); }
   stats.observed = lines.length;
@@ -539,6 +581,7 @@ async function handle(m){
   switch (m.type){
     case 'reset':
       await paintPending(true); await flushTiles(null, true);
+      statD = null; prevLg = null; statN = 0;
       S.key = m.key; S.source = m.source || 'video'; S.frames = []; S.speeds = []; S.tracks = []; S.pending = []; S.prevBev = null; S.vHist = []; S.v = null; S.dirty = false; S.refined = false;
       await delRange('kf:'+S.key+':'); S.kf = []; kfIdx = 0; lastKfT = -1e9;
       break;
