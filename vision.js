@@ -60,9 +60,10 @@ const DET = {
   'traffic light':{o:'tlight', w:0.35, label:'Traffic light'},
   'parking meter':{o:'meter', w:0.25, label:'Parking meter', ground:true},
   'potted plant': {o:'planter', w:0.5, label:'Planter', ground:true},
-  'car':       {agent:'car', ground:true, label:'Car'},
-  'truck':     {agent:'truck', ground:true, label:'Truck'},
-  'bus':       {agent:'bus', ground:true, label:'Bus'},
+  // back/front widths: from the road, cars are seen from behind (same way) or head-on (other side)
+  'car':       {agent:'car', ground:true, label:'Car', rear:1.85},
+  'truck':     {agent:'truck', ground:true, label:'Truck', rear:2.3},
+  'bus':       {agent:'bus', ground:true, label:'Bus', rear:2.55},
   'person':    {agent:'person', ground:true, label:'Person'},
   'bicycle':   {agent:'bike', ground:true, label:'Bike'},
   'motorcycle':{agent:'bike', ground:true, label:'Motorcycle'},
@@ -238,7 +239,7 @@ V.findGlare = (src, cam, pose, moving) => {
     const i=y*GW+x;
     if (clip[i]){ let c=0; for (let dy=-1;dy<=1;dy++) for (let dx=-1;dx<=1;dx++){ const xx=x+dx, yy=y+dy; if (xx>=0&&yy>=0&&xx<GW&&yy<GH) c+=clip[yy*GW+xx]; } if (c>=4) m[i]=1; }
     // stuck overlay: has texture, yet barely changes while everything else streams past
-    if (!m[i] && y>hv && V.glare.n>25 && ms>3 && gEdge[i]>9 && gStat[i] < ms*0.22) m[i]=2;
+    if (!m[i] && (y>hv || y<GH*0.2) && V.glare.n>25 && ms>3 && gEdge[i]>9 && gStat[i] < ms*0.22) m[i]=2;
   }
   // grow blown-out patches a little to cover their halo
   const out = m.slice(); let bad=0, low=0;
@@ -333,14 +334,17 @@ V.fitLanes = (dots, now=performance.now()) => {
     }
     const t = Math.tan(best.th), H = best.H, used = new Set();
     // 2. columns with enough points are lane lines (at least 1.2 m apart)
-    const peaks = [...H.entries()].filter(([,v])=>v>=3).sort((a,b)=>b[1]-a[1]);
+    // smooth over neighbouring bins: a dashed or slightly curved line spreads over a few of them
+    const sm = new Map(); for (const k of H.keys()) for (const j of [k-1,k,k+1]) if (!sm.has(j)) sm.set(j, (H.get(j-1)||0)*0.6 + (H.get(j)||0) + (H.get(j+1)||0)*0.6);
+    const peaks = [...sm.entries()].filter(([,v])=>v>=4).sort((a,b)=>b[1]-a[1]);
     for (const [k] of peaks){
-      if ([...used].some(u => Math.abs(u-k) < 5)) continue;
+      if ([...used].some(u => Math.abs(u-k) < 9)) continue;   // real lane lines are ≥2.2 m apart (a double yellow counts as one)
       used.add(k);
       const pts = dots.filter(p => Math.abs((p.gp.right - p.gp.fwd*t) - k*0.25) < 0.45);
-      if (pts.length < 3) continue;
+      if (pts.length < 4) continue;
       // 3. least squares fit (curve only when the line is long enough to show one)
       let f0=1e9, f1=-1e9; for (const p of pts){ f0=Math.min(f0,p.gp.fwd); f1=Math.max(f1,p.gp.fwd); }
+      if (f1 - f0 < 2.5) continue;                     // a lane line runs along the road, not a speck or a crosswalk bar
       const quad = f1 - f0 > 14 && pts.length >= 10;
       const fit = lsq(pts.map(p=>p.gp.fwd), pts.map(p=>p.gp.right), quad ? 2 : 1);
       if (!fit) continue;
@@ -353,12 +357,12 @@ V.fitLanes = (dots, now=performance.now()) => {
   // 4. match to last frame's lines and blend; keep a line alive briefly if it's missed
   const next = [];
   for (const L of fresh){
-    const P = prevLanes.find(p => !p.taken && Math.abs(p.a - L.a) < 0.7);
+    const P = prevLanes.find(p => !p.taken && Math.abs(p.a - L.a) < 0.9);
     if (P){ P.taken = true; const w = 0.45;
       next.push({...L, a:P.a+(L.a-P.a)*w, b:P.b+(L.b-P.b)*w, c:P.c+(L.c-P.c)*w, f0:Math.min(L.f0, P.f0+0.5), f1:P.f1+(L.f1-P.f1)*w, seen:now, hits:Math.min(20,(P.hits||1)+1), dashed:(P.hits>3 && P.dashed!==L.dashed) ? P.dashed : L.dashed, yellow: L.yellow});
     } else next.push({...L, seen:now, hits:1});
   }
-  for (const P of prevLanes) if (!P.taken && now - P.seen < 600) next.push({...P, hits:Math.max(1,P.hits-1)});
+  for (const P of prevLanes) if (!P.taken && now - P.seen < 1400) next.push({...P, hits:Math.max(1,P.hits-1)});
   for (const L of next) delete L.taken;
   prevLanes = next.sort((a,b)=>a.a-b.a); if (V.laneStats) V.laneStats.lines = fresh.length;
   return prevLanes;
@@ -373,6 +377,32 @@ function lsq(xs, ys, deg){
     for (let r=0;r<n;r++) if (r!==c){ const f=A[r][c]/A[c][c]; for (let k=c;k<=n;k++) A[r][k]-=f*A[c][k]; } }
   return Array.from({length:n}, (_,r)=>A[r][n]/A[r][r]);
 }
+
+// What a sign-shaped patch looks like: its colours tell what kind of sign it is (and so how big it
+// really is), or that it's not a sign at all (a dark patch, a lamp, a tail light).
+const pc = document.createElement('canvas'), pg = pc.getContext('2d', {willReadFrequently:true}); pc.width = pc.height = 16;
+V.patch = (src, x, y, w, h) => {
+  pg.drawImage(src, x, y, Math.max(1,w), Math.max(1,h), 0, 0, 16, 16);
+  const d = pg.getImageData(0,0,16,16).data; let L=0, clip=0, green=0, blue=0, yellow=0, red=0, white=0, brown=0;
+  for (let i=0;i<d.length;i+=4){ const r=d[i], g=d[i+1], b=d[i+2], Y=r*0.3+g*0.59+b*0.11; L+=Y;
+    if (Math.min(r,g,b) > 235) clip++;
+    if (g > r+18 && g > b-5 && g > 50) green++;
+    else if (b > r+25 && b > g+5 && b > 60) blue++;
+    else if (r > 120 && g > 90 && b < g*0.6 && r > g*0.95) yellow++;
+    else if (r > 110 && r > g*1.7 && r > b*1.7) red++;
+    else if (r > 120 && g > 70 && b < 90 && r > g*1.15) brown++;
+    if (Y > 170 && Math.max(r,g,b)-Math.min(r,g,b) < 40) white++; }
+  const n = 256; return {lum:L/n, clip:clip/n, green:green/n, blue:blue/n, yellow:yellow/n, red:red/n, white:white/n, brown:brown/n};
+};
+// Real sizes (width in metres) by kind: big green highway guide signs, blue info, yellow warning, white/red regulatory.
+V.signKind = (p) => {
+  if (p.green > 0.3) return {kind:'guide', label:'Highway sign', w:3.6, max:90};
+  if (p.blue > 0.3) return {kind:'info', label:'Info sign', w:1.2, max:50};
+  if (p.brown > 0.35) return {kind:'info', label:'Info sign', w:1.5, max:50};
+  if (p.yellow > 0.25) return {kind:'warning', label:'Warning sign', w:0.75, max:40};
+  if (p.red > 0.25) return {kind:'regulatory', label:'Sign', w:0.75, max:35};
+  return {kind:'regulatory', label:'Sign', w:0.6, max:30};
+};
 
 // Small snapshot of a sign, kept so Claude can read it later.
 const sc2 = document.createElement('canvas'), sg2 = sc2.getContext('2d');

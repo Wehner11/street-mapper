@@ -67,8 +67,9 @@ W.voteLane = (e, n, yellow, wgt) => {
 W.laneType = v => (v[0]+v[1] >= 1.0) ? (v[1] > v[0]*0.6 ? 'yellow' : 'white') : null;
 
 // Object sightings: merge into the nearest existing object of the same kind.
-W.sight = (o, e, n, w, h, manual, hd, wgt=1, img=null, imgSize=0) => {
-  const spec = OBJ[o]; let best=null, bd=spec.r;
+W.sight = (o, e, n, w, h, manual, hd, wgt=1, img=null, imgSize=0, extra=null) => {
+  // extra.r: wider merge radius for far, fast sightings (a sign 60 m away is only placed to within a few metres)
+  const spec = OBJ[o]; let best=null, bd=Math.max(spec.r, extra?.r||0);
   for (const ob of W.objs){ if(ob.o!==o) continue; const d=Math.hypot(ob.e-e, ob.n-n); if(d<bd){bd=d;best=ob;} }
   const now = Date.now();
   if (best){
@@ -76,8 +77,8 @@ W.sight = (o, e, n, w, h, manual, hd, wgt=1, img=null, imgSize=0) => {
     best.e += (e-best.e)*k; best.n += (n-best.n)*k;
     if(w) best.w = best.w? best.w+(w-best.w)*k : w;
     if(h) best.h = best.h? best.h+(h-best.h)*k : h;
-    best.c+=wgt; best.t=now; if(img && imgSize>(best.imgSize||0)){ best.img=img; best.imgSize=imgSize; } if(manual) best.manual=true; if(hd!=null&&best.hd==null) best.hd=hd;
-  } else W.objs.push({id:W.nextId++, o, e, n, w:w||0, h:h||0, c: manual?99:wgt, t:now, manual:!!manual, hd: hd??null, img, imgSize});
+    best.c+=wgt; best.t=now; if (extra?.label && (!best.label || imgSize>=(best.imgSize||0))) best.label = extra.label; if(img && imgSize>(best.imgSize||0)){ best.img=img; best.imgSize=imgSize; } if(manual) best.manual=true; if(hd!=null&&best.hd==null) best.hd=hd;
+  } else W.objs.push({id:W.nextId++, o, e, n, w:w||0, h:h||0, c: manual?99:wgt, t:now, manual:!!manual, hd: hd??null, img, imgSize, label: extra?.label||undefined});
   W.dirty.objs = true;
 };
 W.real = () => W.objs.filter(ob => ob.c >= OBJ[ob.o].need);

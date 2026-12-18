@@ -309,7 +309,8 @@ function laneLoop(){
     if (S.fix){ const w = (V.night.on ? 0.7 : 1) * Math.min(4, Math.max(1, (S.speed||0)/6));
       // the ground right under the car is road — you're driving on it
       if (set.mode==='car' && (S.speed||0) > 3) for (let f=0.5; f<=4; f+=0.5) for (let r=-1; r<=1; r+=0.5){ const p = toWorld({fwd:f, right:r}, base); W.voteGround(p.e, p.n, 'road', 0.5); }
-      for (const d of dots){ const p = toWorld(d.gp, base), k = inLane.has(d) ? 1 : 0.25;   // stray specks count much less
+      for (const d of dots){ if (set.mode==='car' && d.gp.fwd < 4.5) continue;
+        const p = toWorld(d.gp, base), k = inLane.has(d) ? 1 : 0.25;   // stray specks count much less
         W.voteLane(p.e, p.n, d.yellow, k*w/(1+d.gp.dist/10)); if (k===1 && pts.length<120) pts.push([p.e,p.n,0.06, 1, d.yellow?0.82:1, d.yellow?0.24:1]); } }
     if (pts.length) M3.addPoints(pts);
     S.laneDots = dots; S.lanes = lanes; S.lanePose = {cam, pose};
@@ -327,6 +328,7 @@ function integrate(r, cam, pose, base, canMap){
       if (V.inGlare((x+0.5)*sx, (y+0.5)*sy, cam)) continue;
       const gp = V.toGround((x+0.5)*sx, (y+0.5)*sy, cam, pose, maxG); if (!gp) continue;
       // from a car, shiny asphalt (and the hood's reflection) looks like "water" to the AI: near the car it's road
+      if (set.mode==='car' && gp.fwd < 4) continue;              // the hood hides the first few metres: anything "there" is the car itself
       let g = c.g; if (set.mode!=='walk' && g==='water' && gp.dist < 20) g = 'road';
       const w = toWorld(gp, base), fillK = night && g!=='road' && g!=='sidewalk' ? 0.25 : 1; W.voteGround(w.e, w.n, g, wN*fillK/(1+gp.dist/4));
       if ((x+y)%4===1) { const k = rgb(c.col), j = gp.dist*0.03; pts.push([w.e+(Math.random()-0.5)*j*4, w.n+(Math.random()-0.5)*j*4, 0.06, k[0]*0.55, k[1]*0.55, k[2]*0.55]); }
@@ -336,14 +338,30 @@ function integrate(r, cam, pose, base, canMap){
     const u = (b.bx+0.5)*sx, v = (b.y1+1)*sy, wpx = (b.x1-b.x0+1)*sx;
     let gp = null, w = 0, h = 0, hd = null, label = '', img = null;
     if (V.inGlare(u, Math.min(cam.vh-1, v), cam) || V.inGlare(u, ((b.y0+b.y1+1)/2)*sy, cam)) continue;   // seen through glare: don't trust it
+    let extra = null;
     if (b.o==='sign'){
-      const d = cam.f*0.6/wpx; if (d<1 || d>(night?18:28)) continue;
-      gp = V.atDistance(((b.x0+b.x1+1)/2)*sx, ((b.y0+b.y1+1)/2)*sy, d, cam, pose); label='Sign';
-      hd = base.hd + Math.PI;                                     // the sign faces you
-      if (wpx >= 26) img = V.snap(video, b.x0*sx, b.y0*sy, wpx, (b.y1-b.y0+1)*sy);
+      const hpx = (b.y1-b.y0+1)*sy, cx = ((b.x0+b.x1+1)/2), cy = ((b.y0+b.y1+1)/2);
+      if (V.nearVeh(lab, MW, MH, Math.min(MW-1,cx|0), Math.min(MH-1,cy|0), 1)) continue;           // on/next to a car: tail light, plate, bumper sticker
+      const P = V.patch(video, b.x0*sx, b.y0*sy, wpx, hpx);
+      if (P.lum < (night ? 28 : 40)) continue;                     // dark patch: nothing a sign would show
+      if (P.clip > 0.3 && P.green < 0.2 && P.blue < 0.2) continue; // a lamp, headlight or streetlight, not a sign
+      if (night && P.red > 0.3 && P.white < 0.06) continue;         // glowing red with no white letters = tail light
+      if (b.touchesBottom || b.touchesTop && P.green < 0.3) continue;
+      const K = V.signKind(P), d = cam.f*K.w/wpx; if (d<3 || d>(night ? Math.min(K.max, 60) : K.max)) continue;
+      gp = V.atDistance(cx*sx, cy*sy, d, cam, pose); label = K.label;
+      if (gp.up < 0.3) continue;                                    // signs stand up off the road; this is on the road surface
+      hd = base.hd + Math.PI;                                       // the sign faces you
+      if (wpx >= 26) img = V.snap(video, b.x0*sx, b.y0*sy, wpx, hpx);
+      extra = {r: Math.max(2, d*0.15), label: K.label};
+      w = K.w;
     } else {
       if (b.touchesBottom) continue;
       gp = V.toGround(u, v, cam, pose, b.o==='house' ? mode().maxO+10 : mode().maxO); if (!gp) continue;
+      if (set.mode==='car'){
+        if (gp.fwd < 4) continue;                                   // hood / dashboard
+        if (Math.abs(gp.right) < 1.3 && gp.fwd < 12) continue;      // nothing but cars stands in your own lane just ahead
+        if (night && ['shrub','railing','bench','planter','steps','fountain','flag','mailbox','hydrant','meter'].includes(b.o)) continue;   // too small to trust at night from a moving car
+      }
       if (night && gp.dist > (b.o==='house'?25:15)) continue;
       w = b.touchesSide ? 0 : wpx*gp.dist/cam.f;                  // cut off by the frame edge: width unknown
       if (!b.touchesTop) h = V.heightAt(u, b.y0*sy, gp.dist, cam, pose);   // top out of frame: height unknown
@@ -362,10 +380,11 @@ function integrate(r, cam, pose, base, canMap){
         }
         if (b.touchesSide && b.o==='house') w = Math.max(w, 8);
       }
-      label = {tree:'Tree', shrub:'Shrub', box:'Utility box', house:'House', pole:'Pole', light:'Streetlight', fence:'Fence'}[b.o] || (W.OBJ[b.o]?.name || b.o);
+      label = {tree:'Tree', shrub:'Shrub', box:'Utility box', house: set.mode==='walk' ? 'House' : 'Building', pole:'Pole', light:'Streetlight', fence:'Fence'}[b.o] || (W.OBJ[b.o]?.name || b.o);
     }
     if (canMap){
-      const wp = toWorld(gp, base); W.sight(b.o, wp.e, wp.n, w, h, false, hd, wN, img, wpx);
+      const fast = set.mode!=='walk' ? Math.min(3, Math.max(1, (S.speed||0)/8)) : 1;   // at speed, each thing is seen only a couple of times
+      const wp = toWorld(gp, base); W.sight(b.o, wp.e, wp.n, w, h, false, hd, wN*fast, img, wpx, extra);
       // vertical point columns for the point cloud
       const col = rgb((V.CLASSES[{tree:4,shrub:17,box:93,house:25,pole:93,light:87,sign:43,fence:32}[b.o]] || {col:[200,200,200]}).col);
       const n = b.o==='house' ? 40 : 14;
@@ -386,14 +405,26 @@ function integrateDet(dets, cam, pose, base, canMap){
   for (const d of dets){
     const spec = V.DET[d.class], [x,y,w,h] = d.bbox; let gp = null;
     if (spec.ground) gp = V.toGround(x+w/2, y+h, cam, pose, 60);
+    // Car mode: other cars are seen from behind or head-on, so their box width is their real width (≈1.85 m).
+    // That gives a second distance that still works at night when the tyres/bottom edge can't be seen.
+    if (spec.rear && set.mode==='car' && w > 12 && y+h < cam.vh-2){
+      const dW = cam.f*spec.rear/w;
+      if (dW > 2 && dW < 80){
+        const byW = V.atDistance(x+w/2, y+h, dW, cam, pose);
+        if (!gp || Math.abs(gp.dist-dW)/dW > 0.35) gp = {fwd:byW.fwd, right:byW.right, dist:dW};        // the two disagree: trust the width
+        else gp = {fwd:(gp.fwd+byW.fwd)/2, right:(gp.right+byW.right)/2, dist:(gp.dist+dW)/2};
+      }
+    }
     else { const dist = cam.f*spec.w/w; if (dist>1 && dist<40) gp = V.atDistance(x+w/2, y+h/2, dist, cam, pose); }
     out.push({x,y,w,h, text: spec.label + (gp?` · ${gp.dist.toFixed(1)} m`:''), kind: spec.agent ? 'agent' : spec.o==='stop' ? 'stop' : 'obj'});
     if (!gp || !canMap) continue;
     const wp = toWorld(gp, base);
     if (spec.agent){
       // place the box centre a little behind the contact point
-      const depth = {car:2.2,truck:3.5,bus:5,person:0.3,bike:0.9}[spec.agent]||1, s=Math.sin(base.hd), c=Math.cos(base.hd);
-      agents.push({kind:spec.agent, e:wp.e+s*depth, n:wp.n+c*depth, hd:base.hd});
+      // the near face (back of a car ahead, front of an oncoming one) is what we see: the centre is half a car further away,
+      // and the car points along the road, parallel to us
+      const depth = {car:2.2,truck:3.5,bus:5,person:0.3,bike:0.9}[spec.agent]||1, a = base.hd + Math.atan2(gp.right, gp.fwd), s=Math.sin(a), c=Math.cos(a);
+      agents.push({kind:spec.agent, e:wp.e+s*depth, n:wp.n+c*depth, hd: set.mode==='side' ? base.hd - yaw() : base.hd});
     } else {
       const img = (spec.o==='stop'||spec.o==='tlight') && w>=26 ? V.snap(video, x, y, w, h) : null;
       W.sight(spec.o, wp.e, wp.n, 0, 0, false, base.hd+Math.PI, V.night.on?0.6:1, img, w);
@@ -492,7 +523,7 @@ function drawLanes(X, Y, cam, pose){
   }
   for (const L of lanes){
     const SG = segs(L); if (!SG.length) continue;
-    const fade = Math.max(0.25, 1 - (now - L.seen)/600) * Math.min(1, 0.35 + L.hits*0.15);
+    const fade = Math.max(0.25, 1 - (now - L.seen)/1400) * Math.min(1, 0.35 + L.hits*0.15);
     const col = L.yellow ? `rgba(255,210,60,${fade})` : `rgba(255,255,255,${fade})`;
     g.lineCap = 'round';
     g.strokeStyle = L.yellow ? `rgba(255,170,0,${fade*0.35})` : `rgba(95,227,238,${fade*0.35})`; g.lineWidth = 10*dpr; g.setLineDash([]);
