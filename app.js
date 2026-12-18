@@ -451,7 +451,16 @@ function laneStep(){
     const rate = Math.min(1, Math.max(0.1, (Math.max(12, S.laneMs*2) || 140)/140));   // runs more often now: each pass counts a bit less
     if (S.fix){ const w = (V.night.on ? 0.7 : 1) * Math.min(4, Math.max(1, (S.speed||0)/6)) * rate;
       // the ground right under the car is road — you're driving on it
-      if (set.mode==='car' && (S.speed||0) > 3) for (let f=0.5; f<=4; f+=0.5) for (let r=-1; r<=1; r+=0.5){ const p = toWorld({fwd:f, right:r}, base); W.voteGround(p.e, p.n, 'road', 0.5); }
+      const spd = S.source==='video' ? 11 : (S.speed||0);
+      if (set.mode==='car' && spd > 3) for (let f=0.5; f<=4; f+=0.5) for (let r=-1; r<=1; r+=0.5){ const p = toWorld({fwd:f, right:r}, base); W.voteGround(p.e, p.n, 'road', 0.5); }
+      // between two lane lines one lane apart is road, whatever the scene AI thinks (at night it often can't tell)
+      if (set.mode!=='walk' && ((S.laneFill = (S.laneFill||0) + 1) % 4 === 0)){
+        const cur = lanes.filter(L => L.seen === tNow && L.hits >= 2).sort((a,b) => a.a - b.a);
+        for (let i=0;i+1<cur.length;i++){ const A = cur[i], B = cur[i+1];
+          const f0 = Math.max(4.5, Math.max(A.f0, B.f0)), f1 = Math.min(28, Math.min(A.f1, B.f1));
+          for (let f=f0; f<=f1; f+=0.5){ const ra = V.laneAt(A, f), rb = V.laneAt(B, f), gap = rb - ra;
+            if (gap < 2.6 || gap > 5) continue;
+            for (let r=ra+0.25; r<rb-0.1; r+=0.5){ const p = toWorld({fwd:f, right:r}, base); W.voteGround(p.e, p.n, 'road', 0.35*w/(1+f/15)); } } } }
       for (const d of dots){ if (set.mode==='car' && d.gp.fwd < 4.5) continue;
         const p = toWorld(d.gp, base), k = inLane.has(d) ? 1 : 0.25;   // stray specks count much less
         W.voteLane(p.e, p.n, d.yellow, k*w/(1+d.gp.dist/10)); if (k===1 && pts.length<120) pts.push([p.e,p.n,0.06, 1, d.yellow?0.82:1, d.yellow?0.24:1]); } }
