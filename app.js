@@ -101,12 +101,20 @@ $('set').onclick = () => $('dlg').showModal();
 $('clr').onclick = e => { e.preventDefault(); if ($('clr').dataset.armed){ W.clear(); delete $('clr').dataset.armed; $('clr').textContent='Clear map'; say('Map cleared'); renderCounts(true); }
   else { $('clr').dataset.armed=1; $('clr').textContent='Tap again to clear'; setTimeout(()=>{ delete $('clr').dataset.armed; $('clr').textContent='Clear map'; }, 3000); } };
 async function offerFile(name, type, txt){
+  // iPhone: the share sheet (Save to Files, AirDrop, Messages) is what works; a download link is often ignored
+  try { const f = new File([txt], name, {type: type === 'application/geo+json' ? 'application/json' : type});
+    if (navigator.canShare?.({files: [f]})){ try { await navigator.share({files: [f], title: name}); return true; } catch(e){ if (e.name === 'AbortError') return false; } } } catch(e){}
   try { const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([txt],{type})); a.download=name; document.body.appendChild(a); a.click(); a.remove(); return true; }
   catch(e){ try{ await navigator.clipboard.writeText(txt); say('Copied to the clipboard instead'); }catch(e2){ say('Saving files is blocked here'); } return false; }
 }
 const today = () => new Date().toLocaleDateString('en-CA');
-$('exp').onclick = async e => { e.preventDefault(); if (!W.origin){ say('Nothing to export yet. Map with GPS first.'); return; }
-  if (await offerFile('street-map-'+today()+'.geojson','application/geo+json',JSON.stringify(W.geojson()))) say('Map exported as GeoJSON'); };
+$('exp').onclick = async e => { e.preventDefault();
+  // a map made from a video has no GPS: export it anyway, placed at 0°,0° with "georeferenced": false (shapes and sizes are real, the place isn't)
+  const local = !W.origin; if (local) W.origin = {lat: 0, lon: 0};
+  let gj; try { gj = W.geojson(); } catch(err){ console.warn(err); say('Export failed: ' + err.message); if (local) W.origin = null; return; }
+  if (local){ W.origin = null; gj.georeferenced = false; gj.note = 'Made from a video without GPS: positions are metres from the start, placed at 0,0.'; }
+  if (!gj.features.length){ say('Nothing mapped yet'); return; }
+  if (await offerFile('street-map-'+today()+'.geojson','application/geo+json',JSON.stringify(gj))) say(local ? 'Map exported (from a video: no real location)' : 'Map exported as GeoJSON'); };
 $('bak').onclick = async e => { e.preventDefault(); if (await offerFile('street-map-backup-'+today()+'.json','application/json',JSON.stringify(W.serialize()))) say('Backup saved. Load it on any device to continue this map.'); };
 $('res').onclick = e => { e.preventDefault(); $('bfile').click(); };
 $('bfile').onchange = async () => {
