@@ -325,7 +325,7 @@ function autoTilt(r, cam){
   tops.sort((a,b)=>a-b);
   const vh = (tops[Math.floor(tops.length*(car ? 0.3 : 0.08))] + 0.5) * cam.vh/MH;      // far edge of the road ≈ horizon
   const p = Math.atan((cam.vh/2 - vh)/cam.f);
-  if (car ? (p < -0.2 || p > 0.25) : (p < -0.35 || p > 0.8)) return;   // a dashcam is close to level: a wild reading is a misread, not a tilt
+  if (car ? (p < -0.14 || p > 0.21) : (p < -0.35 || p > 0.8)) return;   // a dashcam is close to level: a wild reading is a misread, not a tilt
   S.autoTilt.push(p); if (S.autoTilt.length > 12) S.autoTilt.shift();
   const sorted = [...S.autoTilt].sort((a,b)=>a-b); S.pitch = sorted[sorted.length>>1];
 }
@@ -375,6 +375,7 @@ function calibrate(lanes, cam, now){
     if (!(v > cam.vh*0.05 && v < cam.vh*0.75)) continue;
     if (v > Math.min(l.vmin, r.vmin) - 2) continue;                   // the horizon is above the paint, never below it
     if (u < cam.vw*0.15 || u > cam.vw*0.85) continue;                  // roads run roughly ahead
+    { const pp = Math.atan((cam.vh/2 - v)/cam.f); if (pp < -0.14 || pp > 0.21) continue; }   // a dash mount is near level: a horizon that far off is two unrelated edges (curb + driveway), not the road's
     if (cur != null && Math.abs(v - cur) > cam.vh*0.08){               // once settled, ignore wild outliers...
       S.vpOut = S.vpOut || []; S.vpOut.push({v, u}); if (S.vpOut.length > 30) S.vpOut.shift();
       // ...unless the outliers agree with each other: then the first lock was wrong (bad start, mount moved)
