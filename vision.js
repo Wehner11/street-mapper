@@ -483,7 +483,9 @@ V.fitLanes = (dots, now=performance.now(), cam=null, pose=null) => {
       let seen = 0, covered = 0;
       if (cam && pose){
         const fs = sorted.map(p=>p.gp.fwd);
-        for (let f=5; f<=18; f+=0.5){
+        // only judge the stretch where the line was actually seen: at night paint beyond the headlights is just dark
+        const fEnd = fs[Math.floor((fs.length-1)*0.9)];   // a stray far dot shouldn't stretch the seen part
+        for (let f=Math.max(5, f0); f<=Math.min(18, fEnd); f+=0.5){
           const r = fit[0] + fit[1]*f + (fit[2]||0)*f*f, p = V.project(f, r, cam, pose);
           if (!p || p.u < 4 || p.u > cam.vw-4 || p.v > cam.vh-2 || V.inGlare(p.u, p.v, cam)) continue;
           seen++; const tol = 0.6 + f*0.09;
