@@ -365,7 +365,8 @@ function refineRoute(){
   const vAll = good.length ? vAll0 : null;
   const vAt = t => { if (!good.length) return null; const near = good.filter(x => Math.abs(x.t - t) <= 1.6).map(x => x.v); return near.length >= 3 ? median(near) : vAll; };
   const ds = F.map((f, i) => { if (!i) return 0; const dt = f.t - F[i-1].t, v = vAt(f.t); return v != null && dt > 0 && dt < 3 ? v*dt : f.odo.ds; });
-  const dsS = smoothArr(ds, 3), th = smoothArr(F.map(f => f.odo.th), 2.5, F.map(f => f.odo.n ? 1 : 0.2)), dx = smoothArr(F.map(f => f.odo.dx), 1.5);
+  // equal-weight smoothing keeps the total turn and sideways shift (the route ends where it ended), just less jittery
+  const dsS = smoothArr(ds, 3), th = smoothArr(F.map(f => f.odo.th), 1.5), dx = smoothArr(F.map(f => f.odo.dx), 1.5);
   const out = []; let p = {...F[0].pose, s:0}; out.push({...p});
   for (let i=1;i<F.length;i++){ const d = F[i].t - F[i-1].t > 3 ? 0 : dsS[i], hm = p.hd + th[i]/2;
     p = {e: p.e + Math.sin(hm)*d + Math.cos(p.hd)*dx[i], n: p.n + Math.cos(hm)*d - Math.sin(p.hd)*dx[i], hd: p.hd + th[i], s: p.s + d}; out.push({...p}); }
