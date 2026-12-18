@@ -27,12 +27,12 @@ onmessage = async (ev) => {
       }
       postMessage({type:'ready', backend});
     } else if (m.type === 'run'){
-      const t0 = performance.now(), S = m.size, N = S*S, d = new Uint8ClampedArray(m.px);
+      const t0 = performance.now(), w = m.w || m.size, h = m.h || m.size, N = w*h, d = new Uint8ClampedArray(m.px);
       if (!input || input.length !== 3*N) input = new Float32Array(3*N);
       for (let i=0,p=0;i<N;i++,p+=4){
         input[i]=(d[p]/255-MEAN[0])/STD[0]; input[i+N]=(d[p+1]/255-MEAN[1])/STD[1]; input[i+2*N]=(d[p+2]/255-MEAN[2])/STD[2];
       }
-      const out = await session.run({[inName]: new ort.Tensor('float32', input, [1,3,S,S])});
+      const out = await session.run({[inName]: new ort.Tensor('float32', input, [1,3,h,w])});
       const lg = out[session.outputNames[0]], [, C, H, W] = lg.dims, a = await (lg.getData ? lg.getData() : lg.data), HW = H*W;
       const lab = new Uint8Array(HW), best = new Float32Array(HW).fill(-1e9);
       for (let c=0;c<C;c++){ const o=c*HW; for (let i=0;i<HW;i++){ const v=a[o+i]; if(v>best[i]){best[i]=v;lab[i]=c;} } }

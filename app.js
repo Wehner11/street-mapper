@@ -171,7 +171,7 @@ function travelHeading(){ return set.mode==='walk' ? camHeading() : (S.travelOk 
 async function startLive(){
   try { if (typeof DeviceOrientationEvent!=='undefined' && DeviceOrientationEvent.requestPermission) await DeviceOrientationEvent.requestPermission(); } catch(e){}
   let stream;
-  try { stream = await navigator.mediaDevices.getUserMedia({audio:false, video:{facingMode:{ideal:'environment'}, width:{ideal:1280}, height:{ideal:720}, frameRate:{ideal:30}}}); }
+  try { stream = await navigator.mediaDevices.getUserMedia({audio:false, video:{facingMode:{ideal:'environment'}, width:{ideal:1280}, height:{ideal:720}, frameRate:{ideal:60}}}); }
   catch(e){ say('The camera is blocked here. Open this app in your phone’s browser, or tap Video to map a recorded clip.', 6500); return false; }
   await swapMap('walk');
   S.source='live'; video.srcObject = stream; await video.play().catch(()=>{});
@@ -198,7 +198,7 @@ $('go').onclick = async () => {
   if (ok) begin();
 };
 function begin(){
-  S.running=true; S.iter=0; $('intro').hidden=true; V.resetLanes(); V.resetGlare(); S.dashA = 0; V.dashV = 0; V.dashProf = null; S.dashP = null;
+  S.running=true; S.iter=0; S.sizeSet = false; $('intro').hidden=true; V.resetLanes(); V.resetGlare(); S.dashA = 0; V.dashV = 0; V.dashProf = null; S.dashP = null;
   $('goTxt').textContent='Stop mapping'; $('go').classList.add('on');
   loop(); laneLoop();
 }
@@ -246,13 +246,15 @@ function findDash(r, cam){
   for (let i=0;i<DASHN;i++){
     const mx = Math.min(MW-1, Math.floor((i+0.5)/DASHN*MW));
     // 2 + 3: walk up from the bottom while it's not ground; it counts only if road/ground sits right above it
-    let y = MH-1, veh = 0; while (y > MH*0.35){ const k = V.CLASSES[lab[y*MW+mx]]; if (k && k.kind==='ground') break; if (k && k.kind==='veh') veh++; y--; }
-    let band = 0; const above = V.CLASSES[lab[Math.max(0,y)*MW+mx]];
-    if (y < MH-1 && above && above.kind==='ground') band = (MH-1-y)/MH;
-    if (band > 0.6) band = 0;                                         // that much non-road at the bottom is the AI being unsure, not a dash
+    // rows the AI never saw (already cut as dashboard, label 255) are skipped, not counted as more dashboard,
+    // otherwise the cut would creep upward by itself
+    let y = MH-1; while (y > MH*0.35 && lab[y*MW+mx]===255) y--;
+    let veh = 0; while (y > MH*0.35){ const k = V.CLASSES[lab[y*MW+mx]]; if (!k || k.kind!=='veh') break; veh++; y--; }
+    const above = V.CLASSES[lab[Math.max(0,y)*MW+mx]];
+    const band = veh >= 2 && above && above.kind==='ground' ? (MH-1-y)/MH : 0;   // your own hood: "car" right under the road
     // 1: frozen columns
     const still = ct && ct.length===DASHN && ct[i] < GH ? (GH-ct[i])/GH : 0;
-    want[i] = Math.min(0.65, Math.max(still, band, veh > 1 ? (MH-1-y)/MH : 0));
+    want[i] = Math.min(0.65, Math.max(still, band));
     pil[i] = still > 0.55 ? 1 : 0;                                   // frozen nearly top to bottom: a windshield pillar or the mount
   }
   // pillars: ignore those strips completely, and carry the dash edge across underneath them from the neighbours
@@ -315,7 +317,13 @@ async function loop(){
     // glare map: blown-out patches always; stuck windshield reflections only behind glass while moving
     const moving = set.mode!=='walk' && (S.source==='video' || (S.speed||0) > 2);
     V.findGlare(video, cam, pose, moving);
-    const r = await V.segment(video, set.mode==='walk');
+    // never send the dashboard to the AI: cut the picture where the dash covers the whole width
+    let cutV = video.videoHeight;
+    if (set.mode!=='walk' && V.dashProf){ let deep = 0; V.dashProf.forEach((v,i)=>{ if (!(V.pillars && V.pillars[i]) && v < cam.vh) deep = Math.max(deep, v); }); if (deep) cutV = Math.min(cam.vh, deep + cam.vh*0.02); }
+    // recorded videos are stepped frame by frame, so they always get full quality; live picks a fast size and tunes it
+    if (!S.sizeSet){ S.sizeSet = true; V.setSize(S.source==='video' ? 512 : set.mode==='walk' ? 448 : (V.backend==='gpu' ? 384 : 352)); }
+    const r = await V.segment(video, set.mode==='walk', cutV, set.mode==='walk');
+    if (S.source!=='video') V.tune(r.ms, set.mode==='walk' ? 200 : 110, set.mode==='walk' ? 384 : 288);   // aim: about 9 scene updates a second in the car, 5 walking
     S.segMs = r.ms; S.frames++;
     if (maskCv.width!==r.W){ maskCv.width=r.W; maskCv.height=r.H; }
     maskG.putImageData(V.maskImage(r.lab, r.W, r.H), 0, 0);
@@ -345,9 +353,11 @@ function laneLoop(){
   const t0 = performance.now();
   laneStep();
   const took = performance.now() - t0; S.laneMs = S.laneMs ? S.laneMs*0.8 + took*0.2 : took;
-  const minGap = set.mode==='walk' ? 120 : 30, wait = Math.max(minGap, S.laneMs*3);
+  const minGap = set.mode==='walk' ? 60 : 12, wait = Math.max(minGap, S.laneMs*2);
   const next = () => setTimeout(laneLoop, Math.max(0, wait - (performance.now()-t0)));
-  if (video.requestVideoFrameCallback && S.source==='live') video.requestVideoFrameCallback(next); else next();
+  if (video.requestVideoFrameCallback && S.source==='live') video.requestVideoFrameCallback((t) => {
+    if (S.lastVF && t > S.lastVF){ const f = 1000/(t-S.lastVF); S.camFps = S.camFps ? S.camFps*0.9 + f*0.1 : f; } S.lastVF = t; next(); });
+  else next();
 }
 function laneStep(){
   if (mode().lanes && video.readyState>=2 && S.seg){
@@ -357,7 +367,7 @@ function laneStep(){
     const lanes = V.fitLanes(dots, performance.now(), cam, pose), inLane = new Set();
     for (const L of lanes) if (L.pts && L.seen === lanes[0]?.seen) for (const d of L.pts) inLane.add(d);
     // at speed each spot is seen only a few times, so each sighting counts more
-    const rate = Math.min(1, Math.max(0.2, (S.laneMs*3 || 140)/140));   // runs more often now: each pass counts a bit less
+    const rate = Math.min(1, Math.max(0.1, (Math.max(12, S.laneMs*2) || 140)/140));   // runs more often now: each pass counts a bit less
     if (S.fix){ const w = (V.night.on ? 0.7 : 1) * Math.min(4, Math.max(1, (S.speed||0)/6)) * rate;
       // the ground right under the car is road — you're driving on it
       if (set.mode==='car' && (S.speed||0) > 3) for (let f=0.5; f<=4; f+=0.5) for (let r=-1; r<=1; r+=0.5){ const p = toWorld({fwd:f, right:r}, base); W.voteGround(p.e, p.n, 'road', 0.5); }
@@ -545,9 +555,10 @@ function draw(t){
     g.strokeStyle=c; g.lineWidth=2.5*dpr; corners(X(d.x), Y(d.y), d.w*R.s, d.h*R.s);
     label(d.text, X(d.x), Y(d.y)-6*dpr, c, d.kind==='stop'?'#fff':'#05100a');
   }
-  const lr = S.running && mode().lanes && S.laneMs ? ` <span>· lanes</span> <b>${Math.round(1000/Math.max(set.mode==='walk'?120:30, S.laneMs*3))}/s</b>` : '';
+  const lr = S.running && mode().lanes && S.laneMs ? ` <span>· lanes</span> <b>${Math.round(Math.min(S.camFps||60, 1000/Math.max(set.mode==='walk'?60:12, S.laneMs*2)))}/s</b>` : '';
   const gl = V.glare.frac > 0.03 ? ` <span>· glare</span> <b style="color:#ffb44a">${Math.round(V.glare.frac*100)}%</b>` : '';
-  $('camhud').innerHTML = S.running || S.frames ? `<span>AI</span> <b>${Math.round(S.segMs)} ms</b> <span>· objects</span> <b>${Math.round(S.detMs)} ms</b> <span>· tilt</span> <b>${Math.round(pose.pitch/D2R)}°</b> <span>· heading</span> <b>${Math.round(((camHeading()/D2R)%360+360)%360)}°</b>${lr}${gl}` : '';
+  const eng = V.backend==='gpu' ? 'GPU' : 'CPU', fps = S.segMs ? Math.min(99, 1000/S.segMs) : 0;
+  $('camhud').innerHTML = S.running || S.frames ? `<span>scene AI (${eng}, ${V.size()})</span> <b>${fps.toFixed(fps<10?1:0)}/s</b> <span>· objects</span> <b>${Math.round(S.detMs)} ms</b> <span>· tilt</span> <b>${Math.round(pose.pitch/D2R)}°</b> <span>· heading</span> <b>${Math.round(((camHeading()/D2R)%360+360)%360)}°</b>${lr}${gl}` : '';
   $('nightBanner').hidden = !V.night.on || !S.running; $('nightChip').hidden = !V.night.on;
 }
 // Glare areas get an amber hatch so you can see what the AI is ignoring.

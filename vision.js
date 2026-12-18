@@ -73,10 +73,22 @@ for (let i=0;i<150;i++){const c=CLASSES[i]; if(c){LUT[i*4]=c.col[0];LUT[i*4+1]=c
 
 const V = {CLASSES, DET, M, seg:null, det:null, segIn:'pixel_values', segOk:false, detOk:false};
 const cv = document.createElement('canvas'); cv.width=cv.height=S;
+let IW = S, IH = S;   // actual model input (not square: keeps the picture's real shape)
 const cx = cv.getContext('2d', {willReadFrequently:true});
 let input = new Float32Array(3*S*S);
 // Smaller frames run faster: 384 px is about twice as fast as 512 px.
-V.setSize = (n) => { if (n===S) return; S = n; cv.width=cv.height=S; input = new Float32Array(3*S*S); prevIn = null; if (V._h){ V._h.width=V._h.height=S*0.5; } };
+V.setSize = (n) => { if (n===S) return; S = n; prevIn = null; };
+V.size = () => S;
+// Speed tuning: picture size steps. The app moves up/down these to hit a target time per frame on this phone.
+const STEPS = [192, 224, 256, 288, 320, 352, 384, 448, 512];
+let tuneAcc = 0, tuneN = 0;
+V.tune = (ms, target, min=288) => {
+  tuneAcc += ms; tuneN++; if (tuneN < 4) return;
+  const avg = tuneAcc/tuneN; tuneAcc = 0; tuneN = 0;
+  let i = STEPS.indexOf(S); if (i < 0) i = STEPS.findIndex(v => v >= S);
+  if (avg > target*1.25 && i > 0 && STEPS[i-1] >= min) V.setSize(STEPS[i-1]);   // never below the quality floor
+  else if (avg < target*0.6 && i < STEPS.length-1) V.setSize(STEPS[i+1]);
+};
 const MEAN=[0.485,0.456,0.406], STD=[0.229,0.224,0.225];
 
 async function fetchProgress(url, onBytes){
@@ -174,37 +186,50 @@ function buildLut(d, N){
   NV.gain = 255/(hi-lo); return true;
 }
 V.enhanced = cv; // last model input (shown in the camera view at night)
-V.segment = async (src, blend) => {
+// cutV: camera row where the dashboard starts across the whole width; rows below it are never sent to the AI.
+V.segment = async (src, blend, cutV, square=false) => {
   const t0 = performance.now();
+  const vw = src.videoWidth || src.width, vh = src.videoHeight || src.height;
+  const keep = Math.round(Math.max(vh*0.45, Math.min(vh, cutV || vh)));
+  // same number of pixels as an S×S square, but shaped like the part of the picture we keep (multiples of 32)
+  const asp = vw/keep, px = S*S;
+  const w = square ? S : Math.max(96, Math.round(Math.sqrt(px*asp)/32)*32), h = square ? S : Math.max(96, Math.round(px/w/32)*32);
+  if (w !== IW || h !== IH){ IW = w; IH = h; prevIn = null; }
+  if (cv.width!==w || cv.height!==h){ cv.width=w; cv.height=h; }
   if (V.night.on){ // night: denoise by passing through a half-size frame, smoothed back up
-    if (!V._h){ V._h=document.createElement('canvas'); V._h.width=V._h.height=S*0.5; V._hg=V._h.getContext('2d'); }
-    V._hg.imageSmoothingQuality='high'; V._hg.drawImage(src,0,0,S*0.5,S*0.5);
-    cx.imageSmoothingEnabled=true; cx.imageSmoothingQuality='high'; cx.drawImage(V._h,0,0,S,S);
-  } else cx.drawImage(src, 0, 0, S, S);
-  const im = cx.getImageData(0,0,S,S), d = im.data, N=S*S;
+    if (!V._h){ V._h=document.createElement('canvas'); V._hg=V._h.getContext('2d'); }
+    if (V._h.width!==w>>1 || V._h.height!==h>>1){ V._h.width=w>>1; V._h.height=h>>1; }
+    V._hg.imageSmoothingQuality='high'; V._hg.drawImage(src,0,0,vw,keep,0,0,w>>1,h>>1);
+    cx.imageSmoothingEnabled=true; cx.imageSmoothingQuality='high'; cx.drawImage(V._h,0,0,w,h);
+  } else cx.drawImage(src, 0, 0, vw, keep, 0, 0, w, h);
+  const im = cx.getImageData(0,0,w,h), d = im.data, N=w*h;
   const night = buildLut(d, N);
   if (night){
     for (let p=0;p<N*4;p+=4){ d[p]=lut[d[p]]; d[p+1]=lut[d[p+1]]; d[p+2]=lut[d[p+2]]; }
-    if (blend && prevIn){ for (let p=0;p<N*4;p+=4){ d[p]=(d[p]+prevIn[p])>>1; d[p+1]=(d[p+1]+prevIn[p+1])>>1; d[p+2]=(d[p+2]+prevIn[p+2])>>1; } }
+    if (blend && prevIn && prevIn.length===N*4){ for (let p=0;p<N*4;p+=4){ d[p]=(d[p]+prevIn[p])>>1; d[p+1]=(d[p+1]+prevIn[p+1])>>1; d[p+2]=(d[p+2]+prevIn[p+2])>>1; } }
     if (!prevIn) prevIn = new Uint8ClampedArray(N*4);
     prevIn.set(d); cx.putImageData(im,0,0);
   } else prevIn = null;
+  // the AI only saw rows 0..keep: give back a full-frame mask, with the dashboard rows marked "unknown" (255)
+  const full = (lab, MW, MH) => { const FH = Math.max(MH, Math.round(MH*vh/keep)); if (FH===MH) return {lab, W:MW, H:MH};
+    const L = new Uint8Array(MW*FH).fill(255); L.set(lab); return {lab:L, W:MW, H:FH}; };
   if (V.worker){
     const id = ++wid, px = d.buffer.slice(0);
-    const r = await new Promise((res, rej) => { pend.set(id, {res, rej}); V.worker.postMessage({type:'run', id, px, size:S}, [px]); });
-    return {lab:r.lab, W:r.W, H:r.H, ms: performance.now()-t0, night};
+    const r = await new Promise((res, rej) => { pend.set(id, {res, rej}); V.worker.postMessage({type:'run', id, px, w, h}, [px]); });
+    return {...full(r.lab, r.W, r.H), ms: performance.now()-t0, night, inW:w, inH:h};
   }
+  if (input.length !== 3*N) input = new Float32Array(3*N);
   for (let i=0,p=0;i<N;i++,p+=4){
     input[i]       =(d[p]/255-MEAN[0])/STD[0];
     input[i+N]     =(d[p+1]/255-MEAN[1])/STD[1];
     input[i+2*N]   =(d[p+2]/255-MEAN[2])/STD[2];
   }
-  const out = await V.seg.run({[V.segIn]: new ort.Tensor('float32', input, [1,3,S,S])});
+  const out = await V.seg.run({[V.segIn]: new ort.Tensor('float32', input, [1,3,h,w])});
   const lg = out[V.seg.outputNames[0]];
   const [, C, H, W] = lg.dims, a = lg.data, HW=H*W;
   const lab = new Uint8Array(HW), best = new Float32Array(HW).fill(-1e9);
   for (let c=0;c<C;c++){const o=c*HW; for(let i=0;i<HW;i++){const v=a[o+i]; if(v>best[i]){best[i]=v;lab[i]=c;}}}
-  return {lab, W, H, ms: performance.now()-t0, night};
+  return {...full(lab, W, H), ms: performance.now()-t0, night, inW:w, inH:h};
 };
 
 // Lane lines: thin bright stripes on the road, found row by row (a "top-hat" filter).
@@ -334,8 +359,11 @@ V.lanes = (src, seg, cam, pose, maxD=30) => {
 
 // Group stripe points into lane lines (in ground metres: right of camera vs. ahead),
 // fit each with right = a + b·ahead + c·ahead², and smooth them over time so they don't flicker.
-let prevLanes = [];
+let prevLanes = [], prevT = 0;
 V.fitLanes = (dots, now=performance.now(), cam=null, pose=null) => {
+  // smoothing is by time, not by update count, so running faster doesn't make lines jumpier
+  const dt = Math.min(0.5, Math.max(0.005, (now - (prevT||now-140))/1000)); prevT = now;
+  const kPos = 1 - Math.exp(-dt/0.18), kDash = 1 - Math.exp(-dt/0.55);
   const fresh = [];
   if (dots.length >= 4){
     // 1. find the road direction: the angle that makes the points line up into the sharpest columns
@@ -406,9 +434,9 @@ V.fitLanes = (dots, now=performance.now(), cam=null, pose=null) => {
   const next = [];
   for (const L of fresh){
     const P = prevLanes.find(p => !p.taken && Math.abs(p.a - L.a) < 0.9);
-    if (P){ P.taken = true; const w = 0.45;
+    if (P){ P.taken = true; const w = kPos;
       // dashed-ness is voted over time so it doesn't flicker (a car hiding a solid line for a moment doesn't flip it)
-      const ds = (P.ds ?? 0.5)*0.75 + L.dashNow*0.25;
+      const ds = (P.ds ?? 0.5)*(1-kDash) + L.dashNow*kDash;
       next.push({...L, a:P.a+(L.a-P.a)*w, b:P.b+(L.b-P.b)*w, c:P.c+(L.c-P.c)*w, f0:Math.min(L.f0, P.f0+0.5), f1:P.f1+(L.f1-P.f1)*w, seen:now, hits:Math.min(20,(P.hits||1)+1),
         ds, dashed: P.dashed ? ds > 0.35 : ds > 0.65, yellow: L.yellow});
     } else next.push({...L, seen:now, hits:1, ds: L.dashNow ? 0.8 : 0.2, dashed: !!L.dashNow && L.cov != null});
@@ -576,7 +604,8 @@ V.blobs = (lab, W, H) => {
     const baseXs=[]; let bl=W, br=0;
     for(const p of cols){const y=(p/W)|0, x=p%W; if(y>=y1-1){baseXs.push(x);} if(y>=y1-3){ if(x<bl)bl=x; if(x>br)br=x; }}
     baseXs.sort((a,b)=>a-b);
-    out.push({o, n, x0, x1, y0, y1, bx: baseXs[baseXs.length>>1], bl, br, touchesBottom: y1>=H-1, touchesSide: x0===0||x1===W-1, touchesTop: y0<=1});
+    const bxm = baseXs[baseXs.length>>1];
+    out.push({o, n, x0, x1, y0, y1, bx: bxm, bl, br, touchesBottom: y1>=H-1 || lab[Math.min(H-1,y1+1)*W+bxm]===255,   /* cut off by the frame edge or the dashboard */ touchesSide: x0===0||x1===W-1, touchesTop: y0<=1});
   }
   return out;
 };
