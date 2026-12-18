@@ -70,3 +70,9 @@ video mode in a headless browser (same code as the phone).
 - **Your own cab** filling the whole picture is no longer reported as a truck ahead.
 - Note: signs in the test video are only 5–15 px (it's 360p), so sign reading was tested on drawn signs
   (speed limit 60 px tall → "Speed limit 65", guide sign → "Exit 182 · Castle Rock", 0.2–0.6 s each).
+
+## 08:50 UTC — sign reading
+- Fixed: guide signs at some sizes read as nothing. The contrast stretch clipped the top 3% of pixels, and white letters can be less than that, so the letters turned the same white as the background. Now it clips 0.5%.
+- A failed read is retried once at 2/3 scale before giving up.
+- A sign whose only readable text is 15–85 (multiple of 5) is labelled as a speed limit (far-away speed signs).
+- Test signs: 9 of 9 read (was 7 of 9). Night dash trace across the dark area under the gauges also committed.

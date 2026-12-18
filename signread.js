@@ -33,10 +33,10 @@ const SR = (() => {
     g.drawImage(src, x, y, w, h, 0, 0, c.width, c.height);
     const im = g.getImageData(0, 0, c.width, c.height), d = im.data, hist = new Uint32Array(256);
     for (let i=0;i<d.length;i+=4){ const v = (d[i]*0.3 + d[i+1]*0.59 + d[i+2]*0.11)|0; d[i] = v; hist[v]++; }
-    // stretch between the 3rd and 97th percentile
+    // stretch between the 3rd and 99.5th percentile
     const n = d.length/4; let lo = 0, hi = 255, acc = 0;
     for (let v=0; v<256; v++){ acc += hist[v]; if (acc > n*0.03){ lo = v; break; } }
-    acc = 0; for (let v=255; v>=0; v--){ acc += hist[v]; if (acc > n*0.03){ hi = v; break; } }
+    acc = 0; for (let v=255; v>=0; v--){ acc += hist[v]; if (acc > n*0.005){ hi = v; break; } } // letters can be <3% of the crop
     const s = 255/Math.max(20, hi-lo);
     for (let i=0;i<d.length;i+=4){ const v = Math.max(0, Math.min(255, (d[i]-lo)*s)); d[i] = d[i+1] = d[i+2] = v; }
     g.putImageData(im, 0, 0);
@@ -48,6 +48,8 @@ const SR = (() => {
     const T = ' ' + t.toUpperCase().replace(/[^A-Z0-9 ]+/g, ' ').replace(/\s+/g, ' ') + ' ';
     const num = T.match(/\b(\d{2})\b/);
     if (/SPEED|LIMIT/.test(T) && num && +num[1] % 5 === 0 && +num[1] <= 85) return (/MINIMUM/.test(T) ? 'Minimum speed ' : 'Speed limit ') + num[1];
+    // too far to read SPEED LIMIT, but a lone 15..85 multiple of 5 on a sign is a speed limit
+    if (/^ \d{2} $/.test(T) && +T % 5 === 0 && +T >= 15 && +T <= 85) return 'Speed limit ' + (+T);
     if (/ EXIT /.test(T)){ const m = T.match(/EXIT (\d{1,3}[A-C]?)/); if (m) return 'Exit ' + m[1]; }
     if (/ MILE /.test(T)){ const m = T.match(/MILE (\d{1,3})/); if (m) return 'Mile marker ' + m[1]; }
     const fixed = [[/ STOP /,'Stop'],[/ YIELD /,'Yield'],[/ONE WAY/,'One way'],[/DO NOT ENTER/,'Do not enter'],[/WRONG WAY/,'Wrong way'],
@@ -68,6 +70,12 @@ const SR = (() => {
     // light text on a dark sign (green guide signs, black speed signs at night): try it inverted too
     if (words.conf < 70){ const g = job.canvas.getContext('2d'); g.globalCompositeOperation = 'difference'; g.fillStyle = '#fff'; g.fillRect(0, 0, job.canvas.width, job.canvas.height); g.globalCompositeOperation = 'source-over';
       const r2 = await w.recognize(job.canvas, {}, {blocks: true, text: true}), w2 = pick(r2); if (w2.conf > words.conf) words = w2; }
+    if (!words.conf){ // Tesseract is picky about letter size: try the same crop at 2/3 scale, both ways round
+      const sc = document.createElement('canvas'); sc.width = Math.max(16, Math.round(job.canvas.width*0.66)); sc.height = Math.max(16, Math.round(job.canvas.height*0.66));
+      const sg = sc.getContext('2d', {willReadFrequently:true}); sg.imageSmoothingQuality = 'high'; sg.drawImage(job.canvas, 0, 0, sc.width, sc.height);
+      for (let k=0;k<2 && !words.conf;k++){ words = pick(await w.recognize(sc, {}, {blocks: true, text: true}));
+        if (!words.conf){ sg.globalCompositeOperation = 'difference'; sg.fillStyle = '#fff'; sg.fillRect(0, 0, sc.width, sc.height); sg.globalCompositeOperation = 'source-over'; } }
+    }
     if (!words.conf){ // nothing at all: read it as one block of text instead of scattered words
       await w.setParameters({tessedit_pageseg_mode: '6'});
       const g = job.canvas.getContext('2d'); g.globalCompositeOperation = 'difference'; g.fillStyle = '#fff'; g.fillRect(0, 0, job.canvas.width, job.canvas.height); g.globalCompositeOperation = 'source-over';
