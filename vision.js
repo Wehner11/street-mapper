@@ -276,6 +276,21 @@ V.findGlare = (src, cam, pose, moving) => {
         if (gStat[i] < ms*0.3){ top=y; miss=0; } else if (++miss > 1) break; }
       ct[x] = top; }
   }
+  // Daylight: the cab (dash, pillars, roof) is far darker than the road and sky outside. Trace, per column,
+  // how far up from the bottom it stays dark (dash edge), and which columns are dark almost top to bottom (pillars).
+  V.glare.darkTop = null; V.glare.darkPillar = null;
+  if (V.glare.n > 8){
+    const ref = []; for (let y=Math.floor(GH*0.3); y<Math.floor(GH*0.55); y++) for (let x=Math.floor(GW*0.3); x<Math.floor(GW*0.7); x++) ref.push(gLum[y*GW+x]);
+    ref.sort((a,b)=>a-b); const roadL = ref[ref.length>>1];
+    if (roadL > 60){
+      const dark = i => gLum[i] < roadL*0.45, dt = V.glare.darkTop = new Float32Array(GW).fill(GH), dp = V.glare.darkPillar = new Uint8Array(GW);
+      for (let x=0;x<GW;x++){ let top = GH, miss = 0;
+        for (let y=GH-1; y>GH*0.3; y--){ if (dark(y*GW+x)){ top = y; miss = 0; } else if (++miss > 4) break; }   // gauges and screens are small bright gaps in the dark dash
+        dt[x] = top;
+        let c = 0; for (let y=0; y<Math.floor(GH*0.75); y++) if (dark(y*GW+x)) c++;
+        dp[x] = c > GH*0.75*0.8 ? 1 : 0; }
+    }
+  }
   const m = new Uint8Array(N), hv = Math.max(0, (V.horizonV(cam, pose)/cam.vh)*GH + GH*0.08);
   for (let y=0;y<GH;y++) for (let x=0;x<GW;x++){
     const i=y*GW+x;
