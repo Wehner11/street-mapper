@@ -4,6 +4,34 @@ Test footage: an 11-hour truck dashcam drive (mostly night highway, one daylight
 7:00 to 7:30 into the video). Each fix is checked on 20-second clips from it, run through the app's own
 video mode in a headless browser (same code as the phone).
 
+## 2026-12-19 night — sign finder, new 3D map, server post-processing
+
+**Signs and traffic lights.** Five sign/light models compared on your drive snapshots. The winner is
+tinylens D-FINE base (Apache-2.0, trained on Open Images). It found 56 signal heads and 3 signs; the
+small version found 9 lights, the Japan road-sign model 3 signs. It now runs in the app (24 MB, cached after
+the first load) on the picture above the road:
+- each sign goes to the reader (PaddleOCR) and the sign catalogue (speed limits read as numbers);
+- each signal head goes to the traffic-light builder (pole or mast arm, heads stacked);
+- signs the catalogue can't match are listed in the export (`signs_to_look_up`, with the photo), for
+  post-processing to look up.
+
+**The 3D map, redone.**
+- The road is drawn instead of photo-pasted. Asphalt runs from the outermost line or curb on each side, and
+  edges are smoothed.
+- Curbs are a raised concrete edge.
+- Double yellow is drawn as a real pair, with passing zones broken on the dashed side. Before tonight,
+  double-yellow sightings never reached the saved map.
+- Lines are smoothed (no frame-to-frame zig-zag), and a line tracked twice is drawn once.
+- Traffic lights are drawn as built, with all lenses showing; the light's colour isn't used.
+- Grey concrete sidewalks, soft grass patches, calm dark styling. The camera-photo road mosaic is off.
+
+**Server post-processing.** `tools/server_map.js` takes a drive pack (the video plus its .json) and runs it
+through the app headless, with every model on and every frame looked at. The route follows the drive's real
+GPS: the app now does this too if you pick the video and its .json together under Video. Then it runs
+Improve map and writes `map-backup.json`, which you load on the phone with Load backup, plus the signs to look up.
+Send me a drive pack and I run it.
+
+
 ## 2026-12-19 — first hand labels (3 pictures, Dec 18 5:01 pm drive)
 
 Graded with `tests/grade.js` (your labels vs what the app saw in the same snapshots; only your own drives, never the truck video):

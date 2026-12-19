@@ -230,9 +230,18 @@ function begin(){
 }
 $('vid').onclick = () => $('file').click();
 $('file').onchange = async () => {
-  const f = $('file').files[0]; if (!f) return;
+  const fs = [...$('file').files], f = fs.find(x => !/\.json$/i.test(x.name) && x.type !== 'application/json');
+  const jf = fs.find(x => /\.json$/i.test(x.name) || x.type === 'application/json');
+  if (!f){ if (jf) say('Pick the drive video and its .json file together.', 4000); $('file').value=''; return; }
   if (S.running) stopAll();
-  await swapMap('video');
+  // a drive pack (video + its GPS/sensor file): the route follows the real GPS
+  let pack = null; if (jf){ try { pack = JSON.parse(await jf.text()); if (pack.kind !== 'street-mapper-drive' || !Array.isArray(pack.gps)) pack = null; } catch(e){ pack = null; } }
+  await swapMap(pack ? 'pack' : 'video');
+  S.track = null;
+  if (pack){ const fx = pack.gps.filter(g => g[2] != null && g[3] != null && (g[4] == null || g[4] < 40));
+    if (fx.length >= 2){ if (W.origin){ const o = W.toLocal(fx[0][2], fx[0][3]); if (Math.hypot(o.e, o.n) > 3000){ W.clear(); W.origin = null; } }
+      if (pack.meta && pack.meta.mode && pack.meta.mode !== set.mode){ set.mode = pack.meta.mode; if (pack.meta.side) set.side = pack.meta.side; saveSet && saveSet(); applyMode && applyMode(); }
+      S.track = buildTrack(fx); } }
   S.source='video'; S.pitch=(set.mode==='car' ? 2 : set.tilt)*D2R; S.roll=0; S.tiltOk=false; S.travel=0; S.travelOk=true;   // a dashcam video starts near level until the road's horizon is found
   const last = W.path[W.path.length-1]; S.start = last ? {e:last[0], n:last[1]+3} : {e:0,n:0};
   S.vDist = 0; S.vT = null; S.stopH = []; S.vStopped = false; S.vStopT = null; S.k1 = null; S.lensG = []; S.lensN = 0;
@@ -241,6 +250,8 @@ $('file').onchange = async () => {
   video.onended = null; video.pause();
   await new Promise(r => { if (video.readyState>=1) r(); else video.onloadedmetadata = r; });
   S.vstep = 0.2; S.autoTilt = []; await seekTo(0);
+  if (S.track){ const p0 = trackAt(0); S.start = {e:p0.e, n:p0.n}; S.pos = {e:p0.e, n:p0.n, alt:null}; S.travel = p0.hd; S.travelOk = true;
+    say(`Drive pack: the route follows its ${S.track.length} GPS fixes.`, 5000); begin(); $('file').value=''; return; }
   say(set.mode==='car' ? 'Video mode: no GPS in videos, so the route follows the lane lines.' : 'Video mode: videos have no GPS, so the route is drawn as a straight line.', 5000);
   begin(); $('file').value='';
 };
@@ -445,7 +456,24 @@ function calibrate(lanes, cam, now){
       if (S.calHs.length >= 4) S.calH = median(S.calHs); }
   }
 }
+// Drive pack replay: GPS fixes (time = video ms) -> a track with speed and heading, read at any video time.
+function buildTrack(fx){
+  const T = fx.map(g => { const L = W.toLocal(g[2], g[3]); return {t: g[0]/1000, e: L.e, n: L.n, sp: g[7] != null && g[7] >= 0 ? g[7] : null, gh: g[8] != null && g[8] >= 0 ? g[8]*D2R : null}; }).sort((a, b) => a.t - b.t);
+  for (let i=0;i<T.length;i++){
+    // speed: GPS's own if given, else from the fixes around it; heading: GPS course while moving, else the direction over the last few metres
+    const a = T[Math.max(0, i-2)], b = T[Math.min(T.length-1, i+2)], d = Math.hypot(b.e-a.e, b.n-a.n), dt = Math.max(0.2, b.t-a.t);
+    if (T[i].sp == null) T[i].sp = d/dt;
+    T[i].hd = T[i].gh != null && T[i].sp > 1.5 ? T[i].gh : d > 2 ? Math.atan2(b.e-a.e, b.n-a.n) : (i ? T[i-1].hd : 0);
+  }
+  return T;
+}
+function trackAt(t){
+  const T = S.track; let i = 1; while (i < T.length-1 && T[i].t < t) i++;
+  const a = T[i-1], b = T[i], k = Math.max(0, Math.min(1, (t - a.t)/Math.max(1e-3, b.t - a.t)));
+  return {e: a.e + (b.e-a.e)*k, n: a.n + (b.n-a.n)*k, sp: a.sp + (b.sp-a.sp)*k, hd: a.hd + angDiff(b.hd, a.hd)*k};
+}
 function baseNow(){
+  if (S.source==='video' && S.track){ const p = trackAt(video.currentTime); S.pos.e = p.e; S.pos.n = p.n; S.speed = p.sp; S.travel = p.hd; S.travelOk = true; W.addPath(p.e, p.n, null); return {e:p.e, n:p.n, hd:p.hd + yaw()}; }
   // car: motion read off the lane lines (Post), instead of a straight line / between GPS fixes
   const pp = set.mode==='car' && Post.on ? (S.source==='video' ? Post.poseAt(video.currentTime, vidSpeed()) : (Post.pose && Post.pose.t!=null && performance.now()/1000 - Post.pose.t < 1 ? Post.poseAt(performance.now()/1000, S.speed||0) : null)) : null;
   if (pp){ if (S.source==='video'){ S.pos.e = pp.e; S.pos.n = pp.n; W.addPath(pp.e, pp.n, null); } return {e:pp.e, n:pp.n, hd:pp.hd + yaw()}; }
@@ -683,6 +711,7 @@ function noteStop(t, still){
   if (stopNow){ S.vStopT = t; S.vStopped = true; } else if (S.vStopped && !H.slice(-3).some(h => h.still)) S.vStopped = false;
 }
 function vidSpeed(){
+  if (S.track) return Math.max(0.01, trackAt(video.currentTime).sp);
   if (S.vStopped) return 0.01;
   const since = S.vStopT != null ? video.currentTime - S.vStopT : 99;
   return VCRUISE()*Math.max(0.15, Math.min(1, since/4));
@@ -964,10 +993,11 @@ function draw(t){
     g.globalAlpha = Math.min(1, (5000-age)/800); label('Sign reads: ' + r.text, 14*dpr, yy, 'rgba(5,13,9,.8)', '#fff'); yy += 26*dpr; } g.globalAlpha = 1; }
   const cal = set.mode==='car' && S.calH ? ` <span>· cam</span> <b>${S.calH.toFixed(1)} m</b>` : '';
   const lr = S.running && mode().lanes && S.laneMs ? ` <span>· lanes</span> <b>${Math.round(Math.min(S.camFps||60, 1000/Math.max(set.mode==='walk'?60:12, S.laneMs*2)))}/s</b>` : '';
+  const sg = V.slOk ? ` <span>· signs AI</span> <b>${S.slMs ? (1000/S.slMs).toFixed(1)+'/s' : 'ready'}</b>` : V.slBytes ? ` <span>· signs AI</span> <b>loading</b>` : '';
   const eg = set.mode!=='walk' && (V.egoOk || V.egoBytes) ? (V.egoOk ? ` <span>· lines AI</span> <b>${S.egoMs ? (1000/S.egoMs).toFixed(1)+'/s' : 'ready'}</b>` : ` <span>· lines AI</span> <b>loading ${Math.round(V.egoBytes/1.04e6)}%</b>`) : '';
   const gl = V.glare.frac > 0.03 ? ` <span>· glare</span> <b style="color:#ffb44a">${Math.round(V.glare.frac*100)}%</b>` : '';
   const eng = V.backend==='gpu' ? 'GPU' : 'CPU', fps = S.segMs ? Math.min(99, 1000/S.segMs) : 0;
-  $('camhud').innerHTML = S.running || S.frames ? `<span>scene AI (${eng}, ${V.size()})</span> <b>${fps.toFixed(fps<10?1:0)}/s</b> <span>· objects</span> <b>${Math.round(S.detMs)} ms</b> <span>· tilt</span> <b>${Math.round(pose.pitch/D2R)}°</b> <span>· heading</span> <b>${Math.round(((camHeading()/D2R)%360+360)%360)}°</b>${cal}${lr}${eg}${gl}` : '';
+  $('camhud').innerHTML = S.running || S.frames ? `<span>scene AI (${eng}, ${V.size()})</span> <b>${fps.toFixed(fps<10?1:0)}/s</b> <span>· objects</span> <b>${Math.round(S.detMs)} ms</b> <span>· tilt</span> <b>${Math.round(pose.pitch/D2R)}°</b> <span>· heading</span> <b>${Math.round(((camHeading()/D2R)%360+360)%360)}°</b>${cal}${lr}${eg}${sg}${gl}` : '';
   $('nightBanner').hidden = !set.debugOv || !V.night.on || !S.running; $('nightChip').hidden = !set.debugOv || !V.night.on;
 }
 // Glare areas get an amber hatch so you can see what the AI is ignoring.
@@ -1263,5 +1293,6 @@ requestAnimationFrame(draw);
   await laneP; await egoP;
   await V.loadSL(base);   // signs and traffic lights (24 MB)
   await V.loadOp(base);   // after EgoLanes, so the two downloads don't compete
+  V.allLoaded = true;
 })();
 }
