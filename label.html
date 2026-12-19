@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' data: blob:; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' data: blob: https://api.github.com; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>Street mapper – label the drive</title>
 <style>
@@ -50,13 +50,15 @@
   <button id="done">Mark done ✓</button>
   <span id="progress" class="muted"></span>
   <span style="flex:1"></span>
-  <button class="primary" id="export">Export labels for Claude</button>
+  <button id="export">Export labels for Claude</button>
+  <button class="primary" id="submit">Send to trainer ➜</button>
+  <a href="trainer.html" style="color:#9fe8b4">Trainer</a>
 </header>
 <aside>
   <h2>Tool</h2>
   <div class="grid" id="tools"></div>
   <div class="row"><span class="muted">Brush</span><input id="size" type="range" min="2" max="80" value="18" style="flex:1"><span id="sizeV" class="muted">18</span></div>
-  <h2>Paint (areas)</h2>
+  <h2>Area shapes (road, sidewalk…)</h2>
   <div class="grid" id="classes"></div>
   <h2>Lines</h2>
   <div class="grid" id="lineKinds"></div>
@@ -71,14 +73,15 @@
   <div id="signList" class="grid" style="max-height:220px;overflow:auto;margin-top:6px"></div>
   <div id="signPick" class="muted"></div>
   <h2>View</h2>
-  <div class="row"><span class="muted">Paint</span><input id="alpha" type="range" min="0" max="100" value="55" style="flex:1"></div>
+  <div class="row"><span class="muted">See-through</span><input id="alpha" type="range" min="0" max="100" value="35" style="flex:1"><button id="hideBtn" title="Hide all labels to see the picture (H)">Hide (H)</button></div>
   <div class="row"><button id="prefill" title="Start from what the app's AI saw in this snapshot">Start from app's guess</button><button id="clearAll">Clear</button></div>
   <div class="row"><button id="undo">Undo</button><button id="fit">Fit</button><button id="forget" title="Make this browser ask for the drives password again">Forget password</button></div>
   <h2>On this picture</h2>
   <div id="items" class="muted">nothing yet</div>
   <h2>Keys</h2>
   <div class="muted">
-    <kbd>B</kbd> brush · <kbd>E</kbd> eraser · <kbd>P</kbd> shape fill · <kbd>F</kbd> bucket · <kbd>L</kbd> line · <kbd>X</kbd> box · <kbd>M</kbd> marking · <kbd>S</kbd> sign<br>
+    <kbd>A</kbd> area shape · <kbd>L</kbd> line · <kbd>X</kbd> box · <kbd>S</kbd> sign · <kbd>M</kbd> marking · <kbd>B</kbd> sky brush · <kbd>F</kbd> sky bucket · <kbd>E</kbd> eraser · <kbd>H</kbd> hide labels<br>
+    Shapes, lines, boxes: drag any point to move it. On a shape, drag the small dot in the middle of an edge to add a point. Double-click a point (or hover it and press <kbd>Delete</kbd>) to remove it. Drag inside a box to move it. Hold <kbd>Shift</kbd> to place a new point on top of an old one.<br>
     Marking / sign: drag a box, then drag its corners onto the real corners (drag the middle to move it).<br>
     <kbd>1</kbd>–<kbd>9</kbd> area kind · <kbd>Ctrl Z</kbd> undo · <kbd>←</kbd> <kbd>→</kbd> pictures<br>
     Line / shape: click points, <b>double-click</b> or <kbd>Enter</kbd> to finish, <kbd>Esc</kbd> cancels.<br>
