@@ -38,7 +38,8 @@ function poseFrom(lines, f, vw, vh){
 const metresOf = (fit, pose) => fit.B*pose.h/Math.cos(pose.pitch);
 // the app's lanes, drawn into the picture with the app's own pose
 function appLaneImage(L, P, f, vw, vh){ const p = P.pitch_deg*Math.PI/180, h = P.height_m, c = Math.cos(p), s = Math.sin(p), out = [];
-  for (let fw = Math.max(2, L.from_m); fw <= L.to_m + 0.01; fw += 0.5){ const r = L.offset_m + L.angle*fw + (L.curve||0)*fw*fw, zc = fw*c + h*s, yc = -fw*s + h*c; if (zc < 0.5) continue; out.push([vw/2 + f*r/zc, vh/2 + f*yc/zc]); }
+  const yw = (P.yaw_deg || 0)*Math.PI/180, cy = Math.cos(yw), sy = Math.sin(yw);   // exports from Dec 19 on keep the aim
+  for (let fw0 = Math.max(2, L.from_m); fw0 <= L.to_m + 0.01; fw0 += 0.5){ const r0 = L.offset_m + L.angle*fw0 + (L.curve||0)*fw0*fw0, fw = fw0*cy - r0*sy, r = r0*cy + fw0*sy, zc = fw*c + h*s, yc = -fw*s + h*c; if (zc < 0.5) continue; out.push([vw/2 + f*r/zc, vh/2 + f*yc/zc]); }
   return out; }
 const iou = (a, b) => { const x0 = Math.max(a[0], b[0]), y0 = Math.max(a[1], b[1]), x1 = Math.min(a[0]+a[2], b[0]+b[2]), y1 = Math.min(a[1]+a[3], b[1]+b[3]);
   const i = Math.max(0, x1-x0)*Math.max(0, y1-y0); return i/(a[2]*a[3] + b[2]*b[3] - i || 1); };

@@ -35,6 +35,16 @@ Fixes:
 Replays (2 truck clips, crash test only): live version height jumped 1.5–5.0 m with 52/77 errors; now steady
 (1.39 m and 2.05–2.3 m), no errors, 55% more lane line mapped on one clip.
 
+- **Aim.** The phone pointed 4–6° off the way the car goes, and the app assumed straight ahead, so every line,
+  curb and sidewalk went onto the map turned ~5° from the road (≈4 m off after 50 m: "lines going everywhere").
+  The road's vanishing point gives the aim; ground points are now turned into the road's direction (capped at 7°).
+  Browser test: lines seen through a 4°-off camera now come out parallel to the road (angle 0, was 0.07).
+- **One line, two tracks.** When height or tilt shifted, the same paint landed somewhere new and a second track
+  started while the old one lingered 1.4 s (lines 0.7–0.9 m apart on Dec 18). Tracks of the same kind closer than
+  1.5 m are now merged into the better-supported one (paint never merges with a curb, white never with yellow).
+- Replays of truck clips (crash test only) can't grade this: on one, the paint dots die out after 3 s in both the
+  old and new code; on the other, mapped lane length is unchanged. The next real drive will be graded.
+
 Not fixed yet: traffic lights at sunset need checking on the next drive; yellow lines; the snapshots on old drives
 are only 180×320 (new drives save 640).
 

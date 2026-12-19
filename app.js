@@ -368,7 +368,9 @@ function lensNote(lanes, cam, tNow){
 function poseNow(){
   // car: the road's horizon point sets the tilt once it's known (the gravity sensor leans 2-6 degrees whenever you speed up or brake)
   const pitch = set.mode==='car' && S.vpPitch != null && (S.vpH||[]).length >= 8 ? CALIB.tilt(S.vpPitch, S.tiltOk ? S.pitch : null, S.tiltOk ? S.pitchSlow : null) : S.pitch;
-  return {h: (set.mode==='car' && S.calH) ? S.calH : set.hs[set.mode], pitch, roll:S.roll}; }
+  // aim: the road's vanishing point left/right of the picture's centre (car mode, once settled)
+  let yaw = 0; if (set.mode==='car' && V.vpU != null && (S.vpUs||[]).length >= 8 && video.videoWidth){ const cm = camModel(); yaw = Math.max(-0.12, Math.min(0.12, Math.atan((V.vpU - cm.vw/2)/cm.f))); }
+  return {h: (set.mode==='car' && S.calH) ? S.calH : set.hs[set.mode], pitch, roll:S.roll, yaw}; }
 
 // ---------- self-calibration from lane lines (car mode) ----------
 // Lane lines are parallel on the road, so in the picture they meet at the horizon point: that gives the

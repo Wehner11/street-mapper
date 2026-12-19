@@ -626,7 +626,16 @@ V.fitLanes = (dots, now=performance.now(), cam=null, pose=null) => {
   }
   for (const P of prevLanes) if (!P.taken && now - P.seen < 1400) next.push({...P, hits:Math.max(1,P.hits-1)});
   for (const L of next) delete L.taken;
-  prevLanes = next.sort((a,b)=>a.a-b.a); if (V.laneStats) V.laneStats.lines = fresh.length;
+  // one real line, two tracks: when the camera's height or tilt shifts, the same paint lands somewhere new and a
+  // second track starts while the old one is still kept alive (Dec 18 drive: lines 0.7-0.9 m apart, 7 of 11
+  // lines made up). Real lane lines are more than 2 m apart (a double line is tracked as one): keep the
+  // better-supported track and drop the other.
+  next.sort((x,y) => (y.seen === now) - (x.seen === now) || (y.hits||1) - (x.hits||1) || y.n - x.n);
+  const kept = [];
+  for (const L of next){ const at = f => L.a + L.b*f + L.c*f*f;
+    if (kept.some(K => !!K.curb === !!L.curb && !!K.yellow === !!L.yellow && Math.abs((K.a + K.b*8 + K.c*64) - at(8)) < 1.5 && Math.abs((K.a + K.b*15 + K.c*225) - at(15)) < 1.8)){ DROP.dup = (DROP.dup||0) + 1; continue; }
+    kept.push(L); }
+  prevLanes = kept.sort((a,b)=>a.a-b.a); if (V.laneStats) V.laneStats.lines = fresh.length;
   return prevLanes;
 };
 // Double yellow is voted over time like dashed-ness: a row or two of split paint shouldn't make it flicker.
@@ -802,7 +811,12 @@ function ray(u, v, cam, pose){
   const cr=Math.cos(pose.roll), sr=Math.sin(pose.roll);
   const xr = x*cr - y*sr, yr = x*sr + y*cr; x=xr; y=yr;
   const c=Math.cos(pose.pitch), s=Math.sin(pose.pitch);
-  return {right:x, down: y*c + s, fwd: c - y*s};
+  const rc = x, fc = c - y*s;
+  // aim: a dash mount rarely points exactly where the car goes (the Dec 18 phone was 4-6 degrees off). The road's
+  // vanishing point shows the travel direction; turn ground points into that frame so the map runs along the road.
+  const yw = pose.yaw || 0; if (!yw) return {right:rc, down: y*c + s, fwd:fc};
+  const cy = Math.cos(yw), sy = Math.sin(yw);
+  return {right: rc*cy - fc*sy, down: y*c + s, fwd: fc*cy + rc*sy};
 }
 // Pixel -> ground point {fwd,right,dist} relative to the phone, or null if above the horizon / too far.
 V.toGround = (u, v, cam, pose, max=30) => {
@@ -827,6 +841,7 @@ V.heightAt = (u, v, d, cam, pose) => {
 V.horizonV = (cam, pose) => cam.vh/2 - Math.tan(pose.pitch)*cam.f;
 // Project a level ground point back into the image (for drawing the distance grid).
 V.project = (fwd, right, cam, pose) => {
+  if (pose.yaw){ const cy = Math.cos(pose.yaw), sy = Math.sin(pose.yaw), f2 = fwd*cy - right*sy, r2 = right*cy + fwd*sy; fwd = f2; right = r2; }
   const c=Math.cos(pose.pitch), s=Math.sin(pose.pitch);
   const down = pose.h;
   const zc = fwd*c + down*s, yc = -fwd*s + down*c;
