@@ -1,0 +1,28 @@
+{
+ "kind": "street-mapper-encrypted-drives",
+ "salt": "TKO8psnPYqgyhfNvZxkrwQ==",
+ "iter": 250000,
+ "check": "zLk+OUQOq5+oZucevEyw94LZqm7iOTf5ZGlu1+R5wfwSnCShUkH4Enw=",
+ "drives": [
+  {
+   "file": "drive1.bin",
+   "title": "Drive \u00b7 Fri Dec 18 2026 17:48:37 \u00b7 300 pictures",
+   "mb": 2.4
+  },
+  {
+   "file": "drive2.bin",
+   "title": "Drive \u00b7 Fri Dec 18 2026 17:01:19 \u00b7 300 pictures",
+   "mb": 2.9
+  },
+  {
+   "file": "drive3.bin",
+   "title": "Walk \u00b7 Fri Dec 18 2026 15:24:31 \u00b7 96 pictures",
+   "mb": 2.4
+  },
+  {
+   "file": "drive4.bin",
+   "title": "Drive (video file) \u00b7 Fri Dec 18 2026 15:12:56 \u00b7 23 pictures",
+   "mb": 0.2
+  }
+ ]
+}

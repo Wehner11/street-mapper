@@ -14,6 +14,9 @@
   aside { background:var(--panel); border-right:1px solid var(--line); overflow:auto; padding:10px; }
   main { position:relative; overflow:hidden; background:#050806; }
   canvas#view { position:absolute; inset:0; width:100%; height:100%; touch-action:none; cursor:crosshair; }
+  main.split canvas#view { right:50%; width:50%; }
+  canvas#appview { position:absolute; top:0; bottom:0; left:50%; width:50%; height:100%; border-left:1px solid var(--line); }
+  #appcap { position:absolute; right:8px; top:8px; max-width:calc(50% - 16px); background:#000b; padding:6px 9px; border-radius:7px; font-size:12px; color:#dfe; pointer-events:none; }
   button, select, input[type=text] { background:#1b2e24; color:var(--text); border:1px solid var(--line); border-radius:7px; padding:6px 9px; font:inherit; }
   button { cursor:pointer; } button:hover { border-color:var(--accent); }
   button.on { background:var(--accent); color:#06120b; border-color:var(--accent); font-weight:600; }
@@ -37,6 +40,8 @@
   <h1>Label the drive</h1>
   <label><button onclick="document.getElementById('files').click()">Open files…</button>
     <input id="files" type="file" multiple accept=".json,video/*" hidden></label>
+  <select id="drives" hidden><option value="">Your drives…</option></select>
+  <button id="appBtn" title="Show what the app's AI thought, beside the picture">App's view: off</button>
   <span class="muted">Every</span>
   <select id="spacing"><option value="76">250 ft</option><option value="152" selected>500 ft</option><option value="305">1000 ft</option><option value="0">every snapshot</option></select>
   <button id="prev">◀ Prev</button><span id="pos" class="muted">no drive open</span><button id="next">Next ▶</button>
@@ -73,6 +78,8 @@
 </aside>
 <main>
   <canvas id="view"></canvas>
+  <canvas id="appview" hidden></canvas>
+  <div id="appcap" hidden></div>
   <div id="drop"><div><b>Open the drive pack</b> (the video and its .json together)<br>or the <b>debug export</b> (street-mapper-for-claude-….json).<br><br>A picture comes up every 500 ft of the drive. Paint the areas, draw the lines, box the traffic lights and signs,<br>then <b>Export labels for Claude</b> and upload that file.<br><br>Work is saved in this browser as you go.</div></div>
   <div id="hint"></div>
 </main>
@@ -139,10 +146,8 @@ async function openFiles(fs){
   const js = fs.find(f => /\.json$/i.test(f.name)), vid = fs.find(f => f.type.startsWith('video/') || /\.(mp4|webm|mov)$/i.test(f.name));
   if (!js && !vid) return alert('Open the drive pack (video + .json) or the debug export .json.');
   let d = null; if (js){ try { d = JSON.parse(await js.text()); } catch(err){ return alert('That .json could not be read: ' + err.message); } }
-  if (d && d.kind === 'street-mapper-debug'){
-    S.src = {kind:'debug', name:js.name, id:'dbg:' + (d.exported || js.name)};
-    S.all = (d.frames || []).map((f, i) => ({i, t:f.t, img:f.img, mask:f.mask, pos:f.pos || null, label:f.pos && f.pos.speed != null ? Math.round(f.pos.speed*2.237) + ' mph' : ''})).filter(f => f.img);
-  } else if (vid){
+  if (d && d.kind === 'street-mapper-debug') return openData(d, js.name);
+  if (vid){
     const gps = d && Array.isArray(d.gps) ? d.gps : [];
     S.src = {kind:'video', name:vid.name, id:'vid:' + (d && d.id || vid.name), gps};
     const v = S.video = document.createElement('video'); v.muted = true; v.playsInline = true; v.preload = 'auto'; v.src = URL.createObjectURL(vid);
@@ -151,7 +156,14 @@ async function openFiles(fs){
     if (gps.length > 1){ S.all = gps.map((g, i) => ({i, vt:g[0], t:g[1], lat:g[2], lon:g[3], speed:g[7], label:''})).filter(g => g.vt/1000 <= dur + 0.5); }
     else { S.all = []; for (let t = 0; t < dur; t += 2) S.all.push({i:S.all.length, vt:t*1000, label:''}); }   // no GPS: by time
   } else return alert('For a drive pack, open the video and its .json together.');
-  load(); pick(); $('drop').style.display = S.list.length ? 'none' : ''; if (S.list.length) go(firstUndone());
+  ready();
+}
+function ready(){ S.i = -1; load(); pick(); $('drop').style.display = S.list.length ? 'none' : ''; if (S.list.length) go(firstUndone()); }
+function openData(d, name){
+    S.video = null; S.src = {kind:'debug', name, id:'dbg:' + (d.exported || name)};
+    S.all = (d.frames || []).map((f, i) => ({i, t:f.t, img:f.img, mask:f.mask, pos:f.pos || null, app:{lanes:f.lanes, marks:f.marks, dets:f.dets, pose:f.pose, focal:f.focal_px, video:f.video, dash:f.dash_cut_pct},
+      label:f.pos && f.pos.speed != null ? Math.round(f.pos.speed*2.237) + ' mph' : ''})).filter(f => f.img);
+    ready();
 }
 // one picture every N metres along the drive (from GPS, or the app's own position for debug exports)
 function pick(){
@@ -176,7 +188,7 @@ async function go(j){
   S.img = im; S.W = im.width; S.H = im.height; layer.width = S.W; layer.height = S.H;
   S.lab = new Uint8Array(S.W*S.H); S.lines = []; S.boxes = []; S.undo = []; S.draft = null;
   const st = stored(f.key); if (st){ decodeRLE(st.mask, S.lab); S.lines = st.lines || []; S.boxes = st.boxes || []; }
-  renderLayer(); fit(); refreshPanel(); $('prefill').disabled = !f.mask;
+  renderLayer(); fit(); refreshPanel(); $('prefill').disabled = !f.mask; drawApp();
 }
 async function frameImage(f){
   if (f.img){ const im = new Image(); im.src = f.img; await im.decode().catch(() => null); const c = document.createElement('canvas'); c.width = im.naturalWidth; c.height = im.naturalHeight; c.getContext('2d').drawImage(im, 0, 0); return c; }
@@ -226,7 +238,7 @@ function bucket(x, y, v){ x |= 0; y |= 0; if (x<0||y<0||x>=S.W||y>=S.H) return; 
 
 // ---------- view: zoom and pan ----------
 function fit(){ const r = cv.getBoundingClientRect(), s = Math.min(r.width/S.W, r.height/S.H)*0.96; S.view = {s, x:(r.width - S.W*s)/2, y:(r.height - S.H*s)/2}; draw(); }
-$('fit').onclick = fit; addEventListener('resize', () => { if (S.img) fit(); });
+$('fit').onclick = fit; addEventListener('resize', () => { if (S.img){ fit(); drawApp(); } });
 const toImg = e => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left - S.view.x)/S.view.s, (e.clientY - r.top - S.view.y)/S.view.s]; };
 cv.addEventListener('wheel', e => { e.preventDefault(); const r = cv.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top, k = Math.exp(-e.deltaY*0.0015);
   S.view.x = mx - (mx - S.view.x)*k; S.view.y = my - (my - S.view.y)*k; S.view.s *= k; draw(); }, {passive:false});
@@ -330,6 +342,75 @@ $('export').onclick = async () => {
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
   $('export').textContent = 'Export labels for Claude';
 };
+// ---------- what the app thought, beside the picture ----------
+S.appOn = localStorage.getItem('sm-lab-app') !== '0';
+const av = $('appview'), ax = av.getContext('2d'), appLayer = document.createElement('canvas'), alx = appLayer.getContext('2d');
+function setApp(on){ S.appOn = on; localStorage.setItem('sm-lab-app', on ? '1' : '0'); $('appBtn').textContent = "App's view: " + (on ? 'on' : 'off'); $('appBtn').classList.toggle('on', on);
+  mainEl.classList.toggle('split', on); av.hidden = !on; $('appcap').hidden = !on; if (S.img){ fit(); drawApp(); } }
+$('appBtn').onclick = () => setApp(!S.appOn);
+function drawApp(){
+  if (!S.appOn) return; const r = av.getBoundingClientRect(), dpr = devicePixelRatio || 1;
+  av.width = Math.round(r.width*dpr); av.height = Math.round(r.height*dpr); ax.setTransform(dpr, 0, 0, dpr, 0, 0); ax.clearRect(0, 0, r.width, r.height);
+  const f = S.list[S.i]; if (!S.img || !f) return;
+  const A = f.app || {};
+  if (!f.mask && !A.lanes){ $('appcap').textContent = 'No app view for this picture (only the debug export keeps it).'; return; }
+  const s = Math.min(r.width/S.W, r.height/S.H)*0.96, ox = (r.width - S.W*s)/2, oy = (r.height - S.H*s)/2;
+  ax.save(); ax.translate(ox, oy); ax.scale(s, s); ax.drawImage(S.img, 0, 0);
+  // the app's scene AI, in the same colours as the paint
+  if (f.mask){ const m = f.mask, src = new Uint8Array(m.w*m.h); decodeRLE(m.rle, src); appLayer.width = m.w; appLayer.height = m.h;
+    const id = alx.createImageData(m.w, m.h); for (let i=0;i<src.length;i++){ const c = src[i] === 255 ? 13 : FROM_APP[src[i]]; if (c) id.data.set(PAL.subarray(c*4, c*4+4), i*4); }
+    alx.putImageData(id, 0, 0); ax.globalAlpha = +$('alpha').value/100; ax.imageSmoothingEnabled = false; ax.drawImage(appLayer, 0, 0, S.W, S.H); ax.globalAlpha = 1; }
+  const vw = A.video ? A.video[0] : S.W, vh = A.video ? A.video[1] : S.H, k = S.W/vw;
+  // the lane lines it was tracking, drawn where the app put them
+  if (A.lanes && A.pose && A.focal){ const p = A.pose.pitch_deg*Math.PI/180, h = A.pose.height_m || 1.3, F = A.focal, c = Math.cos(p), sn = Math.sin(p);
+    const proj = (fw, rt) => { const zc = fw*c + h*sn, yc = -fw*sn + h*c; if (zc < 0.5) return null; return [(vw/2 + F*rt/zc)*k, (vh/2 + F*yc/zc)*k]; };
+    for (const L of A.lanes){ ax.beginPath(); let st = false;
+      for (let fw = Math.max(2, L.from_m); fw <= L.to_m + 0.01; fw += 0.5){ const q = proj(fw, L.offset_m + L.angle*fw + (L.curve||0)*fw*fw); if (!q) continue; st ? ax.lineTo(q[0], q[1]) : ax.moveTo(q[0], q[1]); st = true; }
+      ax.strokeStyle = '#000a'; ax.lineWidth = 4/s; ax.setLineDash([]); ax.stroke();
+      ax.strokeStyle = L.yellow ? '#ffd400' : '#ffffff'; ax.lineWidth = 2.2/s; ax.setLineDash(L.dashed ? [10/s, 7/s] : []); ax.stroke(); }
+    ax.setLineDash([]); }
+  // what it boxed: signs, signals, trees, poles... and the object finder's cars
+  const boxes = [...(A.marks || []).map(m => ({t:m.text || m.kind, b:[m.box[0], m.box[1], m.box[2]-m.box[0], m.box[3]-m.box[1]], col: /sign|stop/.test(m.kind) ? '#ff5ac8' : m.kind === 'tlight' ? '#ff3b4a' : '#7fffd4'})),
+                 ...(A.dets || []).map(d => ({t:d.text || d.kind, b:d.box, col:'#5aa0ff'}))];
+  ax.font = `${12/s}px system-ui`;
+  for (const B of boxes){ const [x, y, w, hh] = B.b.map(v => v*k); ax.strokeStyle = B.col; ax.lineWidth = 2/s; ax.strokeRect(x, y, w, hh); ax.fillStyle = B.col; ax.fillText(String(B.t || '').slice(0, 30), x, y - 3/s); }
+  if (A.dash){ const y = S.H*(1 - A.dash/100); ax.strokeStyle = '#ff7043'; ax.setLineDash([8/s, 6/s]); ax.lineWidth = 1.5/s; ax.beginPath(); ax.moveTo(0, y); ax.lineTo(S.W, y); ax.stroke(); ax.setLineDash([]); }
+  ax.restore();
+  const ln = A.lanes || [];
+  $('appcap').innerHTML = `<b>What the app thought</b><br>${ln.length} line${ln.length === 1 ? '' : 's'}: ${ln.map(L => (L.offset_m > 0 ? '+' : '') + L.offset_m + ' m ' + (L.yellow ? 'yellow' : 'white') + (L.dashed ? ' dashed' : '')).join(', ') || 'none'}` +
+    `<br>boxed: ${boxes.map(b => b.t).filter(Boolean).slice(0, 8).join(', ') || 'nothing'}` + (A.dash ? `<br>orange dashes: where it thinks the dash starts (${A.dash}% cut)` : '') +
+    (A.pose ? `<br>tilt ${A.pose.pitch_deg}°, camera height ${(+A.pose.height_m).toFixed(2)} m` : '');
+}
+
+// ---------- your drives, stored encrypted on the site (password asked once per device) ----------
+const b64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0)), ub64 = a => btoa(String.fromCharCode(...new Uint8Array(a)));
+let IDX = null, CKEY = null;
+async function keyFrom(pw){ const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({name:'PBKDF2', salt:b64(IDX.salt), iterations:IDX.iter, hash:'SHA-256'}, base, {name:'AES-GCM', length:256}, true, ['decrypt']); }
+async function dec(key, bytes){ return crypto.subtle.decrypt({name:'AES-GCM', iv:bytes.slice(0, 12)}, key, bytes.slice(12)); }
+async function checkKey(key){ try { const t = new TextDecoder().decode(await dec(key, b64(IDX.check))); return t === 'street-mapper'; } catch(e){ return false; } }
+async function getKey(){
+  if (CKEY) return CKEY;
+  const saved = localStorage.getItem('sm-lab-key');
+  if (saved){ try { const k = await crypto.subtle.importKey('raw', b64(saved), {name:'AES-GCM'}, true, ['decrypt']); if (await checkKey(k)) return CKEY = k; } catch(e){} localStorage.removeItem('sm-lab-key'); }
+  for (let tries = 0; tries < 3; tries++){
+    const pw = prompt(tries ? 'Wrong password. Try again:' : 'Password for your drives (asked once on this device):'); if (!pw) return null;
+    const k = await keyFrom(pw); if (await checkKey(k)){ localStorage.setItem('sm-lab-key', ub64(await crypto.subtle.exportKey('raw', k))); return CKEY = k; } }
+  return null;
+}
+(async () => {
+  try { const r = await fetch('drives/index.json', {cache:'no-store'}); if (!r.ok) return; IDX = await r.json(); } catch(e){ return; }
+  const sel = $('drives'); sel.hidden = false;
+  IDX.drives.forEach((d, i) => { const o = document.createElement('option'); o.value = i; o.textContent = d.title + ` (${d.mb} MB)`; sel.append(o); });
+  sel.onchange = async () => { const d = IDX.drives[+sel.value]; sel.value = ''; if (!d) return;
+    const key = await getKey(); if (!key) return;
+    $('pos').textContent = 'opening ' + d.title + '…';
+    try { const bytes = new Uint8Array(await (await fetch('drives/' + d.file)).arrayBuffer()), plain = await dec(key, bytes);
+      const txt = await new Response(new Blob([plain]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+      openData(JSON.parse(txt), d.title); } catch(e){ alert('Could not open that drive: ' + e.message); refreshPanel(); } };
+  $('drop').querySelector('div').insertAdjacentHTML('afterbegin', '<b>Pick one of your drives</b> from “Your drives…” at the top,<br>or<br><br>');
+})();
+setApp(S.appOn);
 setTool('brush');
 </script>
 </body>
