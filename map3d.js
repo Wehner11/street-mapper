@@ -566,6 +566,24 @@ function smoothPts(L){
   if (n > 1){ out[0] = L.pts[0]; out[1] = L.pts[1]; out[n*2-2] = L.pts[n*2-2]; out[n*2-1] = L.pts[n*2-1]; }
   smoothCache.set(L, {src: L.pts, pts: out}); return out;
 }
+// The same paint tracked twice (two passes, or a line picked up again a little off): two lines running the
+// same way under 0.9 m apart. Real lane lines are 3 m+ apart and a double line is one line, so only the
+// better-supported one is drawn there (a curb never hides paint, paint never hides a curb).
+function shadowed(){
+  const G = new Map(), B = 3, out = new Map(), P = [];
+  W.lines.forEach((L, li) => { const pts = smoothPts(L), n = pts.length/2;
+    for (let i=0;i<n;i++){ const a = Math.max(0, i-1), b = Math.min(n-1, i+1), de = pts[b*2]-pts[a*2], dn = pts[b*2+1]-pts[a*2+1], l = Math.hypot(de, dn) || 1;
+      const p = {li, i, e: pts[i*2], n: pts[i*2+1], te: de/l, tn: dn/l}; P.push(p); const k = Math.floor(p.e/B)+','+Math.floor(p.n/B); (G.get(k) || G.set(k, []).get(k)).push(p); } });
+  const score = L => (L.ev||1)*(L.inferred ? 0.3 : 1)*(L.conf ?? 1);
+  for (const p of P){ const L = W.lines[p.li], cx = Math.floor(p.e/B), cy = Math.floor(p.n/B);
+    for (let gx=cx-1; gx<=cx+1 && true; gx++) for (let gy=cy-1; gy<=cy+1; gy++){ for (const q of (G.get(gx+','+gy) || [])){
+      if (q.li === p.li) continue; const O = W.lines[q.li]; if (!!O.curb !== !!L.curb) continue;
+      if (Math.abs(p.te*q.te + p.tn*q.tn) < 0.9) continue;
+      if (Math.hypot(q.e-p.e, q.n-p.n) > 0.9) continue;
+      const sp = score(L), sq = score(O); if (sp > sq || (sp === sq && p.li < q.li)) continue;
+      let h = out.get(L); if (!h) out.set(L, h = new Uint8Array(L.pts.length/2)); h[p.i] = 1; } } }
+  return out;
+}
 const CURBTOP = new THREE.MeshLambertMaterial({color: 0xb4b8bd, side: THREE.DoubleSide});
 function rebuildLines(){
   while (lineGroup.children.length){ const c = lineGroup.children.pop(); c.geometry.dispose(); }
@@ -578,11 +596,12 @@ function rebuildLines(){
       B.v.push(ce - re*half, y, -(cn - rn*half), ce + re*half, y, -(cn + rn*half)); }
     for (let i=0;i<P.length-1;i++){ const q = base + i*2; B.idx.push(q, q+1, q+2, q+1, q+3, q+2); }
   };
-  const curbs = [];
+  const curbs = [], hide = shadowed();
   for (const L0 of W.lines){
-    const L = {...L0, pts: smoothPts(L0)}, n = L.pts.length/2;
+    const L = {...L0, pts: smoothPts(L0)}, n = L.pts.length/2, hid = hide.get(L0);
+    if (hid){ L.paint = Array.from({length: n}, (_, i) => hid[i] ? 0 : (L0.paint && L0.paint.length ? L0.paint[i] : 1)); if (L.curb && hid.every(Boolean)) continue; }
     if (L.curb){ // the curb itself: a 15 cm concrete edge, drawn whole (it is never "dashed")
-      const P = []; for (let i=0;i<n;i++) if (M.inferred || !(L.inf && L.inf[i])) P.push(L.pts[i*2], L.pts[i*2+1]); else if (P.length >= 4){ curbs.push(P.slice()); P.length = 0; }
+      const P = []; for (let i=0;i<n;i++) if ((M.inferred || !(L.inf && L.inf[i])) && !(hid && hid[i])) P.push(L.pts[i*2], L.pts[i*2+1]); else if (P.length >= 4){ curbs.push(P.slice()); P.length = 0; }
       if (P.length >= 4) curbs.push(P); continue; }
     // double line: two stripes 10 cm apart; a passing zone has one of them broken (the one on the dashed side)
     const dbl = L.yellow && L.double, sides = dbl ? [[-0.125, L.double === 'dashed-left'], [0.125, L.double === 'dashed-right']] : [[0, !!L.dashed]];
