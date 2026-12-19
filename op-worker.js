@@ -56,7 +56,7 @@ onmessage = async (ev) => {
   try {
     if (m.type === 'init'){
       const buf = await cachedParts(m.base, 'models/op/driving.part', 2, m.ver);
-      const make = async eps => { session = await ort.InferenceSession.create(buf.slice(0), {executionProviders: eps, graphOptimizationLevel: 'all'}); };
+      const make = async eps => { session = await ort.InferenceSession.create(buf.slice(0), {executionProviders: eps, graphOptimizationLevel: 'all', enableCpuMemArena: false, enableMemPattern: false}); };
       if (self.navigator && navigator.gpu){
         try { const ad = await navigator.gpu.requestAdapter(); if (!ad) throw 0;
           importScripts(m.base+'lib/ort.webgpu.min.js'); ort.env.wasm.wasmPaths = m.base+'lib/'; ort.env.wasm.numThreads = 1;

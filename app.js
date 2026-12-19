@@ -1302,16 +1302,30 @@ requestAnimationFrame(draw);
   // Faster start: everything loads at once, and mapping can start as soon as the scene AI is ready. The object
   // finder, the lane models (TwinLiteNet first, then EgoLanes, the big one) join in the background when ready.
   const base = new URL('.', location.href).href; let booted = false;
+  // Memory: a phone's browser tab is killed (the page "crashes" and reloads) when it holds too much. The big
+  // models are loaded one at a time, and the app remembers which was in memory when the tab last died: that one
+  // is skipped next time (the smaller lane model and the scene AI still run). Skips are forgotten after 3 days.
+  const phone = /iPhone|iPad|Android/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
+  let G = {}; try { G = JSON.parse(localStorage.getItem('sm-guard') || '{}'); } catch(e){}
+  if (!G.skip || Date.now() - (G.skipT || 0) > 3*864e5) G.skip = [];
+  if (G.live && G.live.length){   // last visit ended without the page closing normally: the newest big model was too much
+    const culprit = G.live[G.live.length-1]; if (!G.skip.includes(culprit)){ G.skip.push(culprit); G.skipT = Date.now(); }
+    say(`The page ran out of memory last time, so ${({ego:'the big lane model (EgoLanes)', sl:'the sign finder', op:'openpilot'})[culprit] || culprit} is off for now.`, 7000); }
+  G.live = []; const saveG = () => { try { localStorage.setItem('sm-guard', JSON.stringify(G)); } catch(e){} }; saveG();
+  addEventListener('pagehide', () => { G.live = []; saveG(); });            // closed normally: nothing crashed
+  addEventListener('pageshow', () => { G.live = (V.egoOk ? ['ego'] : []).concat(V.slOk ? ['sl'] : []).concat(V.opOk ? ['op'] : []); saveG(); });
+  const want = k => !G.skip.includes(k) && !(k === 'op' && phone);         // openpilot: only on computers (the post-processing server)
+  const load = async (k, f) => { if (!want(k)) return false; G.live.push(k); saveG(); return f(base); };
   const laneP = V.loadLane(base);
-  const egoP = V.loadEgo(base);
   await V.load((t, f) => { if (booted) return; $('load').textContent = t; if (f!=null) $('loadBar').style.width = Math.round(f*100)+'%'; });
   booted = true;
   $('loadBar').style.width = '100%';
   $('load').textContent = V.segOk ? 'Ready. Press Start mapping.' : 'The scene AI could not load on this device. Details: ' + (V.segErr||'unknown error');
   $('go').disabled = !V.segOk;
-  await laneP; await egoP;
-  await V.loadSL(base);   // signs and traffic lights (24 MB)
-  await V.loadOp(base);   // after EgoLanes, so the two downloads don't compete
+  await laneP;
+  await load('sl', V.loadSL);    // signs and traffic lights (24 MB file, ~250 MB in use)
+  await load('ego', V.loadEgo);  // the big lane model (~500-700 MB in use)
+  await load('op', V.loadOp);    // openpilot (~500 MB in use)
   V.allLoaded = true;
 })();
 }

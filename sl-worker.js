@@ -10,23 +10,23 @@ async function cached(url, ver, report){
   const b = new Uint8Array(await r.arrayBuffer()); report && report(b.length); return b;
 }
 async function create(buf, eps){
-  session = await ort.InferenceSession.create(buf, {executionProviders: eps, graphOptimizationLevel: 'all'});
+  session = await ort.InferenceSession.create(buf, {executionProviders: eps, graphOptimizationLevel: 'all', enableCpuMemArena: false, enableMemPattern: false});
   await session.run({pixel_values: new ort.Tensor('float32', new Float32Array(3*640*640), [1,3,640,640])});
 }
 onmessage = async (ev) => {
   const m = ev.data;
   try {
     if (m.type === 'init'){
-      const buf = await cached(m.base + 'models/sl/signlight.onnx', m.ver, n => postMessage({type:'progress', n}));
+      const get = () => cached(m.base + 'models/sl/signlight.onnx', m.ver, n => postMessage({type:'progress', n}));
       if (self.navigator && navigator.gpu){
         try { const ad = await navigator.gpu.requestAdapter(); if (!ad) throw 0;
           importScripts(m.base+'lib/ort.webgpu.min.js'); ort.env.wasm.wasmPaths = m.base+'lib/'; ort.env.wasm.numThreads = 1;
-          await create(buf.slice(0), ['webgpu']); backend = 'gpu'; } catch(e){ session = null; }
+          await create(await get(), ['webgpu']); backend = 'gpu'; } catch(e){ session = null; }
       }
       if (!session){
         if (typeof ort === 'undefined') importScripts(m.base+'lib/ort.wasm.min.js');
         ort.env.wasm.wasmPaths = m.base+'lib/'; ort.env.wasm.numThreads = 1;
-        await create(buf, ['wasm']); backend = 'cpu';
+        await create(await get(), ['wasm']); backend = 'cpu';
       }
       postMessage({type:'ready', backend});
     } else if (m.type === 'run'){

@@ -2,7 +2,7 @@
 // Input: a 640x360 RGB crop of the road. Output: lane-paint and drivable-road probabilities (0..255) per pixel.
 let session = null, inName = 'img', input = null, backend = 'cpu';
 async function create(base, buf, eps){
-  session = await ort.InferenceSession.create(buf, {executionProviders: eps, graphOptimizationLevel: 'all'});
+  session = await ort.InferenceSession.create(buf, {executionProviders: eps, graphOptimizationLevel: 'all', enableCpuMemArena: false, enableMemPattern: false});
   inName = session.inputNames[0];
   await session.run({[inName]: new ort.Tensor('float32', new Float32Array(3*360*640), [1,3,360,640])}); // proves it works
 }
