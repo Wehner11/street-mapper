@@ -1088,7 +1088,7 @@ const REC = (() => {
   W.kvGet('rec').then(d => { if (d && d.frames && !R.frames.length){ R.frames = d.frames; R.fixes = d.fixes||[]; R.errors = d.errors||[]; } });
   const tc = document.createElement('canvas'), tg = tc.getContext('2d');
   const enc = (lab) => { let out='', prev=-1, n=0; for (let i=0;i<=lab.length;i++){ const v = i<lab.length?lab[i]:-2; if (v===prev && n<999) n++; else { if (prev>=0) out += prev.toString(36)+'.'+n.toString(36)+','; prev=v; n=1; } } return out; };
-  const shot = () => { const vw=video.videoWidth, vh=video.videoHeight, k=320/Math.max(vw,vh); tc.width=Math.round(vw*k); tc.height=Math.round(vh*k); tg.drawImage(video,0,0,tc.width,tc.height); return tc.toDataURL('image/jpeg',0.62); };
+  const shot = () => { const vw=video.videoWidth, vh=video.videoHeight, k=640/Math.max(vw,vh); tc.width=Math.round(vw*k); tc.height=Math.round(vh*k); tg.drawImage(video,0,0,tc.width,tc.height); return tc.toDataURL('image/jpeg',0.7); };
   addEventListener('error', e => { if (R.errors.length<50) R.errors.push({t:Date.now(), msg:String(e.message).slice(0,300), at:(e.filename||'').split('/').pop()+':'+e.lineno}); });
   addEventListener('unhandledrejection', e => { if (R.errors.length<50) R.errors.push({t:Date.now(), msg:String(e.reason?.message||e.reason).slice(0,300)}); });
   R.gps = (f) => { if (!R.on) return; R.fixes.push(f); if (R.fixes.length > 6000) R.fixes.shift(); };

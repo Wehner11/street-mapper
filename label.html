@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Street mapper – label the drive</title>
+<style>
+  :root { --bg:#0b1310; --panel:#12201a; --line:#22382d; --text:#e6f2ea; --dim:#93a89b; --accent:#3fd67a; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--text); font:14px/1.35 system-ui, -apple-system, Segoe UI, sans-serif; }
+  body { display:grid; grid-template-columns:270px 1fr; grid-template-rows:auto 1fr; height:100vh; }
+  header { grid-column:1/3; display:flex; gap:10px; align-items:center; padding:8px 12px; background:var(--panel); border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  header h1 { font-size:16px; margin:0 8px 0 0; }
+  aside { background:var(--panel); border-right:1px solid var(--line); overflow:auto; padding:10px; }
+  main { position:relative; overflow:hidden; background:#050806; }
+  canvas#view { position:absolute; inset:0; width:100%; height:100%; touch-action:none; cursor:crosshair; }
+  button, select, input[type=text] { background:#1b2e24; color:var(--text); border:1px solid var(--line); border-radius:7px; padding:6px 9px; font:inherit; }
+  button { cursor:pointer; } button:hover { border-color:var(--accent); }
+  button.on { background:var(--accent); color:#06120b; border-color:var(--accent); font-weight:600; }
+  button.primary { background:var(--accent); color:#06120b; font-weight:700; }
+  h2 { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--dim); margin:14px 0 6px; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:5px; }
+  .cls { display:flex; align-items:center; gap:6px; text-align:left; padding:5px 7px; }
+  .sw { width:14px; height:14px; border-radius:3px; flex:none; border:1px solid #0006; }
+  .row { display:flex; gap:6px; align-items:center; margin:4px 0; }
+  .muted { color:var(--dim); font-size:12px; }
+  #items div { display:flex; justify-content:space-between; gap:6px; padding:3px 0; border-bottom:1px solid var(--line); font-size:12px; }
+  #items button { padding:1px 6px; }
+  #drop { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; text-align:center; padding:30px; color:var(--dim); }
+  #drop b { color:var(--text); }
+  #hint { position:absolute; left:10px; bottom:10px; background:#000a; padding:6px 9px; border-radius:7px; font-size:12px; color:var(--dim); pointer-events:none; }
+  kbd { background:#1b2e24; border:1px solid var(--line); border-radius:4px; padding:0 4px; font-size:11px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Label the drive</h1>
+  <label><button onclick="document.getElementById('files').click()">Open files…</button>
+    <input id="files" type="file" multiple accept=".json,video/*" hidden></label>
+  <span class="muted">Every</span>
+  <select id="spacing"><option value="76">250 ft</option><option value="152" selected>500 ft</option><option value="305">1000 ft</option><option value="0">every snapshot</option></select>
+  <button id="prev">◀ Prev</button><span id="pos" class="muted">no drive open</span><button id="next">Next ▶</button>
+  <button id="done">Mark done ✓</button>
+  <span id="progress" class="muted"></span>
+  <span style="flex:1"></span>
+  <button class="primary" id="export">Export labels for Claude</button>
+</header>
+<aside>
+  <h2>Tool</h2>
+  <div class="grid" id="tools"></div>
+  <div class="row"><span class="muted">Brush</span><input id="size" type="range" min="2" max="80" value="18" style="flex:1"><span id="sizeV" class="muted">18</span></div>
+  <h2>Paint (areas)</h2>
+  <div class="grid" id="classes"></div>
+  <h2>Lines</h2>
+  <div class="grid" id="lineKinds"></div>
+  <h2>Boxes</h2>
+  <div class="grid" id="boxKinds"></div>
+  <div class="row" id="tlState"><span class="muted">Light shows</span>
+    <select id="lit"><option>red</option><option>yellow</option><option>green</option><option>arrow</option><option>off / can't tell</option></select></div>
+  <h2>View</h2>
+  <div class="row"><span class="muted">Paint</span><input id="alpha" type="range" min="0" max="100" value="55" style="flex:1"></div>
+  <div class="row"><button id="prefill" title="Start from what the app's AI saw in this snapshot">Start from app's guess</button><button id="clearAll">Clear</button></div>
+  <div class="row"><button id="undo">Undo</button><button id="fit">Fit</button></div>
+  <h2>On this picture</h2>
+  <div id="items" class="muted">nothing yet</div>
+  <h2>Keys</h2>
+  <div class="muted">
+    <kbd>B</kbd> brush · <kbd>E</kbd> eraser · <kbd>P</kbd> shape fill · <kbd>F</kbd> bucket · <kbd>L</kbd> line · <kbd>X</kbd> box<br>
+    <kbd>1</kbd>–<kbd>9</kbd> area kind · <kbd>Ctrl Z</kbd> undo · <kbd>←</kbd> <kbd>→</kbd> pictures<br>
+    Line / shape: click points, <b>double-click</b> or <kbd>Enter</kbd> to finish, <kbd>Esc</kbd> cancels.<br>
+    Scroll to zoom, hold <kbd>Space</kbd> (or right-drag) to pan.
+  </div>
+</aside>
+<main>
+  <canvas id="view"></canvas>
+  <div id="drop"><div><b>Open the drive pack</b> (the video and its .json together)<br>or the <b>debug export</b> (street-mapper-for-claude-….json).<br><br>A picture comes up every 500 ft of the drive. Paint the areas, draw the lines, box the traffic lights and signs,<br>then <b>Export labels for Claude</b> and upload that file.<br><br>Work is saved in this browser as you go.</div></div>
+  <div id="hint"></div>
+</main>
+<script>
+// ---------- what can be labelled ----------
+const CLASSES = [   // id 0 = not painted
+  {id:1, name:'Road', col:'#6b5bd6'}, {id:2, name:'Sidewalk', col:'#e0b46a'}, {id:3, name:'Curb', col:'#b9c0c6'},
+  {id:4, name:'Grass / dirt', col:'#4caf50'}, {id:5, name:'Rock / mulch', col:'#a1785a'}, {id:6, name:'Tree / shrub', col:'#1e7a2c'},
+  {id:7, name:'Divider / median', col:'#ff8a00'}, {id:8, name:'Vehicle', col:'#2962ff'}, {id:9, name:'Person / bike', col:'#ff4081'},
+  {id:10, name:'Pole', col:'#ffeb3b'}, {id:11, name:'Building / fence / wall', col:'#8d6e63'}, {id:12, name:'Sky', col:'#4fc3f7'},
+  {id:13, name:'Dash / hood / mount', col:'#37474f'}, {id:14, name:'Other', col:'#9e9e9e'}];
+const LINES = [
+  {k:'white solid', col:'#ffffff'}, {k:'white dashed', col:'#ffffff', dash:true}, {k:'yellow solid', col:'#ffd400'}, {k:'yellow dashed', col:'#ffd400', dash:true},
+  {k:'double yellow', col:'#ffd400', dbl:true}, {k:'curb edge (no paint)', col:'#b9c0c6'}, {k:'road edge (no curb)', col:'#ff7043'},
+  {k:'stop line', col:'#ffffff', w:6}, {k:'crosswalk', col:'#e0e0e0', w:8, dash:true}, {k:'divider edge', col:'#ff8a00'}];
+const BOXES = [{k:'traffic light', col:'#ff3b4a'}, {k:'sign', col:'#ff5ac8'}, {k:'stop sign', col:'#d50000'}, {k:'street light', col:'#fff08a'},
+  {k:'utility box', col:'#c0c8c4'}, {k:'business sign', col:'#7c4dff'}];
+// the app's scene AI ids (Cityscapes) -> these areas, for "start from app's guess"
+const FROM_APP = {0:1, 1:2, 2:11, 3:11, 4:11, 5:10, 6:14, 7:14, 8:6, 9:4, 10:12, 11:9, 12:9, 13:8, 14:8, 15:8, 16:8, 17:9, 18:9};
+const PAL = new Uint8Array(256*4); for (const c of CLASSES){ const v = parseInt(c.col.slice(1), 16); PAL.set([v>>16, (v>>8)&255, v&255, 255], c.id*4); }
+
+// ---------- state ----------
+const $ = id => document.getElementById(id), cv = $('view'), cx = cv.getContext('2d');
+const S = {src:null, all:[], list:[], i:-1, img:null, W:0, H:0, lab:null, lines:[], boxes:[], done:{},
+  tool:'brush', cls:1, line:LINES[0].k, box:BOXES[0].k, draft:null, undo:[], view:{s:1, x:0, y:0}, pan:null, space:false, down:false, video:null};
+const layer = document.createElement('canvas'), lx = layer.getContext('2d');
+
+// ---------- side panel ----------
+const TOOLS = [['brush','Brush'],['erase','Eraser'],['poly','Shape fill'],['fill','Bucket'],['line','Line'],['box','Box']];
+for (const [k, n] of TOOLS){ const b = document.createElement('button'); b.textContent = n; b.dataset.tool = k; b.onclick = () => setTool(k); $('tools').append(b); }
+CLASSES.forEach((c, i) => { const b = document.createElement('button'); b.className = 'cls'; b.dataset.cls = c.id; b.innerHTML = `<span class="sw" style="background:${c.col}"></span>${i < 9 ? (i+1) + ' ' : ''}${c.name}`;
+  b.onclick = () => { S.cls = c.id; if (!['brush','poly','fill'].includes(S.tool)) setTool('brush'); refreshPanel(); }; $('classes').append(b); });
+LINES.forEach(l => { const b = document.createElement('button'); b.className = 'cls'; b.dataset.line = l.k; b.innerHTML = `<span class="sw" style="background:${l.col}"></span>${l.k}`;
+  b.onclick = () => { S.line = l.k; setTool('line'); }; $('lineKinds').append(b); });
+BOXES.forEach(l => { const b = document.createElement('button'); b.className = 'cls'; b.dataset.box = l.k; b.innerHTML = `<span class="sw" style="background:${l.col}"></span>${l.k}`;
+  b.onclick = () => { S.box = l.k; setTool('box'); }; $('boxKinds').append(b); });
+function setTool(t){ S.tool = t; S.draft = null; refreshPanel(); draw(); }
+function refreshPanel(){
+  document.querySelectorAll('[data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === S.tool));
+  document.querySelectorAll('[data-cls]').forEach(b => b.classList.toggle('on', +b.dataset.cls === S.cls && ['brush','poly','fill'].includes(S.tool)));
+  document.querySelectorAll('[data-line]').forEach(b => b.classList.toggle('on', b.dataset.line === S.line && S.tool === 'line'));
+  document.querySelectorAll('[data-box]').forEach(b => b.classList.toggle('on', b.dataset.box === S.box && S.tool === 'box'));
+  $('tlState').style.display = S.tool === 'box' && S.box === 'traffic light' ? '' : 'none';
+  $('hint').textContent = {brush:'Paint the area', erase:'Erase paint', poly:'Click round the area, double-click to fill it', fill:'Click inside an area to fill it (stops at painted edges)',
+    line:'Click along the line, double-click to finish', box:'Drag a box round it'}[S.tool];
+  const it = [...S.lines.map((l, i) => ['L', i, l.k + ` (${l.pts.length} pts)`]), ...S.boxes.map((b, i) => ['B', i, b.k + (b.lit ? ' · ' + b.lit : '') + (b.text ? ' · “' + b.text + '”' : '')])];
+  $('items').innerHTML = it.length ? '' : 'nothing yet';
+  for (const [t, i, txt] of it){ const d = document.createElement('div'); d.innerHTML = `<span>${txt}</span>`; const x = document.createElement('button'); x.textContent = '✕';
+    x.onclick = () => { pushUndo(); (t === 'L' ? S.lines : S.boxes).splice(i, 1); save(); refreshPanel(); draw(); }; d.append(x); $('items').append(d); }
+  const n = S.list.length, dn = S.list.filter(f => S.done[f.key]).length;
+  $('progress').textContent = n ? `${dn} of ${n} done` : '';
+  $('pos').textContent = n ? `picture ${S.i + 1} of ${n}` + (S.list[S.i]?.label ? ' · ' + S.list[S.i].label : '') : 'no drive open';
+  $('done').classList.toggle('on', !!(S.list[S.i] && S.done[S.list[S.i].key]));
+}
+$('size').oninput = () => { $('sizeV').textContent = $('size').value; };
+$('alpha').oninput = draw;
+
+// ---------- opening a drive ----------
+$('files').onchange = async (e) => { const fs = [...e.target.files]; if (fs.length) await openFiles(fs); e.target.value = ''; };
+const mainEl = document.querySelector('main');
+mainEl.addEventListener('dragover', e => e.preventDefault());
+mainEl.addEventListener('drop', async e => { e.preventDefault(); await openFiles([...e.dataTransfer.files]); });
+async function openFiles(fs){
+  const js = fs.find(f => /\.json$/i.test(f.name)), vid = fs.find(f => f.type.startsWith('video/') || /\.(mp4|webm|mov)$/i.test(f.name));
+  if (!js && !vid) return alert('Open the drive pack (video + .json) or the debug export .json.');
+  let d = null; if (js){ try { d = JSON.parse(await js.text()); } catch(err){ return alert('That .json could not be read: ' + err.message); } }
+  if (d && d.kind === 'street-mapper-debug'){
+    S.src = {kind:'debug', name:js.name, id:'dbg:' + (d.exported || js.name)};
+    S.all = (d.frames || []).map((f, i) => ({i, t:f.t, img:f.img, mask:f.mask, pos:f.pos || null, label:f.pos && f.pos.speed != null ? Math.round(f.pos.speed*2.237) + ' mph' : ''})).filter(f => f.img);
+  } else if (vid){
+    const gps = d && Array.isArray(d.gps) ? d.gps : [];
+    S.src = {kind:'video', name:vid.name, id:'vid:' + (d && d.id || vid.name), gps};
+    const v = S.video = document.createElement('video'); v.muted = true; v.playsInline = true; v.preload = 'auto'; v.src = URL.createObjectURL(vid);
+    await new Promise((res, rej) => { v.onloadedmetadata = res; v.onerror = () => rej(new Error('this browser cannot play that video')); }).catch(err => alert(err.message));
+    const dur = v.duration || 0;
+    if (gps.length > 1){ S.all = gps.map((g, i) => ({i, vt:g[0], t:g[1], lat:g[2], lon:g[3], speed:g[7], label:''})).filter(g => g.vt/1000 <= dur + 0.5); }
+    else { S.all = []; for (let t = 0; t < dur; t += 2) S.all.push({i:S.all.length, vt:t*1000, label:''}); }   // no GPS: by time
+  } else return alert('For a drive pack, open the video and its .json together.');
+  load(); pick(); $('drop').style.display = S.list.length ? 'none' : ''; if (S.list.length) go(firstUndone());
+}
+// one picture every N metres along the drive (from GPS, or the app's own position for debug exports)
+function pick(){
+  const sp = +$('spacing').value, A = S.all, out = []; let acc = Infinity, last = null;
+  const xy = f => f.pos && f.pos.e != null ? [f.pos.e, f.pos.n] : f.lat != null ? [f.lon*111320*Math.cos(f.lat*Math.PI/180), f.lat*110540] : null;
+  for (const f of A){ const p = xy(f);
+    if (!sp){ out.push(f); continue; }
+    if (p && last){ const d = Math.hypot(p[0]-last[0], p[1]-last[1]); if (d < 200) acc += d; }   // skip GPS jumps
+    else if (!p) acc += 30;   // no position: roughly every few snapshots
+    if (p) last = p;
+    if (acc >= sp){ out.push(f); acc = 0; } }
+  S.list = out.map(f => ({...f, key: S.src.id + '|' + (f.vt != null ? 'v' + f.vt : 'f' + f.i), label: f.label || (f.speed != null ? Math.round(f.speed*2.237) + ' mph' : '')}));
+  refreshPanel();
+}
+$('spacing').onchange = () => { const k = S.list[S.i]?.key; pick(); const j = S.list.findIndex(f => f.key === k); go(j >= 0 ? j : 0); };
+const firstUndone = () => { const j = S.list.findIndex(f => !S.done[f.key]); return j < 0 ? 0 : j; };
+
+async function go(j){
+  if (!S.list.length) return; if (S.i >= 0) save();
+  S.i = Math.max(0, Math.min(S.list.length - 1, j)); const f = S.list[S.i];
+  const im = await frameImage(f); if (!im) return;
+  S.img = im; S.W = im.width; S.H = im.height; layer.width = S.W; layer.height = S.H;
+  S.lab = new Uint8Array(S.W*S.H); S.lines = []; S.boxes = []; S.undo = []; S.draft = null;
+  const st = stored(f.key); if (st){ decodeRLE(st.mask, S.lab); S.lines = st.lines || []; S.boxes = st.boxes || []; }
+  renderLayer(); fit(); refreshPanel(); $('prefill').disabled = !f.mask;
+}
+async function frameImage(f){
+  if (f.img){ const im = new Image(); im.src = f.img; await im.decode().catch(() => null); const c = document.createElement('canvas'); c.width = im.naturalWidth; c.height = im.naturalHeight; c.getContext('2d').drawImage(im, 0, 0); return c; }
+  const v = S.video; if (!v) return null;
+  await new Promise(res => { const t = Math.min(v.duration - 0.05, f.vt/1000); v.onseeked = res; v.currentTime = Math.max(0, t); setTimeout(res, 4000); });
+  const k = Math.min(1, 1280/Math.max(v.videoWidth, v.videoHeight)), c = document.createElement('canvas');
+  c.width = Math.round(v.videoWidth*k); c.height = Math.round(v.videoHeight*k); c.getContext('2d').drawImage(v, 0, 0, c.width, c.height); return c;
+}
+$('prev').onclick = () => go(S.i - 1); $('next').onclick = () => go(S.i + 1);
+$('done').onclick = () => { const f = S.list[S.i]; if (!f) return; S.done[f.key] = !S.done[f.key]; save(); if (S.done[f.key] && S.i < S.list.length - 1) go(S.i + 1); else refreshPanel(); };
+
+// ---------- saving in this browser ----------
+const KEY = 'sm-labels-v1';
+let store = {}; try { store = JSON.parse(localStorage.getItem(KEY) || '{}'); } catch(e){ store = {}; }
+const stored = k => store[k];
+function load(){ S.done = {}; for (const k in store) if (store[k].done) S.done[k] = true; }
+function save(){
+  const f = S.list[S.i]; if (!f || !S.lab) return;
+  const any = S.lab.some(x => x) || S.lines.length || S.boxes.length;
+  if (!any && !S.done[f.key]){ delete store[f.key]; }
+  else store[f.key] = {mask: encodeRLE(S.lab), W:S.W, H:S.H, lines:S.lines, boxes:S.boxes, done:!!S.done[f.key], frame:{i:f.i, t:f.t, vt:f.vt, lat:f.lat, lon:f.lon, pos:f.pos||null}, src:S.src.name};
+  try { localStorage.setItem(KEY, JSON.stringify(store)); } catch(e){ $('hint').textContent = 'Browser storage is full: export your labels now so nothing is lost.'; }
+}
+setInterval(save, 15000); addEventListener('beforeunload', save);
+// masks: "id.run" in base 36, comma separated, row by row (same as the app's own export)
+function encodeRLE(a){ const out = []; let c = a[0], n = 0; for (let i=0;i<a.length;i++){ if (a[i] === c) n++; else { out.push(c.toString(36) + '.' + n.toString(36)); c = a[i]; n = 1; } } out.push(c.toString(36) + '.' + n.toString(36)); return out.join(','); }
+function decodeRLE(s, a){ let p = 0; for (const t of s.split(',')){ if (!t) continue; const [c, n] = t.split('.'); const v = parseInt(c, 36), k = parseInt(n, 36); a.fill(v, p, p + k); p += k; } }
+
+// ---------- painting ----------
+function pushUndo(){ S.undo.push({lab:S.lab.slice(), lines:JSON.parse(JSON.stringify(S.lines)), boxes:JSON.parse(JSON.stringify(S.boxes))}); if (S.undo.length > 25) S.undo.shift(); }
+$('undo').onclick = () => { const u = S.undo.pop(); if (!u) return; S.lab = u.lab; S.lines = u.lines; S.boxes = u.boxes; renderLayer(); refreshPanel(); draw(); save(); };
+$('clearAll').onclick = () => { if (!confirm('Clear everything on this picture?')) return; pushUndo(); S.lab.fill(0); S.lines = []; S.boxes = []; renderLayer(); refreshPanel(); draw(); save(); };
+$('prefill').onclick = () => { const f = S.list[S.i]; if (!f || !f.mask) return; pushUndo();
+  const m = f.mask, src = new Uint8Array(m.w*m.h); decodeRLE(m.rle, src);
+  for (let y=0;y<S.H;y++){ const my = Math.min(m.h-1, Math.floor(y/S.H*m.h)); for (let x=0;x<S.W;x++){ const c = src[my*m.w + Math.min(m.w-1, Math.floor(x/S.W*m.w))]; S.lab[y*S.W+x] = c === 255 ? 13 : (FROM_APP[c] || 0); } }
+  renderLayer(); draw(); save(); };
+function renderLayer(){ const id = lx.createImageData(S.W, S.H), d = id.data; for (let i=0;i<S.lab.length;i++){ const c = S.lab[i]; if (!c) continue; d.set(PAL.subarray(c*4, c*4+4), i*4); } lx.putImageData(id, 0, 0); }
+function dab(x, y, r, v){ const x0 = Math.max(0, Math.floor(x-r)), x1 = Math.min(S.W-1, Math.ceil(x+r)), y0 = Math.max(0, Math.floor(y-r)), y1 = Math.min(S.H-1, Math.ceil(y+r));
+  for (let j=y0;j<=y1;j++) for (let i=x0;i<=x1;i++) if ((i-x)**2 + (j-y)**2 <= r*r) S.lab[j*S.W+i] = v; }
+function stroke(a, b, r, v){ const n = Math.max(1, Math.ceil(Math.hypot(b[0]-a[0], b[1]-a[1])/(r*0.4))); for (let k=0;k<=n;k++) dab(a[0] + (b[0]-a[0])*k/n, a[1] + (b[1]-a[1])*k/n, r, v); }
+function fillPoly(P, v){ let y0 = Infinity, y1 = -Infinity; for (const p of P){ y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]); }
+  for (let y=Math.max(0, Math.floor(y0)); y<=Math.min(S.H-1, Math.ceil(y1)); y++){ const xs = [], yc = y + 0.5;
+    for (let i=0;i<P.length;i++){ const a = P[i], b = P[(i+1)%P.length]; if ((a[1] <= yc) !== (b[1] <= yc)) xs.push(a[0] + (yc - a[1])*(b[0]-a[0])/(b[1]-a[1])); }
+    xs.sort((p, q) => p - q); for (let k=0;k+1<xs.length;k+=2) for (let x=Math.max(0, Math.ceil(xs[k]-0.5)); x<=Math.min(S.W-1, Math.floor(xs[k+1]-0.5)); x++) S.lab[y*S.W+x] = v; } }
+function bucket(x, y, v){ x |= 0; y |= 0; if (x<0||y<0||x>=S.W||y>=S.H) return; const t = S.lab[y*S.W+x]; if (t === v) return; const q = [y*S.W+x]; S.lab[q[0]] = v;
+  while (q.length){ const i = q.pop(), px = i % S.W; for (const j of [px>0?i-1:-1, px<S.W-1?i+1:-1, i-S.W, i+S.W]) if (j >= 0 && j < S.lab.length && S.lab[j] === t){ S.lab[j] = v; q.push(j); } } }
+
+// ---------- view: zoom and pan ----------
+function fit(){ const r = cv.getBoundingClientRect(), s = Math.min(r.width/S.W, r.height/S.H)*0.96; S.view = {s, x:(r.width - S.W*s)/2, y:(r.height - S.H*s)/2}; draw(); }
+$('fit').onclick = fit; addEventListener('resize', () => { if (S.img) fit(); });
+const toImg = e => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left - S.view.x)/S.view.s, (e.clientY - r.top - S.view.y)/S.view.s]; };
+cv.addEventListener('wheel', e => { e.preventDefault(); const r = cv.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top, k = Math.exp(-e.deltaY*0.0015);
+  S.view.x = mx - (mx - S.view.x)*k; S.view.y = my - (my - S.view.y)*k; S.view.s *= k; draw(); }, {passive:false});
+cv.addEventListener('contextmenu', e => e.preventDefault());
+addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+  if (e.code === 'Space'){ S.space = true; e.preventDefault(); return; }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z'){ $('undo').click(); e.preventDefault(); return; }
+  const k = e.key.toLowerCase();
+  if (k === 'arrowleft') go(S.i - 1); else if (k === 'arrowright') go(S.i + 1);
+  else if (k === 'escape'){ S.draft = null; draw(); } else if (k === 'enter') finishDraft();
+  else if ({b:1, e:1, p:1, f:1, l:1, x:1}[k]) setTool({b:'brush', e:'erase', p:'poly', f:'fill', l:'line', x:'box'}[k]);
+  else if (/^[1-9]$/.test(k)){ S.cls = CLASSES[+k - 1].id; if (!['brush','poly','fill'].includes(S.tool)) setTool('brush'); refreshPanel(); }
+});
+addEventListener('keyup', e => { if (e.code === 'Space') S.space = false; });
+
+// ---------- pointer ----------
+let lastP = null;
+cv.addEventListener('pointerdown', e => {
+  if (!S.img) return; cv.setPointerCapture(e.pointerId);
+  if (S.space || e.button === 1 || e.button === 2){ S.pan = {x:e.clientX, y:e.clientY, vx:S.view.x, vy:S.view.y}; return; }
+  const p = toImg(e); S.down = true;
+  if (S.tool === 'brush' || S.tool === 'erase'){ pushUndo(); const r = +$('size').value/2; dab(p[0], p[1], r, S.tool === 'erase' ? 0 : S.cls); lastP = p; renderLayer(); draw(); }
+  else if (S.tool === 'fill'){ pushUndo(); bucket(p[0], p[1], S.cls); renderLayer(); draw(); save(); }
+  else if (S.tool === 'box'){ S.draft = {kind:'box', a:p, b:p}; }
+  else if (S.tool === 'poly' || S.tool === 'line'){
+    // a second click on the same spot (a double-click) finishes it
+    const lp = S.draft && S.draft.pts[S.draft.pts.length-1], now = performance.now();
+    if (lp && Math.hypot(p[0]-lp[0], p[1]-lp[1])*S.view.s < 7 && now - (S.lastClick || 0) < 500){ finishDraft(); return; }
+    S.lastClick = now;
+    if (!S.draft) S.draft = {kind:S.tool, pts:[]};
+    // closing a shape by clicking its first point
+    if (S.tool === 'poly' && S.draft.pts.length > 2 && Math.hypot(p[0]-S.draft.pts[0][0], p[1]-S.draft.pts[0][1])*S.view.s < 10){ finishDraft(); return; }
+    S.draft.pts.push(p); draw(); }
+});
+cv.addEventListener('pointermove', e => {
+  if (S.pan){ S.view.x = S.pan.vx + e.clientX - S.pan.x; S.view.y = S.pan.vy + e.clientY - S.pan.y; draw(); return; }
+  const p = toImg(e); S.hover = p;
+  if (S.down && (S.tool === 'brush' || S.tool === 'erase') && lastP){ stroke(lastP, p, +$('size').value/2, S.tool === 'erase' ? 0 : S.cls); lastP = p; renderLayer(); }
+  if (S.down && S.draft && S.draft.kind === 'box') S.draft.b = p;
+  draw();
+});
+cv.addEventListener('pointerup', e => {
+  if (S.pan){ S.pan = null; return; } S.down = false; lastP = null;
+  if (S.draft && S.draft.kind === 'box'){ const [a, b] = [S.draft.a, S.draft.b], x = Math.min(a[0], b[0]), y = Math.min(a[1], b[1]), w = Math.abs(b[0]-a[0]), h = Math.abs(b[1]-a[1]);
+    S.draft = null;
+    if (w*S.view.s > 4 && h*S.view.s > 4){ pushUndo(); const B = {k:S.box, x:+x.toFixed(1), y:+y.toFixed(1), w:+w.toFixed(1), h:+h.toFixed(1)};
+      if (S.box === 'traffic light') B.lit = $('lit').value;
+      if (/sign/.test(S.box)){ const t = prompt('What does the sign say? (leave empty if you can\'t read it)', ''); if (t) B.text = t.trim(); }
+      S.boxes.push(B); refreshPanel(); } }
+  draw(); save();
+});
+function finishDraft(){ const D = S.draft; if (!D) return; S.draft = null;
+  // a double-click adds its point twice: drop repeats
+  const P = D.pts.filter((p, i) => !i || Math.hypot(p[0]-D.pts[i-1][0], p[1]-D.pts[i-1][1]) > 0.5);
+  if (D.kind === 'poly' && P.length >= 3){ pushUndo(); fillPoly(P, S.cls); renderLayer(); }
+  if (D.kind === 'line' && P.length >= 2){ pushUndo(); S.lines.push({k:S.line, pts:P.map(p => [+p[0].toFixed(1), +p[1].toFixed(1)])}); }
+  refreshPanel(); draw(); save(); }
+
+// ---------- drawing ----------
+function draw(){
+  const r = cv.getBoundingClientRect(), dpr = devicePixelRatio || 1;
+  if (cv.width !== Math.round(r.width*dpr) || cv.height !== Math.round(r.height*dpr)){ cv.width = Math.round(r.width*dpr); cv.height = Math.round(r.height*dpr); }
+  cx.setTransform(dpr, 0, 0, dpr, 0, 0); cx.clearRect(0, 0, r.width, r.height); if (!S.img) return;
+  const {s, x, y} = S.view; cx.save(); cx.translate(x, y); cx.scale(s, s);
+  cx.imageSmoothingEnabled = s < 2; cx.drawImage(S.img, 0, 0);
+  cx.globalAlpha = +$('alpha').value/100; cx.imageSmoothingEnabled = false; cx.drawImage(layer, 0, 0); cx.globalAlpha = 1;
+  const lw = px => px/s;
+  for (const L of S.lines){ const d = LINES.find(q => q.k === L.k) || LINES[0];
+    const path = off => { cx.beginPath(); L.pts.forEach((p, i) => { const q = L.pts[Math.min(L.pts.length-1, i+1)], o = L.pts[Math.max(0, i-1)], dx = q[0]-o[0], dy = q[1]-o[1], l = Math.hypot(dx, dy) || 1;
+      const px = p[0] - dy/l*off, py = p[1] + dx/l*off; i ? cx.lineTo(px, py) : cx.moveTo(px, py); }); };
+    cx.strokeStyle = '#000a'; cx.lineWidth = lw((d.w || 3) + 3); cx.setLineDash([]); path(0); cx.stroke();
+    cx.strokeStyle = d.col; cx.lineWidth = lw(d.w || 3); cx.setLineDash(d.dash ? [lw(12), lw(9)] : []);
+    if (d.dbl){ cx.lineWidth = lw(2); path(lw(2.5)); cx.stroke(); path(-lw(2.5)); cx.stroke(); } else { path(0); cx.stroke(); } }
+  cx.setLineDash([]);
+  for (const B of S.boxes){ const d = BOXES.find(q => q.k === B.k) || BOXES[0]; cx.strokeStyle = d.col; cx.lineWidth = lw(2.5); cx.strokeRect(B.x, B.y, B.w, B.h);
+    cx.fillStyle = d.col; cx.font = `${lw(12)}px system-ui`; cx.fillText(B.k + (B.lit ? ' · ' + B.lit : '') + (B.text ? ' · ' + B.text : ''), B.x, B.y - lw(4)); }
+  const D = S.draft;
+  if (D && D.pts){ cx.strokeStyle = D.kind === 'poly' ? CLASSES.find(c => c.id === S.cls).col : (LINES.find(q => q.k === S.line) || LINES[0]).col; cx.lineWidth = lw(2); cx.setLineDash([lw(6), lw(4)]);
+    cx.beginPath(); D.pts.forEach((p, i) => i ? cx.lineTo(p[0], p[1]) : cx.moveTo(p[0], p[1])); if (S.hover) cx.lineTo(S.hover[0], S.hover[1]); cx.stroke(); cx.setLineDash([]);
+    for (const p of D.pts){ cx.fillStyle = '#fff'; cx.fillRect(p[0] - lw(2.5), p[1] - lw(2.5), lw(5), lw(5)); } }
+  if (D && D.kind === 'box'){ cx.strokeStyle = '#fff'; cx.lineWidth = lw(1.5); cx.setLineDash([lw(5), lw(4)]); cx.strokeRect(Math.min(D.a[0], D.b[0]), Math.min(D.a[1], D.b[1]), Math.abs(D.b[0]-D.a[0]), Math.abs(D.b[1]-D.a[1])); cx.setLineDash([]); }
+  if (S.hover && (S.tool === 'brush' || S.tool === 'erase')){ cx.strokeStyle = '#fff'; cx.lineWidth = lw(1); cx.beginPath(); cx.arc(S.hover[0], S.hover[1], +$('size').value/2, 0, Math.PI*2); cx.stroke(); }
+  cx.restore();
+}
+
+// ---------- export for Claude ----------
+$('export').onclick = async () => {
+  save(); const keys = Object.keys(store).filter(k => k.startsWith((S.src?.id || '') + '|'));
+  if (!S.src || !keys.length) return alert('Nothing labelled in this drive yet.');
+  $('export').textContent = 'Exporting…'; const frames = [];
+  const cur = S.i;
+  for (const k of keys){ const f = S.list.find(q => q.key === k) || S.all.find(q => S.src.id + '|' + (q.vt != null ? 'v' + q.vt : 'f' + q.i) === k), st = store[k];
+    let img = null; if (f){ const c = await frameImage(f); if (c) img = c.toDataURL('image/jpeg', 0.88); }
+    frames.push({key:k, done:st.done, w:st.W, h:st.H, frame:st.frame, image:img, mask:st.mask, lines:st.lines, boxes:st.boxes}); }
+  if (cur >= 0 && S.video) await frameImage(S.list[cur]);
+  const out = {kind:'street-mapper-labels', version:1, made:new Date().toISOString(), source:S.src.name, sourceKind:S.src.kind,
+    classes:CLASSES.map(c => ({id:c.id, name:c.name})), maskFormat:'id.run (base 36), comma separated, row by row; 0 = not painted',
+    lineKinds:LINES.map(l => l.k), boxKinds:BOXES.map(b => b.k), frames};
+  const blob = new Blob([JSON.stringify(out)], {type:'application/json'}), name = 'street-labels-' + new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-') + '.json';
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  $('export').textContent = 'Export labels for Claude';
+};
+setTool('brush');
+</script>
+</body>
+</html>
