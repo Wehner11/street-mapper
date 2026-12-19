@@ -645,8 +645,9 @@ function walkApply(lines){
 }
 function laneStep(){
   if (mode().lanes && video.readyState>=2 && S.seg){
+    // night signal lamps from coloured blobs: only a fallback for when the trained sign/light finder isn't loaded
     const cam = camModel(), pose = poseNow(), base = baseNow();
-    V.lampScan = set.mode==='car'; V.laneStrict = set.mode==='walk'; V.calScan = set.mode==='car' && (!S.vpH || S.vpH.length < 30 || (S.iter & 3) === 0);
+    V.lampScan = set.mode==='car' && !V.slOk; V.laneStrict = set.mode==='walk'; V.calScan = set.mode==='car' && (!S.vpH || S.vpH.length < 30 || (S.iter & 3) === 0);
     const dots = V.lanes(video, S.seg, cam, pose, set.mode==='walk' ? 25 : (V.night.on ? 28 : 36)), pts = [];
     V.motion = set.mode==='car' ? {v: S.source==='video' ? vidSpeed() : (S.speed||0), hd: travelHeading(), t: S.source==='video' ? video.currentTime : performance.now()/1000} : null;
     const tNow = performance.now(), lanes = V.fitLanes(dots, tNow, cam, pose), inLane = new Set();
