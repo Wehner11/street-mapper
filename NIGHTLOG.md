@@ -31,6 +31,19 @@ GPS: the app now does this too if you pick the video and its .json together unde
 Improve map and writes `map-backup.json`, which you load on the phone with Load backup, plus the signs to look up.
 Send me a drive pack and I run it.
 
+**Later the same night.**
+- **Yellow centre line at night was never reaching the map** (an older bug, not from tonight). At night the
+  yellow line is only seen out to ~12 m, and only in about a third of frames, so the line tracker started a
+  new piece after every gap. All 9 pieces were too short to keep. The tracker now links sightings across gaps
+  up to 30 m, by the line's offset from your route, which holds through bends. On the test clip: 9 scraps → one
+  double yellow, drawn on the left where it belongs.
+- **Traffic lights.** Distance now comes from height (heads hang ~5.5 m), not from the glowing box size. At
+  night a signal must show a lit lamp, and flat white/orange heads are treated as streetlights. The old
+  colour-blob finder, which called a truck's cab marker light a signal, is now only a fallback.
+- **Phone on the mount** no longer passes as a sign: a "sign" closer than 8 m that sits below the horizon is
+  in the car.
+- Map summary measures lane-line length along the mapped lines (it said 4.8 km on a 230 m drive), and lists curbs.
+
 
 ## 2026-12-19 — first hand labels (3 pictures, Dec 18 5:01 pm drive)
 
