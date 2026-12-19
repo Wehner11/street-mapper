@@ -225,6 +225,48 @@ V.runEgo = async (src, cam, pose) => {
   V.egoAI = {maps: r.maps, crop: c, t: performance.now(), ms: r.ms};
   return V.egoAI;
 };
+// ---------- Signs and traffic lights (tinylens D-FINE base): boxes every sign and signal head above the road ----------
+let sid = 0; const spend = new Map();
+const scv = document.createElement('canvas'); scv.width = 640; scv.height = 640; const scx = scv.getContext('2d', {willReadFrequently:true});
+V.slAI = null; V.slOk = false; V.slBytes = 0;
+V.loadSL = (base) => new Promise((res) => {
+  let w; try { w = new Worker(base+'sl-worker.js'); } catch(e){ return res(false); }
+  const to = setTimeout(()=>{ w.terminate(); res(false); }, 300000);
+  w.onmessage = ev => { const m = ev.data;
+    if (m.type==='progress') V.slBytes = m.n;
+    else if (m.type==='ready'){ clearTimeout(to); V.slWorker = w; V.slBackend = m.backend; V.slOk = true; res(true); }
+    else if (m.type==='result'){ spend.get(m.id)?.res(m); spend.delete(m.id); }
+    else if (m.type==='error'){ if (m.id==null){ clearTimeout(to); console.warn('sign model unavailable', m.message); w.terminate(); res(false); } else { spend.get(m.id)?.rej(new Error(m.message)); spend.delete(m.id); } } };
+  w.onerror = e => { clearTimeout(to); console.warn('sign worker', e); res(false); };
+  w.postMessage({type:'init', base, ver: V.MODEL_VER});
+});
+// The picture above the road (signs and signals stand higher than the camera) cut into square-ish tiles,
+// each squeezed to 640x640: a wide band in two overlapping halves, a tall one without the empty sky at the top.
+V.slTiles = (cam, pose) => {
+  const bot = Math.min(cam.vh, Math.max(cam.vh*0.25, V.horizonV(cam, pose) + 0.08*cam.vh));
+  const top = Math.max(0, bot - cam.vw*1.25), Hb = bot - top;
+  const n = cam.vw/Hb > 1.45 ? 2 : 1;   // three narrower tiles tested worse: the finder wants some scene around each sign
+  if (n === 1) return [{x:0, y:top, w:cam.vw, h:Hb}];
+  const tw = Math.min(cam.vw, Math.max(Hb*1.2, cam.vw/n*1.15)), T = [];
+  for (let i=0;i<n;i++) T.push({x: i*(cam.vw-tw)/(n-1), y:top, w:tw, h:Hb});
+  return T;
+};
+V.runSL = async (src, cam, pose) => {
+  if (!V.slWorker) return null;
+  const t0 = performance.now(), all = [];
+  for (const T of V.slTiles(cam, pose)){
+    scx.drawImage(src, T.x, T.y, T.w, T.h, 0, 0, 640, 640);
+    const px = scx.getImageData(0, 0, 640, 640).data.buffer.slice(0), id = ++sid;
+    const r = await new Promise((res, rej) => { spend.set(id, {res, rej}); V.slWorker.postMessage({type:'run', id, px, thr: 0.3}, [px]); });
+    const kx = T.w/640, ky = T.h/640;
+    for (const d of r.dets){ const b = {o: d.c ? 'tlight' : 'sign', s: d.s, x: T.x + d.x0*kx, y: T.y + d.y0*ky, w: (d.x1-d.x0)*kx, h: (d.y1-d.y0)*ky};
+      // the same thing seen in both halves: keep the better one
+      const dup = all.find(a => a.o === b.o && Math.max(0, Math.min(a.x+a.w, b.x+b.w) - Math.max(a.x, b.x))*Math.max(0, Math.min(a.y+a.h, b.y+b.h) - Math.max(a.y, b.y)) > 0.4*Math.min(a.w*a.h, b.w*b.h));
+      if (dup){ if (b.s > dup.s) Object.assign(dup, b); } else all.push(b); }
+  }
+  V.slAI = {dets: all, t: performance.now(), ms: performance.now() - t0};
+  return V.slAI;
+};
 // ---------- openpilot (comma.ai): second opinion for curbs (road edges) and real-metre line positions ----------
 let oid = 0; const opend = new Map();
 const ocv = document.createElement('canvas'); const ocx = ocv.getContext('2d', {willReadFrequently:true});

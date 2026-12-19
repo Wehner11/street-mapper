@@ -226,7 +226,7 @@ function begin(){
   S.running=true; S.iter=0; S.sizeSet = false; S.vpH = []; S.vpUs = []; S.vpOut = []; V.vpU = null; S.calHs = []; S.calH = null; S.calT = null; S.vpPitch = null; $('intro').hidden=true; V.resetLanes(); V.resetGlare(); S.dashA = 0; V.dashV = 0; V.dashProf = null; S.dashP = null; S.dashG = null;
   V.resetLaneAI?.(); $('goTxt').textContent='Stop mapping'; $('go').classList.add('on');
   Post.begin(S.source, S.source==='video' ? S.start : {e:S.pos.e, n:S.pos.n}, S.source==='video' ? 0 : travelHeading(), yaw());
-  loop(); laneLoop(); laneAILoop(); egoLoop(); opLoop();
+  loop(); laneLoop(); laneAILoop(); egoLoop(); opLoop(); slLoop();
 }
 $('vid').onclick = () => $('file').click();
 $('file').onchange = async () => {
@@ -479,10 +479,12 @@ async function loop(){
     const laneP = (S.source==='video' && V.laneAIok && set.mode!=='walk') ? V.runLaneAI(video, cam, pose).catch(e => { console.warn(e); return null; }) : null;
     const egoP = (S.source==='video' && V.egoOk && set.mode!=='walk') ? V.runEgo(video, cam, pose).catch(e => { console.warn(e); return null; }) : null;
     const opP = (S.source==='video' && V.opOk && set.mode==='car') ? V.runOp(video, cam, pose).catch(e => { console.warn(e); return null; }) : null;
+    const slP = (S.source==='video' && V.slOk) ? V.runSL(video, cam, pose).catch(e => { console.warn(e); return null; }) : null;
     const r = await V.segment(video, set.mode==='walk', cutV, set.mode==='walk');
     if (laneP) await laneP;
     if (egoP) await egoP;
     if (opP) await opP;
+    if (slP){ const q = await slP; if (q){ S.slMs = q.ms; V.slAI.at = {cam, pose, base}; } }
     if (S.source!=='video') V.tune(r.ms, set.mode==='walk' ? 200 : 110, set.mode==='walk' ? 384 : 288);   // aim: about 9 scene updates a second in the car, 5 walking
     S.segMs = r.ms; S.frames++;
     // walking: the concrete you stand on is sidewalk, not road (the scene AI can't tell from up close)
@@ -497,6 +499,8 @@ async function loop(){
       S.vehShare = (S.vehShare ?? 0)*0.7 + (n ? vc/n : 0)*0.3; V.vehFlood = S.vehShare > (V.vehFlood ? 0.3 : 0.4); } else V.vehFlood = false;
     findDash(r, cam);
     S.marks = integrate(r, cam, pose, base, canMap);
+    if (V.slAI && V.slAI.at && V.slAI.t !== S.slUsed){ S.slUsed = V.slAI.t; const A = V.slAI.at; S.slMarks = integrateSL(V.slAI.dets, A.cam, A.pose, A.base, canMap); }
+    if (S.slMarks && V.slAI && performance.now() - V.slAI.t < 1500) S.marks = S.marks.concat(S.slMarks);
     if (set.mode==='car' && canMap){ Post.capture(video, r, cam, pose, base, S.source==='video' ? video.currentTime : performance.now()/1000, S.source==='video' ? 0 : 0.25); Post.tick(performance.now()); }
     if (detP) S.dets = integrateDet(await detP, cam, pose, base, canMap);
     else if (!set.useDet) S.dets = [];
@@ -532,6 +536,15 @@ async function egoLoop(){
   try { await V.runEgo(video, camModel(), poseNow()); } catch(e){ console.warn(e); }
   S.egoMs = performance.now() - t0;
   setTimeout(egoLoop, Math.max(15, S.egoMs*0.2));
+}
+// Live: the sign and traffic-light finder, on its own loop (recorded video runs it per frame in loop()).
+async function slLoop(){
+  if (!S.running) return;
+  if (S.source==='video' || !V.slOk || video.readyState < 2){ setTimeout(slLoop, 500); return; }
+  const t0 = performance.now(), cam = camModel(), pose = poseNow(), base = baseNow();
+  try { const q = await V.runSL(video, cam, pose); if (q) q.at = {cam, pose, base}; } catch(e){ console.warn(e); }
+  S.slMs = performance.now() - t0;
+  setTimeout(slLoop, Math.max(40, S.slMs*0.5));
 }
 const opAt = (P, f, k=1) => { let i = 1; while (i < P.length-1 && P[i][0] < f) i++; const a = P[i-1], b = P[i], t = (f-a[0])/Math.max(1e-6, b[0]-a[0]); return a[k] + (b[k]-a[k])*t; };
 // Live: openpilot, the second opinion (curbs, real-metre lines), also on its own loop.
@@ -792,6 +805,46 @@ function integrate(r, cam, pose, base, canMap){
     marks.push({u, v: b.o==='sign' ? (b.y1+1)*sy : v, x0:b.x0*sx, y0:b.y0*sy, x1:(b.x1+1)*sx, y1:(b.y1+1)*sy, text:`${label} · ${gp.dist.toFixed(1)} m`, o:b.o});
   }
   if (pts.length) M3.addPoints(pts);
+  return marks;
+}
+// Signs and traffic lights boxed by the sign/light finder. Same checks as the scene AI's sign and signal blobs
+// (not in the car, not on the dash, standing up off the road), then sighted, photographed and read.
+function integrateSL(dets, cam, pose, base, canMap){
+  const marks = [], night = V.night.on, hv = V.horizonV(cam, pose);
+  for (const b of dets){
+    const cx = b.x + b.w/2, cy = b.y + b.h/2; let gp, w, hd = base.hd + Math.PI, img = null, extra, label, signBox = null;
+    if (b.w < 4 || b.h < 4) continue;
+    if (V.pillars && V.pillars[Math.max(0, Math.min(63, Math.floor(cx/cam.vw*64)))]) continue;          // behind a windshield pillar
+    if (V.isFrozen(b.x, b.y, b.x+b.w, b.y+b.h, cam)) continue;                                    // stays put while driving: in the car
+    if (set.mode!=='walk' && b.y + b.h > V.dashAt(cx, cam) - 0.04*cam.vh) continue;                 // on the dash edge
+    if (b.o === 'sign'){
+      if (b.s < (night ? 0.4 : 0.33)) continue;
+      const P = V.patch(video, b.x, b.y, b.w, b.h);
+      if (P.lum < (night ? 28 : 40)) continue;
+      if (night && P.red > 0.3 && P.white < 0.06) continue;                                         // glowing red, no letters: a tail light
+      const K = V.signKind(P), d = cam.f*K.w/b.w; if (d < 3 || d > (night ? Math.min(K.max, 60) : K.max)) continue;
+      gp = V.atDistance(cx, cy, d, cam, pose); if (gp.up < 0.8) continue;                           // signs stand up off the road
+      if (b.w >= 20) img = V.snap(video, b.x, b.y, b.w, b.h);
+      label = K.label; extra = {r: Math.max(2, d*0.15), label}; w = K.w;
+      signBox = {cat: K.kind, up: gp.up};
+    } else {
+      if (b.s < 0.35) continue;
+      if (cy > hv - 0.01*cam.vh) continue;                                                           // signals hang above the horizon
+      const d = cam.f*0.35/Math.max(4, Math.min(b.w, b.h)); if (d < 4 || d > 80) continue;
+      gp = V.atDistance(cx, cy, d, cam, pose); if (gp.up < 2.5) continue;
+      const tl = V.lightInfo(video, b.x, b.y, b.w, b.h, gp);
+      if (b.w >= 20) img = V.snap(video, b.x, b.y, b.w, b.h);
+      w = 0.35; label = 'Traffic light'; extra = {r: Math.max(2, d*0.12), info: tl};
+    }
+    if (canMap){
+      const fast = set.mode!=='walk' ? Math.min(3, Math.max(1, (S.speed||0)/8)) : 1, wp = toWorld(gp, base);
+      const ob = W.sight(b.o, wp.e, wp.n, w, 0, false, hd, (night ? 0.45 : 1)*fast*Math.min(1.5, b.s*2), img, Math.round(b.w), extra);
+      if (ob && signBox){ if (!ob.cat) ob.cat = signBox.cat; ob.up = ob.up ? ob.up*0.8 + signBox.up*0.2 : signBox.up; ob.byModel = true;
+        SR.offer(ob, video, b.x, b.y, b.w, b.h, signRead); }
+      if (ob && b.o === 'tlight'){ ob.up = ob.up ? ob.up*0.8 + gp.up*0.2 : gp.up; ob.byModel = true; }
+    }
+    marks.push({u: cx, v: b.y + b.h, x0: b.x, y0: b.y, x1: b.x+b.w, y1: b.y+b.h, text: `${label} · ${gp.dist.toFixed(1)} m`, o: b.o});
+  }
   return marks;
 }
 function integrateDet(dets, cam, pose, base, canMap){
@@ -1157,7 +1210,7 @@ const REC = (() => {
         yaw_deg: V.vpU != null && cam ? +(Math.atan((V.vpU - cam.vw/2)/cam.f)/D2R).toFixed(1) : null},
       pos:{e:+base.e.toFixed(2), n:+base.n.toFixed(2), heading_deg:Math.round(((base.hd/D2R)%360+360)%360), lat:ll&&+ll.lat.toFixed(7), lon:ll&&+ll.lon.toFixed(7), gpsAcc:S.fix?.acc??null, speed:S.speed},
       night:{on:V.night.on, lum:Math.round(V.night.lum), gain:+V.night.gain.toFixed(2)},
-      timing:{scene_ms:Math.round(S.segMs), objects_ms:Math.round(S.detMs), backend:V.backend||'?', lane_model: V.egoOk ? 'EgoLanes' : 'TwinLiteNet', ego_ms: S.egoMs ? Math.round(S.egoMs) : null, ego_backend: V.egoBackend||null, op_ms: S.opMs ? Math.round(S.opMs) : null, op_backend: V.opBackend||null},
+      timing:{scene_ms:Math.round(S.segMs), objects_ms:Math.round(S.detMs), backend:V.backend||'?', lane_model: V.egoOk ? 'EgoLanes' : 'TwinLiteNet', ego_ms: S.egoMs ? Math.round(S.egoMs) : null, ego_backend: V.egoBackend||null, op_ms: S.opMs ? Math.round(S.opMs) : null, op_backend: V.opBackend||null, signs_ms: S.slMs ? Math.round(S.slMs) : null, signs_backend: V.slBackend||null, signs_found: (V.slAI?.dets||[]).map(d=>[d.o, +d.s.toFixed(2), Math.round(d.x), Math.round(d.y), Math.round(d.w), Math.round(d.h)])},
       openpilot: V.opAI && performance.now() - V.opAI.t < 1500 ? {lanes: V.opAI.lanes.map(L => ({p:+L.p.toFixed(2), right_m:[5,10,20,40].map(f => +opAt(L.pts, f).toFixed(2))})), edges: V.opAI.edges.map(E => ({right_m:[5,10,20,40].map(f => +opAt(E.pts, f).toFixed(2)), down_m:+opAt(E.pts, 10, 2).toFixed(2)}))} : null,
       mask:{w:r.W, h:r.H, rle:enc(r.lab)},
       marks:S.marks.map(m=>({kind:m.o, text:m.text, box:[m.x0,m.y0,m.x1,m.y1].map(Math.round)})),
@@ -1173,6 +1226,8 @@ const REC = (() => {
     settings:set, classes:Object.fromEntries(Object.entries(V.CLASSES).map(([k,c])=>[k,c.name])), maskFormat:'rle = comma list of classId.runLength (base 36), row by row',
     frames:R.frames, gps:R.fixes, errors:R.errors,
     summary:{objects:Object.fromEntries(Object.keys(W.OBJ).map(k=>[k, W.real().filter(o=>o.o===k).length]).filter(([,n])=>n)), cells:W.cells.size, lanes:W.lanes.size, path:W.path.length},
+    // signs the phone could not match to the sign catalogue: post-processing looks these up (by picture and words)
+    signs_to_look_up: W.real().filter(o => o.o==='sign' && o.img && !o.mutcd && o.label!=='Not a sign').map(o => ({id:o.id, e:+o.e.toFixed(1), n:+o.n.toFixed(1), up:o.up ? +o.up.toFixed(1) : null, cat:o.cat||null, label:o.label||null, text:o.text||null, by_model:!!o.byModel, img:o.img})),
     map:W.serialize() });
   return R;
 })();
@@ -1206,6 +1261,7 @@ requestAnimationFrame(draw);
   $('load').textContent = V.segOk ? 'Ready. Press Start mapping.' : 'The scene AI could not load on this device. Details: ' + (V.segErr||'unknown error');
   $('go').disabled = !V.segOk;
   await laneP; await egoP;
+  await V.loadSL(base);   // signs and traffic lights (24 MB)
   await V.loadOp(base);   // after EgoLanes, so the two downloads don't compete
 })();
 }
