@@ -15,7 +15,7 @@ const MODES = {
     tip:'Hold the phone upright at chest height, pointed along the sidewalk, and press Start mapping.',
     card:'Phone at chest height, pointed along the sidewalk. Best detail: sidewalks, mailboxes, trees, house shapes.',
     art:'<svg viewBox="0 0 84 60"><circle cx="30" cy="12" r="5"/><path d="M30 17v18l-6 18M30 35l6 18M30 22l12 4"/><rect x="42" y="20" width="6" height="11" rx="1.5"/><path d="M50 26h28" stroke-dasharray="3 3"/></svg>'},
-  car: {name:'Car', h:1.25, maxG:24, maxO:45, lanes:true, det:3,
+  car: {name:'Car', h:1.25, maxG:30, maxO:45, lanes:true, det:3,
     tip:'Mount the phone on the windshield, camera facing the road, and press Start mapping before you drive.',
     card:'Windshield mount, back camera facing the road. Lane lines, signs, highway markers, medians.',
     art:'<svg viewBox="0 0 84 60"><path d="M6 44h72M10 44v-9l9-15h38l12 15v9"/><path d="M22 22l-6 13h22V22Z"/><rect x="40" y="23" width="5" height="9" rx="1"/><path d="M46 28h34" stroke-dasharray="3 3"/></svg>'},
@@ -566,7 +566,7 @@ function laneStep(){
   if (mode().lanes && video.readyState>=2 && S.seg){
     const cam = camModel(), pose = poseNow(), base = baseNow();
     V.lampScan = set.mode==='car'; V.laneStrict = set.mode==='walk'; V.calScan = set.mode==='car' && (!S.vpH || S.vpH.length < 30 || (S.iter & 3) === 0);
-    const dots = V.lanes(video, S.seg, cam, pose, set.mode==='walk' ? 25 : 28), pts = [];
+    const dots = V.lanes(video, S.seg, cam, pose, set.mode==='walk' ? 25 : (V.night.on ? 28 : 36)), pts = [];
     const tNow = performance.now(), lanes = V.fitLanes(dots, tNow, cam, pose), inLane = new Set();
     calibrate(lanes, cam, tNow);
     curbScan(lanes, cam, pose, tNow);

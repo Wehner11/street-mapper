@@ -694,10 +694,14 @@ V.lightInfo = (video, x, y, w, h, gp) => {
       for (let j=0;j<6;j++){ const px = orient==='horizontal' ? (j*tlc.width + i) : (i*tlc.width + j), q = px*4; sr+=d[q]; sg+=d[q+1]; sb+=d[q+2]; n++; }
       sr/=n; sg/=n; sb/=n; const mx = Math.max(sr,sg,sb), sat = mx - Math.min(sr,sg,sb), score = mx*0.6 + sat;
       if (mx > 110 && sat > 45 && score > best){ best = score; pos = i/(N-1);
-        lit = sr > sg*1.35 && sr > sb*1.4 ? (sg > sr*0.55 ? 'yellow' : 'red') : (sg >= sr*0.9 || sb > sr) ? 'green' : 'yellow'; } }
+        lit = sr > sg*1.35 && sr > sb*1.4 ? (sg > sr*0.55 ? 'yellow' : 'red') : (sg >= sr*0.9 && sg >= sb*0.85) ? 'green' : sb > sg*1.15 ? 'blue' : 'yellow'; } }
   } catch(e){}
   const over = gp && Math.abs(gp.right) < 7 && gp.up > 4.2;      // hanging above the lanes
-  const housing = all ? dark/all >= 0.15 : true;   // real heads, even loosely boxed with sky around them, are 24%+ dark; a bright sign is ~5%
+  // real heads, even loosely boxed with sky around them, are 24%+ dark; a bright sign is ~5%. Against a bright
+  // sunset sky the box is mostly sky: then a lamp lit red, yellow or green (never sign-blue) with some dark round it counts
+  const dk = all ? dark/all : 1, signal = lit === 'red' || lit === 'yellow' || lit === 'green';
+  const housing = dk >= 0.15 || (signal && dk >= 0.04);
+  if (lit === 'blue') lit = null;
   return {orient, heads, lit, pos, housing, dark: all ? +(dark/all).toFixed(2) : null, mount: over ? 'mast arm' : 'pole', arm: gp ? Math.max(3, Math.min(12, 7 - gp.right)) : 6, up: gp ? +gp.up.toFixed(1) : null, px: Math.round(long)};
 };
 
