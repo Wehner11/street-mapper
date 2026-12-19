@@ -1,0 +1,3 @@
+openpilot driving model (driving_supercombo.onnx) by comma.ai, MIT License.
+Source: https://huggingface.co/commaai/openpilot-lfs (openpilot/selfdrive/modeld/models/driving_supercombo.onnx).
+Modified: computed in float32 instead of float16 and the file split into parts.

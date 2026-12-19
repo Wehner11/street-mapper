@@ -226,7 +226,7 @@ function begin(){
   S.running=true; S.iter=0; S.sizeSet = false; S.vpH = []; S.vpUs = []; S.vpOut = []; V.vpU = null; S.calHs = []; S.calH = null; S.calT = null; S.vpPitch = null; $('intro').hidden=true; V.resetLanes(); V.resetGlare(); S.dashA = 0; V.dashV = 0; V.dashProf = null; S.dashP = null; S.dashG = null;
   V.resetLaneAI?.(); $('goTxt').textContent='Stop mapping'; $('go').classList.add('on');
   Post.begin(S.source, S.source==='video' ? S.start : {e:S.pos.e, n:S.pos.n}, S.source==='video' ? 0 : travelHeading(), yaw());
-  loop(); laneLoop(); laneAILoop();
+  loop(); laneLoop(); laneAILoop(); egoLoop(); opLoop();
 }
 $('vid').onclick = () => $('file').click();
 $('file').onchange = async () => {
@@ -477,8 +477,12 @@ async function loop(){
     if (!S.sizeSet){ S.sizeSet = true; V.setSize(S.source==='video' ? 512 : set.mode==='walk' ? 448 : (V.backend==='gpu' ? 384 : 352)); }
     // lane AI: for recorded video it runs on this exact frame alongside the scene AI; live it has its own loop
     const laneP = (S.source==='video' && V.laneAIok && set.mode!=='walk') ? V.runLaneAI(video, cam, pose).catch(e => { console.warn(e); return null; }) : null;
+    const egoP = (S.source==='video' && V.egoOk && set.mode!=='walk') ? V.runEgo(video, cam, pose).catch(e => { console.warn(e); return null; }) : null;
+    const opP = (S.source==='video' && V.opOk && set.mode==='car') ? V.runOp(video, cam, pose).catch(e => { console.warn(e); return null; }) : null;
     const r = await V.segment(video, set.mode==='walk', cutV, set.mode==='walk');
     if (laneP) await laneP;
+    if (egoP) await egoP;
+    if (opP) await opP;
     if (S.source!=='video') V.tune(r.ms, set.mode==='walk' ? 200 : 110, set.mode==='walk' ? 384 : 288);   // aim: about 9 scene updates a second in the car, 5 walking
     S.segMs = r.ms; S.frames++;
     // walking: the concrete you stand on is sidewalk, not road (the scene AI can't tell from up close)
@@ -520,6 +524,25 @@ async function laneAILoop(){
   S.laneAIms = performance.now() - t0;
   setTimeout(laneAILoop, Math.max(15, S.laneAIms*0.3));
 }
+// Live: EgoLanes (the main lane-line model) runs on its own loop too; it is slower, so it never holds up the rest.
+async function egoLoop(){
+  if (!S.running) return;
+  if (S.source==='video' || !V.egoOk || set.mode==='walk' || video.readyState < 2){ setTimeout(egoLoop, 500); return; }
+  const t0 = performance.now();
+  try { await V.runEgo(video, camModel(), poseNow()); } catch(e){ console.warn(e); }
+  S.egoMs = performance.now() - t0;
+  setTimeout(egoLoop, Math.max(15, S.egoMs*0.2));
+}
+const opAt = (P, f, k=1) => { let i = 1; while (i < P.length-1 && P[i][0] < f) i++; const a = P[i-1], b = P[i], t = (f-a[0])/Math.max(1e-6, b[0]-a[0]); return a[k] + (b[k]-a[k])*t; };
+// Live: openpilot, the second opinion (curbs, real-metre lines), also on its own loop.
+async function opLoop(){
+  if (!S.running) return;
+  if (S.source==='video' || !V.opOk || set.mode!=='car' || video.readyState < 2){ setTimeout(opLoop, 500); return; }
+  const t0 = performance.now();
+  try { await V.runOp(video, camModel(), poseNow()); } catch(e){ console.warn(e); }
+  S.opMs = performance.now() - t0;
+  setTimeout(opLoop, Math.max(30, S.opMs*0.5));
+}
 // Lane lines run on their own faster timer in car mode, using the latest scene mask.
 // Runs as often as the phone allows: on every new camera frame (up to ~30 a second in the car), backing off
 // automatically if a pass takes long, so the screen never stutters.
@@ -539,7 +562,7 @@ function laneLoop(){
 // Kept per tracked line and smoothed over frames, so a curb stays a curb when a car hides it for a moment.
 function curbScan(lanes, cam, pose, tNow){
   const sg = S.seg; if (!sg) return;
-  const aiFresh = V.laneAI && performance.now() - V.laneAI.t < 1500;
+  const aiFresh = V.laneFresh();
   const cls = (f, r) => { const p = V.project(f, r, cam, pose); if (!p || p.u < 0 || p.v < 0 || p.u >= cam.vw || p.v >= cam.vh || p.v >= V.dashAt(p.u, cam)) return null;
     return sg.lab[Math.floor(p.v/cam.vh*sg.H)*sg.W + Math.floor(p.u/cam.vw*sg.W)]; };
   for (const L of lanes){ if (L.seen !== tNow) continue;
@@ -552,7 +575,11 @@ function curbScan(lanes, cam, pose, tNow){
       if (aiFresh){ const p = V.project(f, r, cam, pose); if (p){ paint += V.lanePaint(p.u, p.v, 3); pn++; } } }
     if (one + both < 3) continue;
     const noPaint = aiFresh && pn ? paint/pn < 90 : !L.yellow;
-    const v = one/(one + both) > 0.6 && noPaint && !L.yellow ? 1 : 0;
+    let v = one/(one + both) > 0.6 && noPaint && !L.yellow ? 1 : 0;
+    // openpilot's road edges are a second opinion: an edge within half a metre of this line at 10 m, and sure of
+    // itself, votes curb; no edge anywhere near votes paint (unless both the scene and lane AIs say curb)
+    const oe = V.opEdgeNear(V.laneAt(L, 10), 10);
+    if (oe && !L.yellow){ if (oe.d < 0.5 && oe.std < 0.6) v = noPaint || one/(one + both) > 0.4 ? 1 : 0.5*v + 0.5; else if (oe.d > 1.5) v *= 0.7; }
     L.curbV = L.curbV == null ? v : L.curbV*0.75 + v*0.25; L.curb = L.curbV > 0.55; }
 }
 // Walking: every few seconds the painted-line votes and the road edges are refitted (in a worker) into straight
@@ -883,9 +910,10 @@ function draw(t){
     g.globalAlpha = Math.min(1, (5000-age)/800); label('Sign reads: ' + r.text, 14*dpr, yy, 'rgba(5,13,9,.8)', '#fff'); yy += 26*dpr; } g.globalAlpha = 1; }
   const cal = set.mode==='car' && S.calH ? ` <span>· cam</span> <b>${S.calH.toFixed(1)} m</b>` : '';
   const lr = S.running && mode().lanes && S.laneMs ? ` <span>· lanes</span> <b>${Math.round(Math.min(S.camFps||60, 1000/Math.max(set.mode==='walk'?60:12, S.laneMs*2)))}/s</b>` : '';
+  const eg = set.mode!=='walk' && (V.egoOk || V.egoBytes) ? (V.egoOk ? ` <span>· lines AI</span> <b>${S.egoMs ? (1000/S.egoMs).toFixed(1)+'/s' : 'ready'}</b>` : ` <span>· lines AI</span> <b>loading ${Math.round(V.egoBytes/1.04e6)}%</b>`) : '';
   const gl = V.glare.frac > 0.03 ? ` <span>· glare</span> <b style="color:#ffb44a">${Math.round(V.glare.frac*100)}%</b>` : '';
   const eng = V.backend==='gpu' ? 'GPU' : 'CPU', fps = S.segMs ? Math.min(99, 1000/S.segMs) : 0;
-  $('camhud').innerHTML = S.running || S.frames ? `<span>scene AI (${eng}, ${V.size()})</span> <b>${fps.toFixed(fps<10?1:0)}/s</b> <span>· objects</span> <b>${Math.round(S.detMs)} ms</b> <span>· tilt</span> <b>${Math.round(pose.pitch/D2R)}°</b> <span>· heading</span> <b>${Math.round(((camHeading()/D2R)%360+360)%360)}°</b>${cal}${lr}${gl}` : '';
+  $('camhud').innerHTML = S.running || S.frames ? `<span>scene AI (${eng}, ${V.size()})</span> <b>${fps.toFixed(fps<10?1:0)}/s</b> <span>· objects</span> <b>${Math.round(S.detMs)} ms</b> <span>· tilt</span> <b>${Math.round(pose.pitch/D2R)}°</b> <span>· heading</span> <b>${Math.round(((camHeading()/D2R)%360+360)%360)}°</b>${cal}${lr}${eg}${gl}` : '';
   $('nightBanner').hidden = !set.debugOv || !V.night.on || !S.running; $('nightChip').hidden = !set.debugOv || !V.night.on;
 }
 // Glare areas get an amber hatch so you can see what the AI is ignoring.
@@ -899,9 +927,18 @@ function drawGlare(X, Y, cam){
 }
 // Lane lines drawn as smooth curves on the video; your own lane gets a soft fill.
 function drawLanes(X, Y, cam, pose){
+  // debug view: openpilot's road edges (thin cyan) and the lane lines it is sure of (thin dotted cyan)
+  if (set.debugOv && V.opAI && performance.now() - V.opAI.t < 1500){
+    const dpr = devicePixelRatio || 1, path = (P, dash) => { g.setLineDash(dash); g.beginPath(); let on = false;
+      for (const q of P){ if (q[0] < 3 || q[0] > 60) continue; const p = V.project(q[0], q[1], cam, pose); if (!p){ on = false; continue; }
+        if (on) g.lineTo(X(p.u), Y(p.v)); else { g.moveTo(X(p.u), Y(p.v)); on = true; } } g.stroke(); };
+    g.save(); g.strokeStyle = 'rgba(80,230,255,0.9)'; g.lineWidth = 1.5*dpr;
+    for (const E of V.opAI.edges) path(E.pts, []);
+    for (const L of V.opAI.lanes) if (L.p > 0.5) path(L.pts, [4*dpr, 4*dpr]);
+    g.restore(); g.setLineDash([]); }
   const lanes = S.lanes || []; if (!lanes.length) return;
   // a line is hidden where a car or person stands in front of it, so the curve breaks there
-  const aiFresh = V.laneAI && performance.now() - V.laneAI.t < 1500;
+  const aiFresh = V.laneFresh();
   const HC = {dash:0, ai:0, veh:0, shown:0};
   const sg = S.seg, hidden0 = (u, v) => { if (v >= V.dashAt(u, cam)){ HC.dash++; return true; }
     /* the lane AI sees neither road nor paint here (dash, hood, pillar) */ if (aiFresh){ const lp = V.lanePaint(u, v, 4), rd = V.roadAI(u, v); if (lp < 40 && rd < 40){ HC.ai++; return true; } if (lp >= 140) return false; } if (!sg || u<0 || v<0 || u>=cam.vw || v>=cam.vh) return false; const c = V.CLASSES[sg.lab[Math.floor(v/cam.vh*sg.H)*sg.W + Math.floor(u/cam.vw*sg.W)]]; const vh = !!c && c.kind==='veh' && !V.vehFlood; if (vh) HC.veh++; return vh; };
@@ -1119,7 +1156,8 @@ const REC = (() => {
         yaw_deg: V.vpU != null && cam ? +(Math.atan((V.vpU - cam.vw/2)/cam.f)/D2R).toFixed(1) : null},
       pos:{e:+base.e.toFixed(2), n:+base.n.toFixed(2), heading_deg:Math.round(((base.hd/D2R)%360+360)%360), lat:ll&&+ll.lat.toFixed(7), lon:ll&&+ll.lon.toFixed(7), gpsAcc:S.fix?.acc??null, speed:S.speed},
       night:{on:V.night.on, lum:Math.round(V.night.lum), gain:+V.night.gain.toFixed(2)},
-      timing:{scene_ms:Math.round(S.segMs), objects_ms:Math.round(S.detMs), backend:V.backend||'?'},
+      timing:{scene_ms:Math.round(S.segMs), objects_ms:Math.round(S.detMs), backend:V.backend||'?', lane_model: V.egoOk ? 'EgoLanes' : 'TwinLiteNet', ego_ms: S.egoMs ? Math.round(S.egoMs) : null, ego_backend: V.egoBackend||null, op_ms: S.opMs ? Math.round(S.opMs) : null, op_backend: V.opBackend||null},
+      openpilot: V.opAI && performance.now() - V.opAI.t < 1500 ? {lanes: V.opAI.lanes.map(L => ({p:+L.p.toFixed(2), right_m:[5,10,20,40].map(f => +opAt(L.pts, f).toFixed(2))})), edges: V.opAI.edges.map(E => ({right_m:[5,10,20,40].map(f => +opAt(E.pts, f).toFixed(2)), down_m:+opAt(E.pts, 10, 2).toFixed(2)}))} : null,
       mask:{w:r.W, h:r.H, rle:enc(r.lab)},
       marks:S.marks.map(m=>({kind:m.o, text:m.text, box:[m.x0,m.y0,m.x1,m.y1].map(Math.round)})),
       dets:S.dets.map(d=>({text:d.text, kind:d.kind, box:[d.x,d.y,d.w,d.h].map(Math.round)})),
@@ -1156,10 +1194,17 @@ requestAnimationFrame(draw);
   if (W.path.length){ const l=W.path[W.path.length-1]; S.pos.e=l[0]; S.pos.n=l[1]; }
   status(); renderCounts(true);
   window.claude?.use?.('sample').then(async s => { if (s && (await s.limits?.())?.images) { sample = s; } status(); }).catch(()=>{});
-  await V.load((t, f) => { $('load').textContent = t; if (f!=null) $('loadBar').style.width = Math.round(f*100)+'%'; });
-  $('load').textContent = 'Loading lane AI…'; await V.loadLane(new URL('.', location.href).href);
+  // Faster start: everything loads at once, and mapping can start as soon as the scene AI is ready. The object
+  // finder, the lane models (TwinLiteNet first, then EgoLanes, the big one) join in the background when ready.
+  const base = new URL('.', location.href).href; let booted = false;
+  const laneP = V.loadLane(base);
+  const egoP = V.loadEgo(base);
+  await V.load((t, f) => { if (booted) return; $('load').textContent = t; if (f!=null) $('loadBar').style.width = Math.round(f*100)+'%'; });
+  booted = true;
   $('loadBar').style.width = '100%';
   $('load').textContent = V.segOk ? 'Ready. Press Start mapping.' : 'The scene AI could not load on this device. Details: ' + (V.segErr||'unknown error');
   $('go').disabled = !V.segOk;
+  await laneP; await egoP;
+  await V.loadOp(base);   // after EgoLanes, so the two downloads don't compete
 })();
 }

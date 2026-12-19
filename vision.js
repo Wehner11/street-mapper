@@ -64,9 +64,18 @@ V.tune = (ms, target, min=288) => {
   else if (avg < target*0.6 && i < STEPS.length-1) V.setSize(STEPS[i+1]);
 };
 const MEAN=[0.485,0.456,0.406], STD=[0.229,0.224,0.225];
+V.MODEL_VER = 'v1';
 
+// Model files are kept in the phone's cache after the first download, so later start-ups skip the network.
+// (Bump V.MODEL_VER when a model file changes.)
+async function cachedFetch(url){
+  let cache = null; try { cache = await caches.open('sm-models-' + (V.MODEL_VER || 'v1')); } catch(e){}
+  const hit = cache && await cache.match(url).catch(()=>null); if (hit) return hit;
+  const r = await fetch(url); if (r.ok && cache) try { await cache.put(url, r.clone()); } catch(e){}
+  return r;
+}
 async function fetchProgress(url, onBytes){
-  const r = await fetch(url); if(!r.ok) throw new Error(url+' '+r.status);
+  const r = await cachedFetch(url); if(!r.ok) throw new Error(url+' '+r.status);
   const total = +r.headers.get('content-length')||0;
   if(!r.body||!r.body.getReader) {const b=await r.arrayBuffer(); onBytes(b.byteLength,total); return b;}
   const rd=r.body.getReader(), parts=[]; let n=0;
@@ -110,7 +119,7 @@ V.load = async (report) => {
       V.segIn = V.seg.inputNames[0]; V.backend = 'cpu'; }
     V.segOk = true;
   } catch(e){ console.error(e); V.segErr = String(e && e.message || e).slice(0,160); report('Scene AI failed to load: '+V.segErr); }
-  try {
+  V.detReady = (async () => { try {
     report('Loading object AI…', 0.75);
     V.detWorker = await new Promise((res) => {
       let w; try { w = new Worker(base+'det-worker.js'); } catch(e){ return res(null); }
@@ -141,6 +150,7 @@ V.load = async (report) => {
     V.detOk = true;
   } catch(e){ console.error(e); }
   report(V.segOk ? 'AI ready' : 'Scene AI unavailable');
+  })();
 };
 
 // ---------- Lane AI (TwinLiteNet): lane paint + drivable road, in its own worker ----------
@@ -152,7 +162,7 @@ const lcv = document.createElement('canvas'); lcv.width = 640; lcv.height = 360;
 V.laneAI = null; V.laneAIok = false;
 V.loadLane = async (base) => {
   try {
-    const buf = await (await fetch(base+'models/lane/twinlite.onnx')).arrayBuffer();
+    const buf = await (await cachedFetch(base+'models/lane/twinlite.onnx')).arrayBuffer();
     V.laneWorker = await new Promise((res, rej) => {
       const w = new Worker(base+'lane-worker.js'); const to = setTimeout(()=>rej(new Error('lane worker timeout')), 90000);
       w.onmessage = ev => { const m = ev.data;
@@ -188,10 +198,81 @@ V.runLaneAI = async (src, cam, pose) => {
   V.laneAI = {views, t: performance.now(), ms: performance.now() - t0, crop: views[0].crop};
   return V.laneAI;
 };
-// lane-paint probability (0..255) near a picture point, best over the views; -1 where no view has a fresh look at it
+// ---------- EgoLanes (Autoware VisionPilot): the main lane-line model, in its own worker ----------
+// Scored best on the user's own drive pictures (finds 39% of hand-drawn lines with 72% of its marks real, vs 20%/54%
+// for TwinLiteNet; best at night). Slower, so it runs on its own loop and TwinLiteNet covers until it is ready.
+// It sees the same wide 16:9 view, squeezed to 640x320 (it was trained on whole frames squeezed to 2:1).
+let eid = 0; const epend = new Map();
+const ecv = document.createElement('canvas'); ecv.width = 640; ecv.height = 320; const ecx = ecv.getContext('2d', {willReadFrequently:true});
+V.egoAI = null; V.egoOk = false; V.egoBytes = 0;
+V.loadEgo = (base) => new Promise((res) => {
+  let w; try { w = new Worker(base+'ego-worker.js'); } catch(e){ return res(false); }
+  const to = setTimeout(()=>{ w.terminate(); res(false); }, 300000);
+  w.onmessage = ev => { const m = ev.data;
+    if (m.type==='progress') V.egoBytes = m.n;
+    else if (m.type==='ready'){ clearTimeout(to); V.egoWorker = w; V.egoBackend = m.backend; V.egoOk = true; res(true); }
+    else if (m.type==='result'){ epend.get(m.id)?.res(m); epend.delete(m.id); }
+    else if (m.type==='error'){ if (m.id==null){ clearTimeout(to); console.warn('EgoLanes unavailable', m.message); w.terminate(); res(false); } else { epend.get(m.id)?.rej(new Error(m.message)); epend.delete(m.id); } } };
+  w.onerror = e => { clearTimeout(to); console.warn('EgoLanes worker', e); res(false); };
+  w.postMessage({type:'init', base, ver: V.MODEL_VER});
+});
+V.runEgo = async (src, cam, pose) => {
+  if (!V.egoWorker) return null;
+  const c = viewCrop(VIEWS[0], cam, pose);
+  ecx.drawImage(src, c.x, c.y, c.w, c.h, 0, 0, 640, 320);
+  const px = ecx.getImageData(0, 0, 640, 320).data.buffer.slice(0), id = ++eid;
+  const r = await new Promise((res, rej) => { epend.set(id, {res, rej}); V.egoWorker.postMessage({type:'run', id, px}, [px]); });
+  V.egoAI = {maps: r.maps, crop: c, t: performance.now(), ms: r.ms};
+  return V.egoAI;
+};
+// ---------- openpilot (comma.ai): second opinion for curbs (road edges) and real-metre line positions ----------
+let oid = 0; const opend = new Map();
+const ocv = document.createElement('canvas'); const ocx = ocv.getContext('2d', {willReadFrequently:true});
+V.opAI = null; V.opOk = false;
+V.loadOp = (base) => new Promise((res) => {
+  let w; try { w = new Worker(base+'op-worker.js'); } catch(e){ return res(false); }
+  const to = setTimeout(()=>{ w.terminate(); res(false); }, 300000);
+  w.onmessage = ev => { const m = ev.data;
+    if (m.type==='ready'){ clearTimeout(to); V.opWorker = w; V.opBackend = m.backend; V.opOk = true; res(true); }
+    else if (m.type==='result'){ opend.get(m.id)?.res(m); opend.delete(m.id); }
+    else if (m.type==='error'){ if (m.id==null){ clearTimeout(to); console.warn('openpilot unavailable', m.message); w.terminate(); res(false); } else { opend.get(m.id)?.rej(new Error(m.message)); opend.delete(m.id); } } };
+  w.onerror = e => { clearTimeout(to); console.warn('openpilot worker', e); res(false); };
+  w.postMessage({type:'init', base, ver: V.MODEL_VER});
+});
+V.resetOp = () => { V.opAI = null; V.opWorker?.postMessage({type:'reset'}); };
+V.runOp = async (src, cam, pose) => {
+  if (!V.opWorker) return null;
+  const k = Math.min(1, 960/Math.max(cam.vw, cam.vh)), W = Math.round(cam.vw*k), H = Math.round(cam.vh*k);
+  if (ocv.width !== W || ocv.height !== H){ ocv.width = W; ocv.height = H; }
+  ocx.drawImage(src, 0, 0, W, H);
+  const px = ocx.getImageData(0, 0, W, H).data.buffer.slice(0), id = ++oid;
+  const r = await new Promise((res, rej) => { opend.set(id, {res, rej}); V.opWorker.postMessage({type:'run', id, px, W, H, f: cam.f*k, pitch: pose.pitch, yaw: pose.yaw||0, roll: pose.roll||0}, [px]); });
+  V.opAI = {lanes: r.lanes, edges: r.edges, t: performance.now(), ms: r.ms};
+  return V.opAI;
+};
+// openpilot's road edge closest to a line at fwd metres: {d: metres off, std} or null
+V.opEdgeNear = (right, fwd) => { const O = V.opAI; if (!O || performance.now() - O.t > 1500) return null; let best = null;
+  for (const E of O.edges){ const P = E.pts; let i = 1; while (i < P.length - 1 && P[i][0] < fwd) i++;
+    const a = P[i-1], b = P[i], t = (fwd - a[0])/Math.max(1e-6, b[0] - a[0]), y = a[1] + (b[1]-a[1])*t, sd = a[3] + (b[3]-a[3])*t;
+    const d = Math.abs(y - right); if (!best || d < best.d) best = {d, std: sd}; }
+  return best; };
+const EGO_FRESH = 1200;
+const egoFresh = () => V.egoAI && performance.now() - V.egoAI.t < EGO_FRESH;
+// is any lane model's look at the road fresh?
+V.laneFresh = (now=performance.now()) => (V.useEgo !== false && !!V.egoAI && now - V.egoAI.t < EGO_FRESH) || (!!V.laneAI && now - V.laneAI.t < 1500);
+// EgoLanes' three maps at a picture point: [left of my lane, right of my lane, other lines] (0..255), or null
+V.egoAt = (u, v, rad=0) => { if (!egoFresh()) return null; const E = V.egoAI, c = E.crop;
+  const x = Math.floor((u - c.x)/c.w*160), y = Math.floor((v - c.y)/c.h*80); if (x < 0 || y < 0 || x >= 160 || y >= 80) return null;
+  const o = [0,0,0], M = 12800;
+  for (let dy=-rad; dy<=rad; dy++){ const yy = y+dy; if (yy<0||yy>=80) continue; for (let dx=-rad; dx<=rad; dx++){ const xx = x+dx; if (xx<0||xx>=160) continue;
+    const i = yy*160+xx; for (let k=0;k<3;k++) if (E.maps[k*M+i] > o[k]) o[k] = E.maps[k*M+i]; } }
+  return o; };
+// lane-paint probability (0..255) near a picture point, best over the views; -1 where no view has a fresh look at it.
+// EgoLanes answers when it has a fresh look; TwinLiteNet otherwise.
 const viewAt = (A, u, v) => { const out = []; for (const W of A.views){ const c = W.crop, x = Math.round((u - c.x)/c.w*640), y = Math.round((v - c.y)/c.h*360);
   if (x >= 0 && y >= 0 && x < 640 && y < 360) out.push([W, x, y]); } return out; };
 V.lanePaint = (u, v, rad=2) => {
+  if (V.useEgo !== false){ const e = V.egoAt(u, v, Math.ceil(rad/4)); if (e) return Math.max(e[0], e[1], e[2]); }
   const A = V.laneAI; if (!A || performance.now() - A.t > 1500) return -1;
   const at = viewAt(A, u, v); if (!at.length) return -1;
   let m = 0;
@@ -402,7 +483,7 @@ V.lanes = (src, seg, cam, pose, maxD=30) => {
           const u = xc*sc, v = y*sc;
           let ok = !V.inGlare(u, v, cam); if (!ok) st.glare++;
           // clear paint by the lane AI outranks the scene AI (which at night calls the lit road ahead a "truck")
-          const aiPaint = ok && V.laneAI && performance.now() - V.laneAI.t < 1500 ? V.lanePaint(u, v, 3) : -1;
+          const aiPaint = ok && V.laneFresh() ? V.lanePaint(u, v, 3) : -1;
           if (ok && seg && aiPaint < 140){
             const mx=Math.min(seg.W-1, Math.floor(u/cam.vw*seg.W)), my=Math.min(seg.H-1, Math.floor(v/cam.vh*seg.H));
             const l0 = seg.lab[my*seg.W+mx], l1 = seg.lab[my*seg.W+Math.max(0,mx-1)], l2 = seg.lab[my*seg.W+Math.min(seg.W-1,mx+1)];
@@ -425,7 +506,7 @@ V.lanes = (src, seg, cam, pose, maxD=30) => {
       run = 0; con = 0; cr = cg = cb = 0;
     }
     // paint the lane AI sees on this row that the brightness scan missed (faint, worn, or in headlight glare)
-    if (V.laneAI && performance.now() - V.laneAI.t < 1500){
+    if (V.laneFresh()){
       let run = 0, x0 = 0;
       for (let x=0; x<=LW; x++){
         const on = x < LW && V.lanePaint(x*sc, y*sc, 0) >= 128;
@@ -603,7 +684,7 @@ V.fitLanes = (dots, now=performance.now(), cam=null, pose=null) => {
   for (let i=fresh.length-1;i>=0;i--) if (Math.abs(fresh[i].c) > 0.012){ fresh.splice(i,1); DROP.curve++; }
   // faint ghosts: a reflection of the dash or a tar seam is much dimmer than the real paint beside it
   if (fresh.length > 1){ const top = Math.max(...fresh.map(L=>L.con||0));
-    const aiOn = V.laneAI && now - V.laneAI.t < 1500;
+    const aiOn = V.laneFresh(now);
     // the lane AI looking at the same spots and seeing paint vouches for a faint line (a dashed line at night is much dimmer than a solid one)
     const aiSees = L => { if (!aiOn) return false; const ps = L.pts.filter((p,i) => i % Math.max(1, Math.floor(L.pts.length/12)) === 0), v = ps.map(p => V.lanePaint(p.u, p.v, 3)).sort((a,b)=>a-b); return v.length >= 3 && v[v.length>>1] >= 100; };
     for (let i=fresh.length-1;i>=0;i--) if ((fresh[i].con||0) < top*(V.night.on ? 0.33 : 0.22)*(fresh[i].yellow ? 0.5 : 1) && !aiSees(fresh[i])){ fresh.splice(i,1); DROP.faint++; } }   // yellow paint is darker than white   // tighter than any highway or street bend
