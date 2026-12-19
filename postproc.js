@@ -89,7 +89,7 @@ P.lanes = (t, lanes, tNow, fallbackSpeed) => {
   if (!P.on || !P.pose) return;
   const t0 = performance.now(), fresh = [];
   for (const L of lanes){ if (L.seen !== tNow || (L.hits||1) < 2 || !(L.f1 - L.f0 > 3)) continue;
-    fresh.push({a:L.a, b:L.b, c:L.c, f0:L.f0, f1:L.f1, d:L.dashed && !L.curb?1:0, y:L.yellow?1:0, k:L.curb?1:0, n:L.n,
+    fresh.push({a:L.a, b:L.b, c:L.c, f0:L.f0, f1:L.f1, d:L.dashed && !L.curb?1:0, y:L.yellow?1:0, k:L.curb?1:0, q:L.dbl ? ({'dashed-left':2, 'dashed-right':3}[L.dblKind] || 1) : 0, n:L.n,
       paint: L.paint ? L.paint.map(p=>[Math.round(p[0]*100)/100, Math.round(p[1]*100)/100]) : null}); }
   if (P.cur && P.source !== 'video' && t - P.cur.t < 0.1) t = P.cur.t;   // live: about ten motion steps a second
   if (!P.cur || P.cur.t !== t){ if (P.cur) finish(P.cur, fallbackSpeed); P.cur = {t, lines: fresh}; }

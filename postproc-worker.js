@@ -255,7 +255,7 @@ async function paintPending(force){
 }
 
 // ---------------- lane markings: one track per painted line ----------------
-function newTrack(){ return {id: S.nextId++, e:[], n:[], s:[], w:[], last:null, lastS:-1e9, nObs:0, dv:0, yv:0, kv:0, lv:0, seen:new Map(), paint:new Map(), ev:0, built:null, changed:true}; }
+function newTrack(){ return {id: S.nextId++, e:[], n:[], s:[], w:[], last:null, lastS:-1e9, nObs:0, dv:0, yv:0, kv:0, lv:0, qv:[0,0,0,0], seen:new Map(), paint:new Map(), ev:0, built:null, changed:true}; }
 function lineSamples(L, pose){
   const sn = Math.sin(pose.hd), cs = Math.cos(pose.hd), fa = Math.max(L.f0, 4.5), fb = Math.min(L.f1, 22), out = [];   // near part only: a small heading error swings the far end sideways
   if (fb - fa < 2.5) return out;
@@ -280,7 +280,7 @@ function addFrame(tracks, F, pose){
     let T = assign.get(oi); if (!T){ T = newTrack(); tracks.push(T); }
     const L = o.L, len = o.pts.length, q = Math.min(1, (L.n || 20)/20);
     for (const p of o.pts){ const w = q/(1 + (p.f/12)**2); T.e.push(p.e); T.n.push(p.n); T.s.push(p.s); T.w.push(w); }
-    T.last = o.pts; T.lastS = pose.s; T.nObs++; T.ev++; T.dv += (L.d ? 1 : 0)*len; T.yv += (L.y ? 1 : 0)*len; T.kv += (L.k ? 1 : 0)*len; T.lv += len; T.changed = true;
+    T.last = o.pts; T.lastS = pose.s; T.nObs++; T.ev++; T.dv += (L.d ? 1 : 0)*len; T.yv += (L.y ? 1 : 0)*len; T.kv += (L.k ? 1 : 0)*len; if (L.q) T.qv[L.q] += len; T.lv += len; T.changed = true;
     // where paint actually is along the line (to draw the dashes where they really are)
     for (let f = Math.max(5, L.f0); f <= Math.min(18, L.f1); f += 0.5){ const b = Math.floor(pose.s + f);
       T.seen.set(b, (T.seen.get(b)||0) + 1);
@@ -301,6 +301,8 @@ function buildTrack(T, sigma, minObs, minLen){
     for (let j=Math.max(0,i-R); j<=Math.min(arr.length-1,i+R); j++){ const ds = arr[j].s - arr[i].s; if (Math.abs(ds) > R) continue; const w = arr[j].w*Math.exp(-ds*ds/(2*sigma*sigma)); se += arr[j].e*w; sn += arr[j].n*w; sw += w; }
     out.push({s: arr[i].s, e: se/sw, n: sn/sw}); }
   const curb = T.kv > T.lv*0.5 && !(T.yv > T.lv*0.4), dashed = !curb && T.dv > T.lv*0.5, yellow = T.yv > T.lv*0.4;
+  // a double line (two yellows side by side) seen as double over 40% of the stretch: solid pair, or a passing zone
+  const qs = T.qv ? T.qv[1] + T.qv[2] + T.qv[3] : 0, double = yellow && qs > T.lv*0.4 ? ['solid', 'dashed-left', 'dashed-right'][[1,2,3].reduce((b, q) => T.qv[q] > T.qv[b] ? q : b, 1) - 1] : undefined;
   let measured = false;
   if (dashed){ let on = 0, tot = 0, flips = 0, prev = null;
     for (const p of out){ const sb = Math.floor(p.s), se = T.seen.get(sb)||0; if (!se){ prev = null; continue; } const v = (T.paint.get(sb)||0)/se >= 0.5; tot++; on += v; if (prev != null && v !== prev) flips++; prev = v; }
@@ -310,7 +312,7 @@ function buildTrack(T, sigma, minObs, minLen){
   if (cur.length) segs.push(cur);
   const res = [];
   for (const sg of segs){ if (sg.length < minLen) continue;
-    res.push({tid: T.id, pts: sg, dashed, yellow, curb, measured, ev: T.ev,
+    res.push({tid: T.id, pts: sg, dashed, yellow, curb, measured, double, ev: T.ev,
       paint: sg.map(p => { if (!dashed) return 1; if (measured){ const sb = Math.floor(p.s), se = T.seen.get(sb)||0; if (se) return (T.paint.get(sb)||0)/se >= 0.5 ? 1 : 0; } return stylized(p.s); })}); }
   return res;
 }
@@ -324,7 +326,7 @@ function mergeTracks(tracks, sNow, tol=0.55){
       for (const [k, p] of mb){ const q = ma.get(k); if (q) ds.push(Math.hypot(q.e-p.e, q.n-p.n)); }
       if (ds.length >= 5 && median(ds) < tol){
         for (let i=0;i<B.s.length;i++){ A.e.push(B.e[i]); A.n.push(B.n[i]); A.s.push(B.s[i]); A.w.push(B.w[i]); }
-        A.nObs += B.nObs; A.ev += B.ev; A.dv += B.dv; A.yv += B.yv; A.kv += B.kv; A.lv += B.lv;
+        A.nObs += B.nObs; A.ev += B.ev; A.dv += B.dv; A.yv += B.yv; A.kv += B.kv; A.lv += B.lv; if (B.qv) for (let q=1;q<4;q++) A.qv[q] += B.qv[q];
         for (const [k,v] of B.seen) A.seen.set(k, (A.seen.get(k)||0)+v); for (const [k,v] of B.paint) A.paint.set(k, (A.paint.get(k)||0)+v);
         for (const [k,p] of mb) if (!ma.has(k)) ma.set(k, p);
         if (B.lastS > A.lastS){ A.last = B.last; A.lastS = B.lastS; }
@@ -334,7 +336,7 @@ function mergeTracks(tracks, sNow, tol=0.55){
 function pack(L, extra){
   const n = L.pts.length, pts = new Float32Array(n*2), paint = new Uint8Array(n), inf = new Uint8Array(n);
   L.pts.forEach((p, i) => { pts[i*2] = p.e; pts[i*2+1] = p.n; paint[i] = L.paint ? L.paint[i] : 1; inf[i] = p.inf ? 1 : 0; });
-  return {id: L.id || ('t'+L.tid), pts, paint, inf, yellow: !!L.yellow, dashed: !!L.dashed, curb: !!L.curb, ev: L.ev||1, conf: L.conf != null ? +L.conf.toFixed(2) : Math.min(1, (L.ev||1)/10), ...extra};
+  return {id: L.id || ('t'+L.tid), pts, paint, inf, yellow: !!L.yellow, dashed: !!L.dashed, curb: !!L.curb, double: L.double || undefined, ev: L.ev||1, conf: L.conf != null ? +L.conf.toFixed(2) : Math.min(1, (L.ev||1)/10), ...extra};
 }
 function emitLive(force){
   const now = performance.now(); if (!force && (now - S.lastEmit < 700 || !S.dirty)) return;
@@ -401,7 +403,7 @@ function toRoad(R, lines){
     const st = new Map();
     for (let i=0;i<L.pts.length;i++){ const p = L.pts[i], q = refProj(R, p.e, p.n), k = Math.round(q.s); if (!st.has(k)) st.set(k, {d: q.d, paint: L.paint ? L.paint[i] : 1, inf: !!p.inf, dashed: L.dashed}); }
     const ks = [...st.keys()].sort((a,b)=>a-b);
-    return {id: L.id, st, s0: ks[0], s1: ks[ks.length-1], yellow: L.yellow, dashed: L.dashed, curb: L.curb, ev: L.ev};
+    return {id: L.id, st, s0: ks[0], s1: ks[ks.length-1], yellow: L.yellow, dashed: L.dashed, curb: L.curb, double: L.double, ev: L.ev};
   }).filter(m => m.st.size >= 3);
 }
 const dAt = (m, s) => { const p = m.st.get(s); return p ? p.d : null; };
@@ -493,7 +495,7 @@ function infer(R, M, stats, ctx){
     let prevS = null;
     ks.forEach((s, i) => { const p = m.st.get(s), q = refPoint(R, s, ds[i]); if (prevS != null && s - prevS > 5){ pts.push(null); paint.push(0); } prevS = s; pts.push({e: q.e, n: q.n, inf: p.inf}); paint.push(p.paint); });
     const all = pts.filter(Boolean), frac = all.filter(p => !p.inf).length/Math.max(1, all.length);
-    return {id: m.id, pts, paint, yellow: m.yellow, dashed: m.dashed, curb: !!m.curb, ev: m.ev,
+    return {id: m.id, pts, paint, yellow: m.yellow, dashed: m.dashed, curb: !!m.curb, double: m.double, ev: m.ev,
       conf: m.inferred ? (m.inferred === 'other direction' ? 0.25 : 0.4) : Math.min(1, 0.3 + m.ev/12)*(0.5 + 0.5*frac), inferred: m.inferred || null};
   });
 }
