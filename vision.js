@@ -715,17 +715,34 @@ V.snap = (src, x, y, w, h) => {
 };
 
 const dsc = document.createElement('canvas'), dsg = dsc.getContext('2d');
-V.detect = async (src) => {
+// band: optional {y0, y1} rows (video pixels) where cars can be: from a bit above the horizon down to the dash.
+// The detector squeezes whatever it is given into ~300x300, so a tall portrait frame makes far cars a few pixels
+// high. Giving it just the road band (in two overlapping halves when the band is wide) makes them 2-3x bigger:
+// the Dec 18 labels had it finding 7 of 15 cars on the whole frame.
+const iouB = (a, b) => { const x0 = Math.max(a[0], b[0]), y0 = Math.max(a[1], b[1]), x1 = Math.min(a[0]+a[2], b[0]+b[2]), y1 = Math.min(a[1]+a[3], b[1]+b[3]);
+  const i = Math.max(0, x1-x0)*Math.max(0, y1-y0); return i/(a[2]*a[3] + b[2]*b[3] - i || 1); };
+V.detect = async (src, band) => {
   if(!V.detOk) return [];
   const min = V.night.on ? 0.35 : 0.45;
   let r;
   if (V.detWorker && self.createImageBitmap){
-    // the detector works at ~300 px inside anyway: hand it a 640-wide copy, not the full 1080p frame
-    const sw = src.videoWidth || src.width, sh = src.videoHeight || src.height, k = sw > 640 ? 640/sw : 1;
-    let from = src; if (k < 1){ const W2 = Math.round(sw*k), H2 = Math.round(sh*k); if (dsc.width!==W2 || dsc.height!==H2){ dsc.width=W2; dsc.height=H2; } dsg.drawImage(src, 0, 0, W2, H2); from = dsc; }
-    const img = await createImageBitmap(from), id = ++wid;
-    r = await new Promise(res => { dpend.set(id, res); V.detWorker.postMessage({type:'run', id, img, min}, [img]); setTimeout(()=>{ if (dpend.has(id)){ dpend.delete(id); res([]); } }, 8000); });
-    if (k < 1) r = r.map(d => ({...d, bbox: d.bbox.map(v => v/k)}));
+    const sw = src.videoWidth || src.width, sh = src.videoHeight || src.height;
+    const run = async (x, y, w, h) => {   // one crop, scaled to at most 640 on its long side
+      const k = Math.min(1, 640/Math.max(w, h)), W2 = Math.round(w*k), H2 = Math.round(h*k);
+      if (dsc.width!==W2 || dsc.height!==H2){ dsc.width=W2; dsc.height=H2; } dsg.drawImage(src, x, y, w, h, 0, 0, W2, H2);
+      const img = await createImageBitmap(dsc), id = ++wid;
+      const out = await new Promise(res => { dpend.set(id, res); V.detWorker.postMessage({type:'run', id, img, min}, [img]); setTimeout(()=>{ if (dpend.has(id)){ dpend.delete(id); res([]); } }, 8000); });
+      return out.map(d => ({...d, bbox:[x + d.bbox[0]/k, y + d.bbox[1]/k, d.bbox[2]/k, d.bbox[3]/k]})); };
+    let y0 = band ? Math.max(0, Math.floor(band.y0)) : 0, y1 = band ? Math.min(sh, Math.ceil(band.y1)) : sh;
+    if (!band || y1 - y0 < sh*0.15 || y1 - y0 > sh*0.8){ y0 = 0; y1 = sh; }
+    const bh = y1 - y0;
+    if (y0 === 0 && y1 === sh) r = await run(0, 0, sw, sh);
+    else if (sw/bh > 1.5){ const w = Math.round(sw*0.58); r = [...await run(0, y0, w, bh), ...await run(sw - w, y0, w, bh)]; }
+    else r = await run(0, y0, sw, bh);
+    // the halves overlap: keep one box per car
+    r.sort((a, b) => b.score - a.score); const keep = [];
+    for (const d of r) if (!keep.some(k => k.class === d.class && (iouB(k.bbox, d.bbox) > 0.45 || iouB(k.bbox, d.bbox) > 0.2 && Math.abs(k.bbox[1] - d.bbox[1]) < k.bbox[3]*0.2))) keep.push(d);
+    r = keep;
   } else r = await V.det.detect(src, 20, min);
   return r.filter(x=>DET[x.class]);
 };

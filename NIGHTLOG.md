@@ -4,6 +4,40 @@ Test footage: an 11-hour truck dashcam drive (mostly night highway, one daylight
 7:00 to 7:30 into the video). Each fix is checked on 20-second clips from it, run through the app's own
 video mode in a headless browser (same code as the phone).
 
+## 2026-12-19 — first hand labels (3 pictures, Dec 18 5:01 pm drive)
+
+Graded with `tests/grade.js` (your labels vs what the app saw in the same snapshots; only your own drives, never the truck video):
+
+| | before |
+|---|---|
+| lane lines found | 4 of 7, plus 7 phantom lines |
+| camera height | app 2.2–2.3 m, your lines say **1.2 m** |
+| tilt | app 12°, your lines say **8.2–8.6°** (and the phone aims 4–6° left) |
+| cars | 7 of 15 |
+| traffic lights | 0 of 3 (that drive was before the bright-sky fix) |
+| dash line | right to within ~1% |
+
+Fixes:
+- **Tilt from the road's horizon, not gravity.** The tilt sensor leans 2–6° whenever you speed up, brake or go over a
+  hill (it swung from −4.5° to 13° on the drives). Once the lane lines' horizon point is known it sets the tilt;
+  the sensor only adds quick bumps on top, capped at 2°.
+- **Height from lines that stay put** (`calib.js`). Before, "nearest line each side" let reflections and dash
+  streaks pass for your lane, giving 2.2 m. Now every line goes into a memory of the last 45 frames; lines that
+  keep their place are lane lines; the height that spaces them a lane apart with nothing inside your lane wins.
+  Your 3 pictures: 1.22 / 1.12 / 1.25 m vs 1.20 / 1.19 / 1.23 from your lines. Tests in `tests/calib.js`.
+- **Far cars:** the car finder now looks at the road band (two overlapping halves in portrait) 2 of every 3 passes.
+  On your drive snapshots: 26 cars vs 10 whole-frame; against your boxes 4 vs 1 (on 180-px snapshots; the phone
+  sees full quality).
+- **Crash fixed:** since the walking update, a code comment had swallowed a safety check, so mapping crashed partway
+  through many frames (52–77 times in 15 s of replay). Likely part of "lines not going far enough".
+- Roll angle no longer counts past 360°. Debug exports now keep sensor tilt, horizon tilt and aim, for grading.
+
+Replays (2 truck clips, crash test only): live version height jumped 1.5–5.0 m with 52/77 errors; now steady
+(1.39 m and 2.05–2.3 m), no errors, 55% more lane line mapped on one clip.
+
+Not fixed yet: traffic lights at sunset need checking on the next drive; yellow lines; the snapshots on old drives
+are only 180×320 (new drives save 640).
+
 ## 2026-12-18
 
 ### Lanes at night (clip at 10:15:00, night highway, phone low on the dash)

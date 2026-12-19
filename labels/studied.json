@@ -1,0 +1,9 @@
+{
+ "note": "Which label sets Claude has studied, and what changed in the app because of them.",
+ "files": {
+  "2026-12-19-01-43-24-x54n.bin": {
+   "when": "2026-12-19",
+   "note": "Your lane lines show the phone at 1.2 m and tilted 8.2-8.6 degrees (aimed 4-6 degrees left); the app thought 2.2-2.3 m and 12 degrees, which put every line in the wrong place. Fixed: tilt now comes from the road's horizon (the tilt sensor leans whenever you speed up or brake), and height from the lines that stay put over many frames, so reflections no longer count. Your car boxes showed it finding 7 of 15 cars: it now looks at the road band, which finds about 2.6x more far cars. Also fixed a crash that cut the mapping short on many frames since the walking update."
+  }
+ }
+}

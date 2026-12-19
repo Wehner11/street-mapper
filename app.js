@@ -131,7 +131,10 @@ function onOrient(ev){
   const pitch = Math.asin(Math.max(-1,Math.min(1,Math.cos(b)*Math.cos(gm))));
   let roll = Math.atan2(Math.cos(b)*Math.sin(gm), Math.sin(b)) - (screen.orientation?.angle ?? window.orientation ?? 0)*D2R;
   const k = set.mode==='walk' ? 0.3 : 0.12;            // heavier smoothing against car vibration
-  S.pitch += (pitch-S.pitch)*k; S.roll += angDiff(roll,S.roll)*k; S.tiltOk = true;
+  S.pitch += (pitch-S.pitch)*k; S.roll = CALIB.wrap(S.roll + angDiff(roll,S.roll)*k); S.tiltOk = true;
+  // slow average of the sensor: speeding up, braking and hills lean "gravity" for seconds at a time; only the
+  // quick part (bumps) is used on top of the road's horizon once that is known
+  S.pitchSlow = S.pitchSlow == null ? S.pitch : S.pitchSlow + (S.pitch - S.pitchSlow)*0.01;
   let hd = null;
   if (ev.webkitCompassHeading!=null) hd = ev.webkitCompassHeading*D2R;
   else if (ev.absolute && ev.alpha!=null){
@@ -220,7 +223,7 @@ $('go').onclick = async () => {
   if (ok) begin();
 };
 function begin(){
-  S.running=true; S.iter=0; S.sizeSet = false; S.vpH = []; S.vpUs = []; S.vpOut = []; V.vpU = null; S.calHs = []; S.calH = null; $('intro').hidden=true; V.resetLanes(); V.resetGlare(); S.dashA = 0; V.dashV = 0; V.dashProf = null; S.dashP = null; S.dashG = null;
+  S.running=true; S.iter=0; S.sizeSet = false; S.vpH = []; S.vpUs = []; S.vpOut = []; V.vpU = null; S.calHs = []; S.calH = null; S.calT = null; S.vpPitch = null; $('intro').hidden=true; V.resetLanes(); V.resetGlare(); S.dashA = 0; V.dashV = 0; V.dashProf = null; S.dashP = null; S.dashG = null;
   V.resetLaneAI?.(); $('goTxt').textContent='Stop mapping'; $('go').classList.add('on');
   Post.begin(S.source, S.source==='video' ? S.start : {e:S.pos.e, n:S.pos.n}, S.source==='video' ? 0 : travelHeading(), yaw());
   loop(); laneLoop(); laneAILoop();
@@ -362,13 +365,16 @@ function lensNote(lanes, cam, tNow){
   const k = bc < c0*0.75 && best <= 0.35 ? best : 0;   // only when it clearly straightens the lines
   S.k1 = S.k1 == null ? k : S.k1*0.6 + k*0.4; S.lensCost = [+c0.toFixed(4), +bc.toFixed(4), +best.toFixed(2)];
 }
-function poseNow(){ return {h: (set.mode==='car' && S.calH) ? S.calH : set.hs[set.mode], pitch:S.pitch, roll:S.roll}; }
+function poseNow(){
+  // car: the road's horizon point sets the tilt once it's known (the gravity sensor leans 2-6 degrees whenever you speed up or brake)
+  const pitch = set.mode==='car' && S.vpPitch != null && (S.vpH||[]).length >= 8 ? CALIB.tilt(S.vpPitch, S.tiltOk ? S.pitch : null, S.tiltOk ? S.pitchSlow : null) : S.pitch;
+  return {h: (set.mode==='car' && S.calH) ? S.calH : set.hs[set.mode], pitch, roll:S.roll}; }
 
 // ---------- self-calibration from lane lines (car mode) ----------
 // Lane lines are parallel on the road, so in the picture they meet at the horizon point: that gives the
 // camera's tilt. And the gap between the two lines of your own lane (≈3.6 m on highways) gives the camera's
 // height. Works for any mount, any phone, and for videos (which have no tilt sensor).
-const LANE_W = 3.6;
+const LANE_W = CALIB.LANE_W;
 const median = a => { const s = [...a].sort((x,y)=>x-y); return s[s.length>>1]; };
 function imageLines(dots, cam){
   let pool = dots.map(d=>({u:d.u, v:d.v})); const out = [], tol = Math.max(3, cam.vw*0.008);
@@ -414,7 +420,7 @@ function calibrate(lanes, cam, now){
       // ...unless the outliers agree with each other: then the first lock was wrong (bad start, mount moved)
       const o = S.vpOut; if (o.length >= 20){ const mv = median(o.map(x=>x.v)), near = o.filter(x => Math.abs(x.v - mv) < cam.vh*0.04).length;
         if (near >= o.length*0.75 && near > S.vpH.filter(x => Math.abs(x - cur) < cam.vh*0.04).length*0.5){
-          S.vpH = o.map(x=>x.v); S.vpUs = o.map(x=>x.u); S.vpOut = []; S.calHs = []; S.calH = null; } }
+          S.vpH = o.map(x=>x.v); S.vpUs = o.map(x=>x.u); S.vpOut = []; S.calHs = []; S.calH = null; S.calT = null; } }
       continue; }
     if (S.vpOut && S.vpOut.length) S.vpOut.shift();                    // good samples slowly forget old outliers
     S.vpH.push(v); if (S.vpH.length > 60) S.vpH.shift();
@@ -425,14 +431,16 @@ function calibrate(lanes, cam, now){
     const vp = median(S.vpH), p = Math.atan((cam.vh/2 - vp)/cam.f);
     S.vpPitch = p;
     if (!S.tiltOk) S.pitch = S.pitch + (p - S.pitch)*0.3;          // no tilt sensor (videos): use the horizon point
-    // your own lane = the nearest line on each side (smallest slope in the picture)
-    // ...among well-supported lines only: short ghost streaks near the middle (reflections) would make the lane look narrow
-    const strong = side => { const m = Math.max(...side.map(l=>l.n)); return side.filter(l => l.n >= m*0.5 && l.span >= cam.vh*0.1); };
-    const sl = strong(left), sr = strong(right); if (!sl.length || !sr.length) return;
-    const el = sl.reduce((a,b)=> Math.abs(b.B) < Math.abs(a.B) ? b : a), er = sr.reduce((a,b)=> b.B < a.B ? b : a);
-    const h = LANE_W*Math.cos(p)/(er.B - el.B);
-    if (h > 0.6 && h < 5){ S.calHs.push(h); if (S.calHs.length > 80) S.calHs.shift(); }
-    if (S.calHs.length >= 15) S.calH = median(S.calHs);
+    // height: every line found goes into a memory of the last frames; the lines that stay put are the lane lines.
+    // The height that puts those a lane apart, with your lane between them and nothing inside it, wins
+    // (CALIB.height). Picking "the nearest line each side" instead let reflections pass for lane lines: 2.2 m for a 1.2 m mount.
+    const vpt = {u: V.vpU != null ? V.vpU : cam.vw/2, v: vp};
+    S.calT = S.calT || CALIB.tracker(); S.calT.add(lines, vpt, cam);
+    S.calN = (S.calN || 0) + 1;
+    if (S.calT.size() >= 10 && S.calN % 5 === 0){
+      const est = CALIB.height(S.calT.lines(vpt), vpt, p, cam, set.hs.car || 1.25);
+      if (est){ S.calHs.push(est.h); if (S.calHs.length > 40) S.calHs.shift(); }
+      if (S.calHs.length >= 4) S.calH = median(S.calHs); }
   }
 }
 function baseNow(){
@@ -452,7 +460,10 @@ async function loop(){
   const cam = camModel(), pose = poseNow(), base = baseNow(), canMap = !!S.fix;
   const doDet = set.useDet && V.detOk && (S.iter++ % mode().det === 0);
   try {
-    const detP = doDet ? (async()=>{ const t0=performance.now(); const d = await V.detect(video); S.detMs=performance.now()-t0; return d; })() : null;
+    const detP = doDet ? (async()=>{ const t0=performance.now(); const hv = V.horizonV(cam, pose), dash = V.dashV > 0 ? V.dashV : cam.vh;
+      // the road band finds far cars ~2.6x as often (Dec 18 frames); every third pass still looks at the whole picture
+      const band = set.mode === 'car' && (S.detN = (S.detN || 0) + 1) % 3 ? {y0: hv - cam.vh*0.12, y1: Math.min(cam.vh, dash + cam.vh*0.04)} : null;
+      const d = await V.detect(video, band); S.detMs=performance.now()-t0; return d; })() : null;
     // glare map: blown-out patches always; stuck windshield reflections only behind glass while moving
     const moving = set.mode!=='walk' && (S.source==='video' || (S.speed||0) > 2);
     V.findGlare(video, cam, pose, moving);
@@ -644,7 +655,8 @@ function integrate(r, cam, pose, base, canMap){
     for (let y=1; y<MH; y+=2) for (let x=(y>>1)&1; x<MW; x+=2){
       const c = V.CLASSES[lab[y*MW+x]]; if (!c || c.kind!=='ground') continue;
       if (V.inGlare((x+0.5)*sx, (y+0.5)*sy, cam)) continue;
-      const gp = V.toGround((x+0.5)*sx, (y+0.5)*sy, cam, pose, c.g === 'sidewalk' || (set.mode==='walk' && c.g==='road') ? maxS : maxG);   // walking: the road beside you is 5-20 m off if (!gp) continue;
+      const gp = V.toGround((x+0.5)*sx, (y+0.5)*sy, cam, pose, c.g === 'sidewalk' || (set.mode==='walk' && c.g==='road') ? maxS : maxG);   // walking: the road beside you is 5-20 m off
+      if (!gp) continue;
       // from a car, shiny asphalt (and the hood's reflection) looks like "water" to the AI: near the car it's road
       if (set.mode==='car' && gp.fwd < 4) continue;              // the hood hides the first few metres: anything "there" is the car itself
       let g = c.g; if (set.mode!=='walk' && g==='water' && gp.dist < 20) g = 'road';
@@ -1100,7 +1112,9 @@ const REC = (() => {
     const ll = W.origin ? W.toLatLon(base.e, base.n) : null, r = S.seg;
     R.frames.push({ t: now - R.t0, mode:set.mode, side:set.mode==='side'?set.side:undefined, source:S.source, videoTime: S.source==='video'? +video.currentTime.toFixed(2) : undefined,
       img: shot(), video:[cam.vw, cam.vh], focal_px:Math.round(cam.f),
-      pose:{height_m:pose.h, pitch_deg:+(pose.pitch/D2R).toFixed(1), roll_deg:+(pose.roll/D2R).toFixed(1), tiltSensor:S.tiltOk},
+      pose:{height_m:pose.h, pitch_deg:+(pose.pitch/D2R).toFixed(1), roll_deg:+(pose.roll/D2R).toFixed(1), tiltSensor:S.tiltOk,
+        sensor_pitch_deg:+(S.pitch/D2R).toFixed(1), horizon_pitch_deg: S.vpPitch != null ? +(S.vpPitch/D2R).toFixed(1) : null,
+        yaw_deg: V.vpU != null && cam ? +(Math.atan((V.vpU - cam.vw/2)/cam.f)/D2R).toFixed(1) : null},
       pos:{e:+base.e.toFixed(2), n:+base.n.toFixed(2), heading_deg:Math.round(((base.hd/D2R)%360+360)%360), lat:ll&&+ll.lat.toFixed(7), lon:ll&&+ll.lon.toFixed(7), gpsAcc:S.fix?.acc??null, speed:S.speed},
       night:{on:V.night.on, lum:Math.round(V.night.lum), gain:+V.night.gain.toFixed(2)},
       timing:{scene_ms:Math.round(S.segMs), objects_ms:Math.round(S.detMs), backend:V.backend||'?'},
