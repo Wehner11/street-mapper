@@ -460,6 +460,15 @@ const ROAD = new Set([0]);   // Cityscapes road
 // Cars/people always rule paint out. Upright things (trees, poles, houses) only by day: at night the AI often
 // calls the whole dark road "building", and the paint checks (continuity, perspective, parallel lines) are enough.
 const NOT_ROAD = k => !!k && ((k.kind==='veh' && !V.vehFlood) || (k.kind==='obj' && !V.night.on));
+// How yellow is a colour: how far blue falls below red+green, as a share of their brightness (grey/white ~0,
+// yellow paint ~0.35-0.6). Paint is judged against the asphalt right beside it, so a light that tints everything
+// (orange streetlights, sunset, headlights) tints both and cancels out.
+const yScore = (r, g, b) => { const m = (r + g)/2; return m < 12 || r < g*0.6 || g < r*0.55 ? 0 : (m - b)/m; };
+const pix = (d, LW, y, x) => { const q = (y*LW + x)*4; return [d[q], d[q+1], d[q+2]]; };
+const yRel = (d, LW, y, x0, x1, k, r, g, b) => {   // stripe colour r,g,b over x0..x1; asphalt k px to each side
+  const a = pix(d, LW, y, Math.max(0, x0 - k)), c = pix(d, LW, y, Math.min(LW-1, x1 + k));
+  return yScore(r, g, b) - (yScore(a[0], a[1], a[2]) + yScore(c[0], c[1], c[2]))/2; };
+const isYel = (yr, r, g, b) => yr > 0.12 && Math.max(r, g) > 20;
 V.lanes = (src, seg, cam, pose, maxD=30) => {
   const LH = Math.round(LW*cam.vh/cam.vw); if (lc.width!==LW||lc.height!==LH){ lc.width=LW; lc.height=LH; }
   lg2.drawImage(src, 0, 0, LW, LH);
@@ -499,7 +508,8 @@ V.lanes = (src, seg, cam, pose, maxD=30) => {
           if (ok){
             const r = cr/run, gg = cg/run, b = cb/run;   // the stripe's average colour
             const gp = V.toGround(u, v, cam, pose, maxD);
-            if (gp) row.push({x:xc, y, u, v, gp, yellow: b < Math.min(r, gg)*0.72 && Math.max(r, gg) > 20 && r > gg*0.7 && gg > r*(Math.max(r, gg) > 110 ? 0.75 : 0.6), k, ri: rows.length, con: con/run, c: [r|0, gg|0, b|0]});
+            const yr = yRel(d, LW, y, x - run, x - 1, k, r, gg, b);
+            if (gp) row.push({x:xc, y, u, v, gp, yr, yellow: isYel(yr, r, gg, b), k, ri: rows.length, con: con/run, c: [r|0, gg|0, b|0]});
           }
         }
       }
@@ -518,7 +528,8 @@ V.lanes = (src, seg, cam, pose, maxD=30) => {
             const gp = V.toGround(u, v, cam, pose, maxD);
             if (gp){ let r=0, gg=0, b=0, n=0; for (let xx=Math.max(0,x0); xx<x0+run; xx++){ const q=(y*LW+xx)*4; r+=d[q]; gg+=d[q+1]; b+=d[q+2]; n++; } r/=n; gg/=n; b/=n;
               const bg = Math.max(Y[Math.max(0, x0-4)], Y[Math.min(LW-1, x0+run+3)]);
-              row.push({x:xc, y, u, v, gp, ai:true, yellow: b < Math.min(r, gg)*0.72 && Math.max(r, gg) > 20 && r > gg*0.7 && gg > r*(Math.max(r, gg) > 110 ? 0.75 : 0.6), k: Math.max(2, run), ri: rows.length, con: Math.max(4, Y[xc]-bg), c: [r|0, gg|0, b|0]}); } }
+              const yr = yRel(d, LW, y, x0, x0 + run - 1, 4, r, gg, b);
+              row.push({x:xc, y, u, v, gp, ai:true, yr, yellow: isYel(yr, r, gg, b), k: Math.max(2, run), ri: rows.length, con: Math.max(4, Y[xc]-bg), c: [r|0, gg|0, b|0]}); } }
           run = 0; }
       }
     }
@@ -582,7 +593,7 @@ V.lanes = (src, seg, cam, pose, maxD=30) => {
 
 // Group stripe points into lane lines (in ground metres: right of camera vs. ahead),
 // fit each with right = a + b·ahead + c·ahead², and smooth them over time so they don't flicker.
-let prevLanes = [], prevT = 0;
+let prevLanes = [], prevT = 0, prevHd = null, prevMt = null;
 V.fitLanes = (dots, now=performance.now(), cam=null, pose=null) => {
   // smoothing is by time, not by update count, so running faster doesn't make lines jumpier
   const dt = Math.min(0.5, Math.max(0.005, (now - (prevT||now-140))/1000)); prevT = now;
@@ -626,7 +637,8 @@ V.fitLanes = (dots, now=performance.now(), cam=null, pose=null) => {
         pf = q.gp.fwd; pr = q.ri;
       }
       paint.push([s0, pf]);
-      const yellow = pts.filter(p=>p.yellow).length > pts.length*0.4;
+      const yrs = pts.map(p => p.yr || 0).sort((a,b)=>a-b), yv = yrs[yrs.length>>1];
+      const yellow = yv > (fit[0] < 0 ? 0.08 : 0.25) && pts.filter(p=>p.yellow).length > pts.length*0.3;
       // A double yellow is two stripes 10-30 cm apart. Rows close enough to split them show two dots side by side;
       // which stripe is broken (a passing zone) shows as one side having far fewer rows with paint.
       let dbl = null;
@@ -661,7 +673,7 @@ V.fitLanes = (dots, now=performance.now(), cam=null, pose=null) => {
       // decide: coverage when there's enough of the line in view, the gap test otherwise
       const dashNow = cov != null ? (cov < 0.72 ? 1 : 0) : (gaps>=1 ? 1 : 0);
       const cons = pts.map(p=>p.con||0).sort((a,b)=>a-b), con = cons[cons.length>>1];
-      fresh.push({a:fit[0] + (dbl ? dbl.mid : 0), b:fit[1], c:fit[2]||0, f0, f1, n:pts.length, yellow, dashNow: dbl ? 0 : dashNow, cov, paint, pts, con, dblNow: dbl});
+      fresh.push({a:fit[0] + (dbl ? dbl.mid : 0), b:fit[1], c:fit[2]||0, f0, f1, n:pts.length, yellow, yv, dashNow: dbl ? 0 : dashNow, cov, paint, pts, con, dblNow: dbl});
     }
   }
   // 3a. every lane line points at the road's vanishing point; a windshield pillar edge or a wiper doesn't
@@ -694,6 +706,17 @@ V.fitLanes = (dots, now=performance.now(), cam=null, pose=null) => {
     for (let i=fresh.length-1;i>=0;i--){ const L = fresh[i]; if (L.f1 - L.f0 > 10) continue;
       for (let j=0;j+1<longL.length;j++){ const l=longL[j], r=longL[j+1];
         if (r.a - l.a < 5 && L.a > l.a + 0.6 && L.a < r.a - 0.6){ fresh.splice(i,1); DROP.inner++; break; } } } }
+  // 4a. LANE KEEPER, predict: move last frame's lines by how far the car drove and turned since, so they are matched
+  //     (and carried) where they should be now. In the car's frame a line is right = a + b*fwd + c*fwd^2; driving d
+  //     metres forward re-centres it at fwd+d, and turning right by dpsi swings it left by dpsi.
+  const Mo = V.motion || {}, wrapA = x => Math.atan2(Math.sin(x), Math.cos(x));
+  // motion is timed by the video's own clock when replaying (the video waits while frames are worked on)
+  const mdt = Mo.t != null && prevMt != null ? Math.max(0, Math.min(0.5, Mo.t - prevMt)) : 0; prevMt = Mo.t ?? prevMt;
+  const dRun = Math.max(0, Math.min(20, (Mo.v || 0)*mdt)), dPsi = mdt > 0 && Mo.hd != null && prevHd != null ? Math.max(-0.2, Math.min(0.2, wrapA(Mo.hd - prevHd))) : 0;
+  if (mdt > 0) prevHd = Mo.hd ?? prevHd;
+  if (dRun > 0 || dPsi){ for (const P of prevLanes){
+    P.a = P.a + P.b*dRun + P.c*dRun*dRun; P.b = P.b + 2*P.c*dRun - dPsi; P.f0 = Math.max(1, P.f0 - dRun); P.f1 = Math.max(P.f0 + 1, P.f1 - dRun);
+    if (P.seen !== now) P.lostD = (P.lostD || 0) + dRun; } }
   // 4. match to last frame's lines and blend; keep a line alive briefly if it's missed
   const next = [];
   for (const L of fresh){
@@ -702,10 +725,15 @@ V.fitLanes = (dots, now=performance.now(), cam=null, pose=null) => {
       // dashed-ness is voted over time so it doesn't flicker (a car hiding a solid line for a moment doesn't flip it)
       const ds = (P.ds ?? 0.5)*(1-kDash) + L.dashNow*kDash;
       next.push({...L, a:P.a+(L.a-P.a)*w, b:P.b+(L.b-P.b)*w, c:P.c+(L.c-P.c)*w, f0:Math.min(L.f0, P.f0+0.5), f1:P.f1+(L.f1-P.f1)*w, seen:now, hits:Math.min(20,(P.hits||1)+1),
-        ds, dashed: P.dashed ? ds > 0.35 : ds > 0.65, yellow: L.yellow, ...dblVote(P, L, kDash)});
-    } else next.push({...L, seen:now, hits:1, ds: L.dashNow ? 0.8 : 0.2, dashed: !!L.dashNow && L.cov != null, ...dblVote(null, L, 1)});
+        ds, dashed: P.dashed ? ds > 0.35 : ds > 0.65, ...colVote(P, L, kDash), ...dblVote(P, L, kDash),
+        curbV: P.curbV, curb: P.curb, born: P.born ?? now, lostD: 0, coast: false, trusted: P.trusted || ((P.hits||1) + 1 >= 3 && now - (P.born ?? now) > 200)});
+    } else next.push({...L, seen:now, hits:1, born: now, lostD: 0, trusted: false, ds: L.dashNow ? 0.8 : 0.2, dashed: !!L.dashNow && L.cov != null, ...colVote(null, L, 1), ...dblVote(null, L, 1)});
   }
-  for (const P of prevLanes) if (!P.taken && now - P.seen < 1400) next.push({...P, hits:Math.max(1,P.hits-1)});
+  // 4b. LANE KEEPER, carry: a trusted line that isn't seen right now (a car over it, worn paint, a dashed gap)
+  //     keeps going on its predicted path for up to 40 m of driving (or 6 s stopped); an untrusted one for 0.6 s.
+  for (const P of prevLanes) if (!P.taken){
+    const keep = P.trusted ? (P.lostD || 0) < 40 && now - P.seen < 6000 : now - P.seen < 600;
+    if (keep) next.push({...P, coast: true, hits: P.trusted ? P.hits : Math.max(1, P.hits-1)}); }
   for (const L of next) delete L.taken;
   // one real line, two tracks: when the camera's height or tilt shifts, the same paint lands somewhere new and a
   // second track starts while the old one is still kept alive (Dec 18 drive: lines 0.7-0.9 m apart, 7 of 11
@@ -716,9 +744,29 @@ V.fitLanes = (dots, now=performance.now(), cam=null, pose=null) => {
   for (const L of next){ const at = f => L.a + L.b*f + L.c*f*f;
     if (kept.some(K => !!K.curb === !!L.curb && !!K.yellow === !!L.yellow && Math.abs((K.a + K.b*8 + K.c*64) - at(8)) < 1.5 && Math.abs((K.a + K.b*15 + K.c*225) - at(15)) < 1.8)){ DROP.dup = (DROP.dup||0) + 1; continue; }
     kept.push(L); }
-  prevLanes = kept.sort((a,b)=>a.a-b.a); if (V.laneStats) V.laneStats.lines = fresh.length;
-  return prevLanes;
+  kept.sort((a,b)=>a.a-b.a);
+  // 4c. LANE KEEPER, one set: lane lines are parallel, so every trusted line shares one road direction and bend
+  //     (weighted by how much of it was seen); each keeps its own sideways place. Straight, parallel lines.
+  { const T = kept.filter(L => L.trusted && !L.coast), w = L => (L.n||1)*Math.min(20, Math.max(1, L.f1 - L.f0));
+    if (T.length >= 2){ let sw = 0, sb = 0, scc = 0; for (const L of T){ const k = w(L); sw += k; sb += L.b*k; scc += L.c*k; }
+      const B = sb/sw, C = scc/sw; for (const L of kept) if (L.trusted){ L.b += (B - L.b)*0.5; L.c += (C - L.c)*0.5; } } }
+  // Yellow separates you from oncoming traffic (or marks a divided road's left edge), so: at most one yellow line
+  // (a double yellow counts as one) on the left, and only the most clearly yellow one; on the right only paint
+  // that is overwhelmingly yellow (it almost never is). Lines between you and the yellow line are white.
+  { const left = kept.filter(L => L.yellow && !L.curb && L.a < 0);
+    if (left.length > 1){ const best = left.reduce((x,y) => (y.yvS||0) > (x.yvS||0) ? y : x); for (const L of left) if (L !== best) L.yellow = false; }
+    const Y0 = kept.find(L => L.yellow && L.a < 0); if (Y0) for (const L of kept) if (L !== Y0 && L.a > Y0.a && L.a < 0 && L.yellow) L.yellow = false; }
+  prevLanes = kept; if (V.laneStats) V.laneStats.lines = fresh.length;
+  // 4d. LANE KEEPER, trust: only lines seen 3+ times are drawn and mapped (a one-frame ghost never shows)
+  return prevLanes.filter(L => L.trusted);
 };
+// Yellow or white is voted over time too, from the paint-vs-asphalt colour, with the side rule: lines on your left
+// turn yellow readily, lines on your right only when overwhelmingly yellow. Hysteresis stops flicker.
+function colVote(P, L, k){
+  const yvS = (P?.yvS ?? L.yv ?? 0)*(1-k) + (L.yv ?? 0)*k, left = L.a < 0;
+  const on = left ? 0.08 : 0.25, off = left ? 0.05 : 0.18;
+  return {yvS, yellow: !!(P?.yellow ? yvS > off : yvS > on)};
+}
 // Double yellow is voted over time like dashed-ness: a row or two of split paint shouldn't make it flicker.
 // Kinds: 'solid' both stripes solid (no passing), 'dashed-left'/'dashed-right' one broken stripe (passing allowed from that side).
 function dblVote(P, L, k){
@@ -728,7 +776,7 @@ function dblVote(P, L, k){
   const dbl = L.yellow && (P?.dbl ? dv > 0.3 : dv > 0.55);
   return {dv, sep, dl, dr, dbl, dblKind: !dbl ? null : dl > 0.6 ? 'dashed-left' : dr > 0.6 ? 'dashed-right' : 'solid'};
 }
-V.resetLanes = () => { prevLanes = []; };
+V.resetLanes = () => { prevLanes = []; prevHd = null; prevMt = null; };
 V.laneAt = (L, f) => L.a + L.b*f + L.c*f*f;
 function lsq(xs, ys, deg){
   const n = deg+1, A = Array.from({length:n}, ()=>new Float64Array(n+1));
