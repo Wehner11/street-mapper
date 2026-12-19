@@ -169,7 +169,10 @@ function paintGround(){
   }
   cctx.globalAlpha = 1;
   gctx.imageSmoothingEnabled = true; gctx.imageSmoothingQuality = 'high';
+  // grass, sidewalk and planting areas as soft-edged patches rather than half-metre squares
+  try { gctx.filter = 'blur(1.5px)'; } catch(e){}
   gctx.drawImage(ccan, 0, 0, px, px);
+  try { gctx.filter = 'none'; } catch(e){}
   // curb edges: sidewalk cells next to road get a grey concrete rim (a curb, not paint)
   gctx.globalAlpha = 1; gctx.fillStyle = '#9da29c';
   for (const [key,v] of W.cells){
@@ -362,6 +365,7 @@ function wrap(x, t, maxW){
 // A traffic light as it's actually built: on a pole at the corner, or hung over the lanes from a mast arm;
 // the number of lamps, stacked up or across, and which one was lit.
 const LAMP = {red: new THREE.MeshBasicMaterial({color:0xff3030}), yellow: new THREE.MeshBasicMaterial({color:0xffc21a}), green: new THREE.MeshBasicMaterial({color:0x20f080}), off: lam(0x262b28)};
+const LENS = {red: new THREE.MeshBasicMaterial({color:0xc23434}), yellow: new THREE.MeshBasicMaterial({color:0xc99a1c}), green: new THREE.MeshBasicMaterial({color:0x1fae6a})};
 function tlightModel(g, ob){
   const I = ob.info || {}, heads = I.heads || 3, vert = I.orient !== 'horizontal', up = Math.max(3, Math.min(8, ob.up || I.up || 5.5));
   const hw = 0.36, hl = heads*0.34;
@@ -369,8 +373,8 @@ function tlightModel(g, ob){
   g.add(housing);
   const order = ['red','yellow','green','green','green'];
   for (let i=0;i<heads;i++){
-    const col = order[i], on = ob.lit && (ob.lit === col) && (i < 3 || ob.lit==='green');
-    const s = new THREE.Mesh(new THREE.SphereGeometry(0.12, 12, 8), on ? LAMP[col] : LAMP.off);
+    // drawn as built: every lens in its colour (which one happened to be lit when we drove by doesn't matter)
+    const s = new THREE.Mesh(new THREE.SphereGeometry(0.12, 12, 8), LENS[order[i]]);
     const off = (i - (heads-1)/2)*0.34;
     if (vert) s.position.set(0, up - off, -0.15); else s.position.set(off, up, -0.15);
     g.add(s);
@@ -481,7 +485,7 @@ function rebuildObjs(){
     if (ob.o === 'house') continue;                 // the map is about the road
     live.add(ob.id);
     const at = att.get(ob.id); ob.att = at || null;
-    const sig = [ob.share ? 'sh'+ob.share.arm.toFixed(1)+(ob.share.owner?'o':'') : '', at ? 'arm'+at.light+':'+at.e.toFixed(1)+','+at.n.toFixed(1) : '', ob.o, Math.round(ob.w||0), Math.round(ob.h||0), ob.cat||'', ob.label||'', ob.text||'', Math.round(ob.up||0), ob.mutcd||'', ob.shape||'', ob.lit||'', ob.info ? [ob.info.heads, ob.info.orient, ob.info.mount].join() : '', (ob.hd||0).toFixed(1), M.exag].join('|');
+    const sig = [ob.share ? 'sh'+ob.share.arm.toFixed(1)+(ob.share.owner?'o':'') : '', at ? 'arm'+at.light+':'+at.e.toFixed(1)+','+at.n.toFixed(1) : '', ob.o, Math.round(ob.w||0), Math.round(ob.h||0), ob.cat||'', ob.label||'', ob.text||'', Math.round(ob.up||0), ob.mutcd||'', ob.shape||'', ob.info ? [ob.info.heads, ob.info.orient, ob.info.mount].join() : '', (ob.hd||0).toFixed(1), M.exag].join('|');
     let c = cache.get(ob.id);
     if (!c || c.sig !== sig){
       if (c){ objGroup.remove(c.m); if (c.l) labelGroup.remove(c.l); }
