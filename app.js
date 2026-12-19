@@ -767,6 +767,8 @@ function integrate(r, cam, pose, base, canMap){
         S.signHeat[hk] += 1; if (S.signHeat[hk] > 10) continue; }
       if (set.mode!=='walk' && (b.y1+1)*sy > V.dashAt(cx*sx, cam) - 0.04*cam.vh) continue;   // sitting on the dash edge
       const K = V.signKind(P), d = cam.f*K.w/wpx; if (d<3 || d>(night ? Math.min(K.max, 60) : K.max)) continue;
+      // a sign that close stands 2 m+ up, above the camera: one well below the horizon is in the car (a phone screen)
+      if (d < 8 && cy*sy > V.horizonV(cam, pose) + 0.04*cam.vh) continue;
       gp = V.atDistance(cx*sx, cy*sy, d, cam, pose); label = K.label;
       if (gp.up < 0.3) continue;                                    // signs stand up off the road; this is on the road surface
       hd = base.hd + Math.PI;                                       // the sign faces you
@@ -852,6 +854,7 @@ function integrateSL(dets, cam, pose, base, canMap){
       if (P.lum < (night ? 28 : 40)) continue;
       if (night && P.red > 0.3 && P.white < 0.06) continue;                                         // glowing red, no letters: a tail light
       const K = V.signKind(P), d = cam.f*K.w/b.w; if (d < 3 || d > (night ? Math.min(K.max, 60) : K.max)) continue;
+      if (d < 8 && cy > hv + 0.04*cam.vh) continue;                                                  // close and low: in the car
       gp = V.atDistance(cx, cy, d, cam, pose); if (gp.up < 0.8) continue;                           // signs stand up off the road
       if (b.w >= 20) img = V.snap(video, b.x, b.y, b.w, b.h);
       label = K.label; extra = {r: Math.max(2, d*0.15), label}; w = K.w;
@@ -859,9 +862,17 @@ function integrateSL(dets, cam, pose, base, canMap){
     } else {
       if (b.s < 0.35) continue;
       if (cy > hv - 0.01*cam.vh) continue;                                                           // signals hang above the horizon
-      const d = cam.f*0.35/Math.max(4, Math.min(b.w, b.h)); if (d < 4 || d > 80) continue;
+      // distance: signal heads hang ~5.5 m up, so the angle above the horizon gives it steadily; the box size
+      // (night glow makes it look bigger, so nearer) only counts when the light is near the horizon
+      const ang = Math.atan((hv - cy)/cam.f), dS = cam.f*0.35/Math.max(4, Math.min(b.w, b.h));
+      const dH = ang > 0.025 ? (5.5 - pose.h)/Math.tan(ang) : null, d = dH ? Math.min(dH, 85) : dS; if (d < 4 || d > 85) continue;
       gp = V.atDistance(cx, cy, d, cam, pose); if (gp.up < 2.5) continue;
       const tl = V.lightInfo(video, b.x, b.y, b.w, b.h, gp);
+      // the lamp's colour isn't mapped, but a working signal always shows one lit lamp; streetlight heads
+      // (flat, white or sodium-orange) and lit windows don't. By day a signal has its dark housing.
+      const signalLit = tl.lit === 'red' || tl.lit === 'green' || tl.lit === 'yellow';
+      if (night ? !signalLit : !(tl.housing || signalLit)) continue;
+      if (b.w > 2.6*b.h && tl.lit !== 'red' && tl.lit !== 'green') continue;
       if (b.w >= 20) img = V.snap(video, b.x, b.y, b.w, b.h);
       w = 0.35; label = 'Traffic light'; extra = {r: Math.max(2, d*0.12), info: tl};
     }
