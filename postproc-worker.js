@@ -266,7 +266,19 @@ function trackDist(T, pts){
   const last = T.last; if (!last || !last.length) return 1e9;
   const s0 = last[0].s, ds = [];
   for (const p of pts){ const i = Math.round(p.s - s0); if (i < 0 || i >= last.length) continue; const q = last[i]; if (Math.abs(q.s - p.s) > 0.8) continue; ds.push(Math.hypot(q.e-p.e, q.n-p.n)); }
-  return ds.length >= 2 ? median(ds) : 1e9;
+  if (ds.length >= 2) return median(ds);
+  // no overlap (the line was missed for a few frames: far paint at night, a car over it). Paint runs parallel to
+  // the road and the car follows the road, so a line keeps its sideways offset from the car's route through
+  // bends: compare the two offsets, each measured from the route where that paint lies.
+  if (!pts.length || last.length < 2 || pts[0].s - last[last.length-1].s > 30) return 1e9;
+  const a = median(last.map(routeOff)), b = median(pts.map(routeOff));
+  return a == null || b == null ? 1e9 : Math.abs(a - b) + 0.004*(pts[0].s - last[last.length-1].s);
+}
+// sideways offset (m, right +) of a point from the route, using the car's pose where the route passes that point
+function routeOff(p){
+  const F = S.frames; if (!F.length) return null;
+  let lo = 0, hi = F.length-1; while (lo < hi){ const m = (lo + hi + 1) >> 1; if (F[m].pose.s <= p.s) lo = m; else hi = m - 1; }
+  const q = F[lo].pose; return (p.e - q.e)*Math.cos(q.hd) - (p.n - q.n)*Math.sin(q.hd);
 }
 function addFrame(tracks, F, pose){
   const obs = [];
@@ -307,13 +319,18 @@ function buildTrack(T, sigma, minObs, minLen){
   if (dashed){ let on = 0, tot = 0, flips = 0, prev = null;
     for (const p of out){ const sb = Math.floor(p.s), se = T.seen.get(sb)||0; if (!se){ prev = null; continue; } const v = (T.paint.get(sb)||0)/se >= 0.5; tot++; on += v; if (prev != null && v !== prev) flips++; prev = v; }
     measured = tot > 12 && on/tot > 0.15 && on/tot < 0.7 && flips >= tot/12; }
+  // one track seen on both sides of a gap (the tracker linked them): fill gaps up to 30 m in a straight run,
+  // marked as filled in; longer gaps split the line
   const segs = []; let cur = [];
-  for (const p of out){ if (cur.length && p.s - cur[cur.length-1].s > 5){ segs.push(cur); cur = []; } cur.push(p); }
+  for (const p of out){ const q = cur[cur.length-1];
+    if (q && p.s - q.s > 30){ segs.push(cur); cur = []; }
+    else if (q && p.s - q.s > 1.5) for (let s = q.s + 1; s < p.s - 0.5; s += 1){ const k = (s - q.s)/(p.s - q.s); cur.push({s, e: q.e + (p.e-q.e)*k, n: q.n + (p.n-q.n)*k, inf: true}); }
+    cur.push(p); }
   if (cur.length) segs.push(cur);
   const res = [];
   for (const sg of segs){ if (sg.length < minLen) continue;
     res.push({tid: T.id, pts: sg, dashed, yellow, curb, measured, double, ev: T.ev,
-      paint: sg.map(p => { if (!dashed) return 1; if (measured){ const sb = Math.floor(p.s), se = T.seen.get(sb)||0; if (se) return (T.paint.get(sb)||0)/se >= 0.5 ? 1 : 0; } return stylized(p.s); })}); }
+      paint: sg.map(p => { if (!dashed) return 1; if (p.inf) return stylized(p.s); if (measured){ const sb = Math.floor(p.s), se = T.seen.get(sb)||0; if (se) return (T.paint.get(sb)||0)/se >= 0.5 ? 1 : 0; } return stylized(p.s); })}); }
   return res;
 }
 // Two tracks that are really one painted line (lost for a moment, picked up again): merge them.

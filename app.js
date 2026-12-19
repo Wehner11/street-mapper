@@ -1190,11 +1190,18 @@ function renderCounts(force){
   const area = {}; for (const v of W.cells.values()){ const t=W.cellType(v); if(t) area[t]=(area[t]||0)+W.CELL*W.CELL; }
   const n = {}; for (const ob of W.real()) n[ob.o]=(n[ob.o]||0)+1;
   let len=0; for (let i=1;i<W.path.length;i++) len+=Math.hypot(W.path[i][0]-W.path[i-1][0], W.path[i][1]-W.path[i-1][1]);
-  let lw=0, ly=0; for (const v of W.lanes.values()){ const t=W.laneType(v); if(t==='white') lw++; else if(t==='yellow') ly++; }
+  // lane line length: measured along the mapped lines (painted stretches only); before any line exists, from the paint votes
+  let lw=0, ly=0, lc=0;
+  if (W.lines.length){ for (const L of W.lines){ const n = L.pts.length/2;
+      for (let i=1;i<n;i++){ const d = Math.hypot(L.pts[i*2]-L.pts[i*2-2], L.pts[i*2+1]-L.pts[i*2-1]); if (d > 6) continue;
+        if (L.curb) lc += d; else if (!L.paint || !L.paint.length || L.paint[i]) { if (L.yellow) ly += d; else lw += d; } } }
+    lw /= W.LANE*2; ly /= W.LANE*2; }
+  else for (const v of W.lanes.values()){ const t=W.laneType(v); if(t==='white') lw++; else if(t==='yellow') ly++; }
   const meds = W.medians, total = Object.values(n).reduce((a,b)=>a+b,0);
   $('sumTxt').textContent = `${len>=1000?(len/1000).toFixed(2)+' km':Math.round(len)+' m'} · ${total} objects`;
   const rows = [['h','Ground']].concat(W.GTYPES.filter(t=>area[t]).map(t=>[W.GNAME[t], fmtArea(area[t])]))
     .concat(lw||ly ? [['Lane lines', `${Math.round(lw*W.LANE*2)} m white · ${Math.round(ly*W.LANE*2)} m yellow`]] : [])
+    .concat(lc ? [['Curbs', `${Math.round(lc)} m`]] : [])
     .concat(meds.length ? [['h','Medians']].concat(meds.slice(0,6).map(m=>[(m.round?'Circle island':'Median')+` · ${Math.round(m.area)} m²`, m.fills.join(' + ')+(m.trees?` · ${m.trees} trees`:'')])) : [])
     .concat([['h','Objects']]).concat(Object.keys(W.OBJ).filter(k=>n[k]).map(k=>[W.OBJ[k].name, n[k]]))
     .concat([['Topography', S.source==='video' ? 'off for videos' : {on:'loaded', off:'unavailable here', loading:W.origin?'loading':'after GPS'}[W.demStatus()]]]);
