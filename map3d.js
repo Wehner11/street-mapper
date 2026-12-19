@@ -243,7 +243,7 @@ function rebuildRoad(){
   if (!W.lines.length) return;
   // line points by 6 m bucket, each with its direction
   const G = new Map(), B = 6, bk = (e, n) => Math.floor(e/B) + ',' + Math.floor(n/B);
-  for (const L of W.lines){ if (L.guide) continue; const n = L.pts.length/2;
+  for (const L0 of W.lines){ if (L0.guide) continue; const L = {curb: L0.curb, pts: smoothPts(L0)}, n = L.pts.length/2;
     for (let i=0;i<n;i++){ const a = Math.max(0, i-1), b = Math.min(n-1, i+1), de = L.pts[b*2]-L.pts[a*2], dn = L.pts[b*2+1]-L.pts[a*2+1], l = Math.hypot(de, dn); if (!l) continue;
       const e = L.pts[i*2], nn = L.pts[i*2+1], k = bk(e, nn); let A = G.get(k); if (!A) G.set(k, A = []); A.push([e, nn, de/l, dn/l, L.curb ? 1 : 0]); } }
   const v = [], idx = [], ev = [];
@@ -546,6 +546,22 @@ function rebuildMedianLabels(){
 const LMAT = {};
 function lineMat(yellow, inf){ const k = (yellow?'y':'w') + (inf?'i':'o'); if (!LMAT[k]) LMAT[k] = new THREE.MeshBasicMaterial({color: yellow ? 0xffd23c : 0xffffff, transparent: true, opacity: inf ? 0.42 : 1, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4}); return LMAT[k]; }
 const CURBMAT = new THREE.MeshBasicMaterial({color: 0xaeb3ad, side: THREE.DoubleSide});   // curb: the road's concrete edge (no paint)
+// Lines as drawn: the tracked points wobble a few tens of centimetres from frame to frame; real paint doesn't.
+// Each stretch is smoothed along its length (Gaussian, ~3 m), which leaves real curves (30 m+ radius) alone.
+const smoothCache = new WeakMap();
+function smoothPts(L){
+  const c = smoothCache.get(L); if (c && c.src === L.pts) return c.pts;
+  const n = L.pts.length/2, out = new Float32Array(L.pts.length), s = new Float32Array(n);
+  for (let i=1;i<n;i++){ const d = Math.hypot(L.pts[i*2]-L.pts[i*2-2], L.pts[i*2+1]-L.pts[i*2-1]); s[i] = s[i-1] + (d > 6 ? 1e4 : d); }   // a gap breaks the smoothing
+  const SIG = 3;
+  for (let i=0;i<n;i++){ let se = 0, sn = 0, sw = 0;
+    for (let j=i; j>=0 && s[i]-s[j] < SIG*2.5; j--){ const w = Math.exp(-((s[i]-s[j])**2)/(2*SIG*SIG)); se += L.pts[j*2]*w; sn += L.pts[j*2+1]*w; sw += w; }
+    for (let j=i+1; j<n && s[j]-s[i] < SIG*2.5; j++){ const w = Math.exp(-((s[j]-s[i])**2)/(2*SIG*SIG)); se += L.pts[j*2]*w; sn += L.pts[j*2+1]*w; sw += w; }
+    out[i*2] = se/sw; out[i*2+1] = sn/sw; }
+  // keep the ends where they were seen (smoothing pulls a line's ends inward)
+  if (n > 1){ out[0] = L.pts[0]; out[1] = L.pts[1]; out[n*2-2] = L.pts[n*2-2]; out[n*2-1] = L.pts[n*2-1]; }
+  smoothCache.set(L, {src: L.pts, pts: out}); return out;
+}
 const CURBTOP = new THREE.MeshLambertMaterial({color: 0xb4b8bd, side: THREE.DoubleSide});
 function rebuildLines(){
   while (lineGroup.children.length){ const c = lineGroup.children.pop(); c.geometry.dispose(); }
@@ -559,8 +575,8 @@ function rebuildLines(){
     for (let i=0;i<P.length-1;i++){ const q = base + i*2; B.idx.push(q, q+1, q+2, q+1, q+3, q+2); }
   };
   const curbs = [];
-  for (const L of W.lines){
-    const n = L.pts.length/2;
+  for (const L0 of W.lines){
+    const L = {...L0, pts: smoothPts(L0)}, n = L.pts.length/2;
     if (L.curb){ // the curb itself: a 15 cm concrete edge, drawn whole (it is never "dashed")
       const P = []; for (let i=0;i<n;i++) if (M.inferred || !(L.inf && L.inf[i])) P.push(L.pts[i*2], L.pts[i*2+1]); else if (P.length >= 4){ curbs.push(P.slice()); P.length = 0; }
       if (P.length >= 4) curbs.push(P); continue; }
