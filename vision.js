@@ -89,23 +89,37 @@ function b64(s){ const bin=atob(s), out=new Uint8Array(bin.length); for(let i=0;
 
 // Background worker for the scene AI
 let wid = 0; const pend = new Map(), dpend = new Map();
+// Every ONNX model lives in one shared worker (ai-worker.js), so the engine is in memory once. Without a graphics
+// chip to run on, the slow ones (signs, reading) get a second worker, so the lane lines never wait for them.
+const HUB = {};
+const gpuP = (async () => { try { return !!(navigator.gpu && await navigator.gpu.requestAdapter()); } catch(e){ return false; } })();
+V.modelWorker = (base, kind) => {
+  const w = {onmessage: null, onerror: null, dead: false, q: [], real: null,
+    postMessage(m, tr){ if (w.dead) return; if (w.real) w.real.postMessage({kind, m, g: w.g}, tr || []); else w.q.push([m, tr]); },
+    terminate(){ w.dead = true; } };
+  gpuP.then(g => { const k = kind === 'op' ? 'op' : g || !(kind === 'sl' || kind === 'ocr') ? 'main' : 'slow';
+    let h = HUB[k]; if (!h){ h = HUB[k] = {w: new Worker(base + 'ai-worker.js'), kinds: {}};
+      h.w.onmessage = ev => { const t = h.kinds[ev.data.kind]; if (t && !t.dead && t.onmessage) t.onmessage({data: ev.data.m}); };
+      h.w.onerror = e => { for (const t of Object.values(h.kinds)) t.onerror && t.onerror(e); }; }
+    h.kinds[kind] = w; w.g = g; w.real = h.w; for (const [m, tr] of w.q) w.postMessage(m, tr); w.q = [];
+  }).catch(e => w.onerror && w.onerror(e));
+  return w;
+};
 function startWorker(base, buf){
   return new Promise((res, rej) => {
-    const w = new Worker(base+'seg-worker.js');
+    const w = V.modelWorker(base, 'seg');
     const to = setTimeout(()=>rej(new Error('worker timeout')), 60000);
     w.onmessage = (ev) => { const m = ev.data;
       if (m.type==='ready'){ clearTimeout(to); V.worker = w; V.backend = m.backend; res(); }
       else if (m.type==='result'){ pend.get(m.id)?.res(m); pend.delete(m.id); }
       else if (m.type==='error'){ if (m.id==null){ clearTimeout(to); rej(new Error(m.message)); } else { pend.get(m.id)?.rej(new Error(m.message)); pend.delete(m.id); } } };
     w.onerror = (e) => { clearTimeout(to); rej(e); };
-    w.postMessage({type:'init', base, buf}, [buf]);
+    w.postMessage({type:'init', base, buf, ver: V.MODEL_VER}, [buf]);
   });
 }
 
 V.load = async (report) => {
   const base = new URL('.', location.href).href;
-  ort.env.wasm.wasmPaths = base+'lib/';
-  ort.env.wasm.numThreads = 1;
   let segB=0, wasmNote='';
   const say=()=>report(`Loading scene AI… ${(segB/1e6).toFixed(1)} of 4.4 MB${wasmNote}`, Math.min(0.6, segB/4.4e6*0.6));
   try {
@@ -115,6 +129,7 @@ V.load = async (report) => {
     wasmNote=' (starting engine)'; say();
     try { await startWorker(base, buf.slice(0)); }
     catch(e){ console.warn('worker failed, using main thread', e); V.worker = null;
+      if (typeof ort === 'undefined') await loadScript(base+'lib/ort.wasm.min.js'); ort.env.wasm.wasmPaths = base+'lib/'; ort.env.wasm.numThreads = 1;
       V.seg = await ort.InferenceSession.create(buf, {executionProviders:['wasm'], graphOptimizationLevel:'all'});
       V.segIn = V.seg.inputNames[0]; V.backend = 'cpu'; }
     V.segOk = true;
@@ -133,6 +148,7 @@ V.load = async (report) => {
       w.postMessage({type:'init', base});
     });
     if (V.detWorker){ V.detOk = true; report(V.segOk ? 'AI ready' : 'Scene AI unavailable'); return; }
+    if (typeof tf === 'undefined'){ await loadScript(base+'lib/tf.min.js'); await loadScript(base+'lib/coco-ssd.min.js'); }   // only when the worker can't run it
     try { await tf.setBackend('webgl'); } catch(e){ await tf.setBackend('cpu'); }
     await tf.ready();
     const url = base+'models/det/model.json';
@@ -164,7 +180,7 @@ V.loadLane = async (base) => {
   try {
     const buf = await (await cachedFetch(base+'models/lane/twinlite.onnx')).arrayBuffer();
     V.laneWorker = await new Promise((res, rej) => {
-      const w = new Worker(base+'lane-worker.js'); const to = setTimeout(()=>rej(new Error('lane worker timeout')), 90000);
+      const w = V.modelWorker(base, 'lane'); const to = setTimeout(()=>rej(new Error('lane worker timeout')), 90000);
       w.onmessage = ev => { const m = ev.data;
         if (m.type==='ready'){ clearTimeout(to); V.laneBackend = m.backend; res(w); }
         else if (m.type==='result'){ lpend.get(m.id)?.res(m); lpend.delete(m.id); }
@@ -206,7 +222,7 @@ let eid = 0; const epend = new Map();
 const ecv = document.createElement('canvas'); ecv.width = 640; ecv.height = 320; const ecx = ecv.getContext('2d', {willReadFrequently:true});
 V.egoAI = null; V.egoOk = false; V.egoBytes = 0;
 V.loadEgo = (base) => new Promise((res) => {
-  let w; try { w = new Worker(base+'ego-worker.js'); } catch(e){ return res(false); }
+  let w; try { w = V.modelWorker(base, 'ego'); } catch(e){ return res(false); }
   const to = setTimeout(()=>{ w.terminate(); res(false); }, 300000);
   w.onmessage = ev => { const m = ev.data;
     if (m.type==='progress') V.egoBytes = m.n;
@@ -230,7 +246,7 @@ let sid = 0; const spend = new Map();
 const scv = document.createElement('canvas'); scv.width = 640; scv.height = 640; const scx = scv.getContext('2d', {willReadFrequently:true});
 V.slAI = null; V.slOk = false; V.slBytes = 0;
 V.loadSL = (base) => new Promise((res) => {
-  let w; try { w = new Worker(base+'sl-worker.js'); } catch(e){ return res(false); }
+  let w; try { w = V.modelWorker(base, 'sl'); } catch(e){ return res(false); }
   const to = setTimeout(()=>{ w.terminate(); res(false); }, 300000);
   w.onmessage = ev => { const m = ev.data;
     if (m.type==='progress') V.slBytes = m.n;
@@ -272,7 +288,7 @@ let oid = 0; const opend = new Map();
 const ocv = document.createElement('canvas'); const ocx = ocv.getContext('2d', {willReadFrequently:true});
 V.opAI = null; V.opOk = false;
 V.loadOp = (base) => new Promise((res) => {
-  let w; try { w = new Worker(base+'op-worker.js'); } catch(e){ return res(false); }
+  let w; try { w = V.modelWorker(base, 'op'); } catch(e){ return res(false); }
   const to = setTimeout(()=>{ w.terminate(); res(false); }, 300000);
   w.onmessage = ev => { const m = ev.data;
     if (m.type==='ready'){ clearTimeout(to); V.opWorker = w; V.opBackend = m.backend; V.opOk = true; res(true); }

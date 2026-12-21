@@ -15,7 +15,7 @@ const SR = (() => {
       try {
         const root = new URL('.', location.href).href, get = u => fetch(root + u).then(r => { if (!r.ok) throw new Error(u); return r; });
         const [det, rec, dict] = await Promise.all([get('models/ocr/det.onnx').then(r => r.arrayBuffer()), get('models/ocr/rec.onnx').then(r => r.arrayBuffer()), get('models/ocr/dict.json').then(r => r.json())]);
-        const w = new Worker(root + 'ocr-worker.js');
+        const w = Vision.modelWorker(root, 'ocr');
         await new Promise((res, rej) => {
           w.onmessage = ev => { const m = ev.data;
             if (m.type === 'ready') res(); else if (m.type === 'error' && m.id === undefined) rej(new Error(m.message));

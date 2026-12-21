@@ -1340,14 +1340,13 @@ requestAnimationFrame(draw);
   addEventListener('pageshow', () => { G.live = (V.egoOk ? ['ego'] : []).concat(V.slOk ? ['sl'] : []).concat(V.opOk ? ['op'] : []); saveG(); });
   const want = k => !G.skip.includes(k) && !(k === 'op' && phone);         // openpilot: only on computers (the post-processing server)
   const load = async (k, f) => { if (!want(k)) return false; G.live.push(k); saveG(); return f(base); };
-  const laneP = V.loadLane(base);
   await V.load((t, f) => { if (booted) return; $('load').textContent = f!=null ? 'Getting ready…' : t; if (f!=null) $('loadBar').style.width = Math.round(f*100)+'%'; });
   booted = true;
   $('loadBar').style.width = '100%';
   $('loadBarBox').classList.add('done');
   $('load').textContent = V.segOk ? 'Ready.' : 'The AI could not load on this phone: ' + (V.segErr||'unknown error') + '. Reload the page to try again.';
   $('go').disabled = !V.segOk;
-  await laneP;
+  await V.loadLane(base);        // after the scene AI: they share one engine, and Start needs the scene AI first
   await load('sl', V.loadSL);    // signs and traffic lights (24 MB file, ~250 MB in use)
   await load('ego', V.loadEgo);  // the big lane model (~500-700 MB in use)
   await load('op', V.loadOp);    // openpilot (~500 MB in use)
