@@ -173,13 +173,13 @@ let bar = null;
 function ui(){
   if (bar) return bar;
   bar = document.createElement('div');
-  bar.style.cssText = 'position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:60;background:rgba(5,13,9,.92);color:#e8f3ec;font:600 13px Archivo,system-ui,sans-serif;padding:10px 14px;border-radius:12px;min-width:240px;box-shadow:0 6px 24px rgba(0,0,0,.5);display:none';
-  bar.innerHTML = '<div id="ppMsg">Improving map…</div><div style="height:6px;background:#1b2a22;border-radius:3px;margin-top:8px;overflow:hidden"><div id="ppBar" style="height:100%;width:0;background:#5fe3ee"></div></div>';
+  bar.id = 'ppBox'; bar.className = 'glass'; bar.style.display = 'none';
+  bar.innerHTML = '<div id="ppMsg">Cleaning up the map…</div><div class="bar"><i id="ppBar"></i></div>';
   document.body.appendChild(bar); return bar;
 }
 function progress(f, msg){
   const b = ui(); b.style.display = 'block';
-  b.querySelector('#ppMsg').textContent = msg || 'Improving map…'; b.querySelector('#ppBar').style.width = Math.round(Math.max(0, Math.min(1, f))*100) + '%';
+  b.querySelector('#ppMsg').textContent = (msg || 'Cleaning up the map…').replace('Improving map', 'Cleaning up the map'); b.querySelector('#ppBar').style.width = Math.round(Math.max(0, Math.min(1, f))*100) + '%';
   P.progressF = f; P.progressMsg = msg;
 }
 P.improve = async () => {
@@ -224,7 +224,7 @@ P.improve = async () => {
     try { W.findDividers(); } catch(e){ console.warn('dividers', e); }
     await W.save();
     P.improved = {ms: Math.round(performance.now()-t0), ...(r && r.stats || {})};
-    progress(1, 'Map improved'); setTimeout(() => { if (bar) bar.style.display = 'none'; }, 2500);
+    progress(1, 'Map cleaned up'); setTimeout(() => { if (bar) bar.style.display = 'none'; }, 2500);
     return P.improved;
   } finally { P.improving = false; }
 };
@@ -234,9 +234,8 @@ P.end = () => { if (P.on && P.auto && worker && P.stats.sent > 3) setTimeout(() 
 // "Improve map" button under the map's counts (also runs by itself when a drive ends)
 function addButton(){
   const panel = document.getElementById('panel'); if (!panel || document.getElementById('ppGo')) return;
-  const b = document.createElement('button'); b.id = 'ppGo'; b.type = 'button'; b.textContent = 'Improve map';
-  b.style.cssText = 'margin:8px 0 2px;width:100%;padding:8px 10px;border-radius:10px;border:1px solid rgba(95,227,238,.5);background:rgba(95,227,238,.12);color:#e8f3ec;font:600 13px Archivo,system-ui,sans-serif';
-  b.onclick = (e) => { e.preventDefault(); if (P.improving) return; startWorker(); if (!P.stats.sent){ progress(1, 'Drive or map a video first: the detailed pass works on a drive.'); setTimeout(() => { if (bar) bar.style.display = 'none'; }, 2500); return; } P.improve(); };
+  const b = document.createElement('button'); b.id = 'ppGo'; b.type = 'button'; b.textContent = 'Clean up the map';
+  b.onclick = (e) => { e.preventDefault(); if (P.improving) return; startWorker(); if (!P.stats.sent){ progress(1, 'This works right after a drive.'); setTimeout(() => { if (bar) bar.style.display = 'none'; }, 2500); return; } P.improve(); };
   panel.appendChild(b);
 }
 if (document.readyState === 'loading') addEventListener('DOMContentLoaded', addButton); else addButton();

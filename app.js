@@ -12,20 +12,17 @@ const ICON = {
 };
 const MODES = {
   walk: {name:'Walking', h:1.35, maxG:16, maxO:30, lanes:true, det:2,
-    tip:'Hold the phone upright at chest height, pointed along the sidewalk, and press Start mapping.',
-    card:'Phone at chest height, pointed along the sidewalk. Best detail: sidewalks, mailboxes, trees, house shapes.',
+    card:'Held at chest height, facing ahead',
     art:'<svg viewBox="0 0 84 60"><circle cx="30" cy="12" r="5"/><path d="M30 17v18l-6 18M30 35l6 18M30 22l12 4"/><rect x="42" y="20" width="6" height="11" rx="1.5"/><path d="M50 26h28" stroke-dasharray="3 3"/></svg>'},
   car: {name:'Car', h:1.25, maxG:30, maxO:45, lanes:true, det:3,
-    tip:'Mount the phone on the windshield, camera facing the road, and press Start mapping before you drive.',
-    card:'Windshield mount, back camera facing the road. Lane lines, signs, highway markers, medians.',
+    card:'On the windshield, facing the road',
     art:'<svg viewBox="0 0 84 60"><path d="M6 44h72M10 44v-9l9-15h38l12 15v9"/><path d="M22 22l-6 13h22V22Z"/><rect x="40" y="23" width="5" height="9" rx="1"/><path d="M46 28h34" stroke-dasharray="3 3"/></svg>'},
   side: {name:'Side window', h:1.2, maxG:14, maxO:35, lanes:false, det:3,
-    tip:'Point the back camera out the side window, roughly level, close to the glass, and press Start mapping.',
-    card:'Back camera out a side window, roughly level. Less detail, but catches sidewalks, houses, trees, mailboxes and signs beside the road.',
+    card:'Facing out a side window',
     art:'<svg viewBox="0 0 84 60"><rect x="8" y="10" width="44" height="34" rx="6"/><path d="M8 27h44"/><rect x="38" y="20" width="6" height="11" rx="1.5"/><path d="M44 26h36" stroke-dasharray="3 3"/></svg>'},
 };
 
-const set = { mode:'walk', side:'left', hs:{walk:1.35, car:1.25, side:1.2}, dash:0, fov:66, tilt:18, exag:2, night:'auto', showSeg:false, showGrid:false, showLeg:false, debugOv:false, useDet:true };
+const set = { mode:'car', side:'left', hs:{walk:1.35, car:1.25, side:1.2}, dash:0, fov:66, tilt:18, exag:2, night:'auto', showSeg:false, showGrid:false, showLeg:false, debugOv:false, useDet:true };
 try { const s = JSON.parse(localStorage.getItem('sm-settings')||'{}'); Object.assign(set, s, {hs:Object.assign(set.hs, s.hs||{})}); } catch(e){}
 // one setting for all the AI debug drawing (scene colours, grid, glare/dash shading, lane fill); off = clean camera feed
 set.showSeg = set.showGrid = set.showLeg = !!set.debugOv;
@@ -55,10 +52,12 @@ const fmtArea = m2 => m2>=1000 ? (m2/1000).toFixed(1)+'k m²' : Math.round(m2)+'
 const angDiff = (a,b) => Math.atan2(Math.sin(a-b), Math.cos(a-b));
 
 // ---------- views ----------
+// home = the start screen (how is the phone placed + Start); the floating header is hidden there
+const syncHome = () => document.body.classList.toggle('home', !$('camSec').hidden && !$('intro').hidden);
 function showTab(map){
   $('tabCam').setAttribute('aria-pressed', !map); $('tabMap').setAttribute('aria-pressed', map);
-  $('camSec').hidden = map; $('mapSec').hidden = !map; M3.visible = map;
-  if (map){ M3.resize(); renderCounts(true); }
+  $('camSec').hidden = map; $('mapSec').hidden = !map; M3.visible = map; syncHome();
+  if (map){ M3.resize(); status(); renderCounts(true); }
 }
 $('tabCam').onclick = () => showTab(false);
 $('tabMap').onclick = () => showTab(true);
@@ -73,28 +72,31 @@ $('legend').innerHTML = LEG.map(([n,c])=>`<span><i style="background:${c}"></i>$
 
 // ---------- mode picker ----------
 function renderModes(){
-  $('modes').innerHTML = Object.entries(MODES).map(([k,m])=>`<button type="button" class="mcard" data-m="${k}" aria-pressed="${set.mode===k}">${m.art}<div><b>${m.name}</b><span>${m.card}</span></div></button>`).join('');
-  $('sideRow').hidden = set.mode!=='side';
-  for (const b of $('sideSeg').children) b.setAttribute('aria-pressed', b.dataset.v===set.side);
+  const order = ['car', 'walk', 'side'];
+  for (const id of ['modes', 'homeModes'])
+    $(id).innerHTML = order.map(k => { const m = MODES[k]; return `<button type="button" class="mcard" data-m="${k}" aria-pressed="${set.mode===k}">${m.art}<div><b>${m.name}</b><span>${m.card}</span></div><i></i></button>`; }).join('');
+  $('sideRow').hidden = $('homeSide').hidden = set.mode!=='side';
+  for (const id of ['sideSeg', 'homeSide']) for (const b of $(id).children) b.setAttribute('aria-pressed', b.dataset.v===set.side);
 }
+const feet = m => { const i = Math.round(m*39.37); return `${Math.floor(i/12)} ft ${i%12} in`; };
 function applyMode(){
   $('modeIco').innerHTML = ICON[set.mode]; $('modeName').textContent = set.mode==='side' ? (set.side==='left'?'Left window':'Right window') : mode().name;
-  $('introTip').textContent = mode().tip; $('hMode').textContent = mode().name.toLowerCase();
-  $('camH').value = set.hs[set.mode]; $('hOut').textContent = (+set.hs[set.mode]).toFixed(2)+' m';
+  $('camH').value = set.hs[set.mode]; $('hOut').textContent = feet(+set.hs[set.mode]);
   M3.setMode(set.mode); renderModes();
 }
 $('modeBtn').onclick = () => { renderModes(); $('modeDlg').showModal(); };
-$('modes').onclick = e => { const b = e.target.closest('.mcard'); if (!b) return; set.mode = b.dataset.m; saveSet(); applyMode(); };
-$('sideSeg').onclick = e => { const v = e.target.dataset?.v; if (!v) return; set.side = v; saveSet(); applyMode(); };
+$('modes').onclick = $('homeModes').onclick = e => { const b = e.target.closest('.mcard'); if (!b) return; set.mode = b.dataset.m; saveSet(); applyMode(); };
+$('sideSeg').onclick = $('homeSide').onclick = e => { const v = e.target.dataset?.v; if (!v) return; set.side = v; saveSet(); applyMode(); };
+for (const d of document.querySelectorAll('dialog')) d.addEventListener('click', e => { if (e.target === d) d.close(); });   // tap outside closes a sheet
 
 // ---------- settings ----------
-const rng = [['dash','dash','dOut',v=>v? v+'%' : 'auto'],['fov','fov','fOut',v=>v+'°'],['tilt','tilt','tOut',v=>v+'°'],['exag','exag','xOut',v=>'×'+v]];
+const rng = [['dash','dash','dOut',v=>v? v+'%' : 'Auto'],['fov','fov','fOut',v=>v+'°'],['tilt','tilt','tOut',v=>v+'°'],['exag','exag','xOut',v=>'×'+v]];
 for (const [id,k,out,f] of rng){ const el=$(id); el.value=set[k]; $(out).textContent=f(+el.value);
   el.oninput = () => { set[k]=+el.value; $(out).textContent=f(set[k]); if(k==='exag') M3.setExag(set.exag); if(k==='tilt'&&!S.tiltOk) S.pitch=set.tilt*D2R; saveSet(); }; }
-$('camH').oninput = () => { set.hs[set.mode] = +$('camH').value; $('hOut').textContent = set.hs[set.mode].toFixed(2)+' m'; saveSet(); };
+$('camH').oninput = () => { set.hs[set.mode] = +$('camH').value; $('hOut').textContent = feet(set.hs[set.mode]); saveSet(); };
 if (set.recSound === undefined) set.recSound = true;
-for (const k of ['debugOv','useDet','recSound']){ $(k).checked=set[k]; $(k).onchange=()=>{ set[k]=$(k).checked; set.showSeg = set.showGrid = set.showLeg = !!set.debugOv; saveSet(); $('legend').hidden=!set.showLeg; }; }
-$('legend').hidden = !set.showLeg;
+for (const k of ['debugOv','useDet','recSound']){ $(k).checked=set[k]; $(k).onchange=()=>{ set[k]=$(k).checked; set.showSeg = set.showGrid = set.showLeg = !!set.debugOv; saveSet(); $('legend').hidden=!set.showLeg; $('hudBox').hidden=!set.debugOv; }; }
+$('legend').hidden = !set.showLeg; $('hudBox').hidden = !set.debugOv;
 function applyNight(){ V.night.force = set.night==='on' ? true : set.night==='off' ? false : null; for (const b of $('nightSeg').children) b.setAttribute('aria-pressed', b.dataset.v===set.night); }
 $('nightSeg').onclick = e => { const v = e.target.dataset?.v; if (!v) return; set.night = v; saveSet(); applyNight(); };
 $('set').onclick = () => $('dlg').showModal();
@@ -191,7 +193,7 @@ async function startLive(){
   try { if (typeof DeviceOrientationEvent!=='undefined' && DeviceOrientationEvent.requestPermission) await DeviceOrientationEvent.requestPermission(); } catch(e){}
   let stream;
   try { stream = await navigator.mediaDevices.getUserMedia({audio:false, video:{facingMode:{ideal:'environment'}, width:{ideal:1920}, height:{ideal:1080}, frameRate:{ideal:60}}}); }
-  catch(e){ say('The camera is blocked here. Open this app in your phone’s browser, or tap Video to map a recorded clip.', 6500); return false; }
+  catch(e){ say(e?.name==='NotAllowedError' ? 'The camera is blocked. Allow it in Settings, Apps, Safari, Camera, then reload this page.' : 'No camera available here. You can tap Use a video instead.', 6500); return false; }
   await swapMap('walk');
   S.source='live'; video.srcObject = stream; await video.play().catch(()=>{});
   S.track = stream.getVideoTracks()[0];
@@ -209,22 +211,23 @@ async function startLive(){
 }
 $('torch').onclick = async () => { S.torch = !S.torch; try { await S.track.applyConstraints({advanced:[{torch:S.torch}]}); $('torch').setAttribute('aria-pressed', S.torch); } catch(e){ say('The light can’t be turned on here'); } };
 function stopAll(){
-  S.running=false; DP.stop().then(() => { if (DP.log) $('dpNote').textContent = 'Drive saved on this phone. Tap Export drive pack to send it to Claude.'; });
+  S.running=false; DP.stop().then(() => { if (DP.log) $('dpNote').textContent = 'The drive is saved on this phone. Sharing it sends two files, the video and its sensor file.'; });
   if (video.srcObject){ video.srcObject.getTracks().forEach(t=>t.stop()); video.srcObject=null; }
   if (S.mic){ S.mic.getTracks().forEach(t=>t.stop()); S.mic = null; }
   if (S.source==='video') video.pause();
   if (S.watch!=null) navigator.geolocation.clearWatch(S.watch); S.watch=null;
   try{ S.wake?.release(); }catch(e){} S.wake=null; $('torch').hidden = true;
-  saveDash(); if (set.mode==='walk') walkRefresh(true); W.save(); if (set.mode==='car') Post.end(); $('goTxt').textContent='Start mapping'; $('go').classList.remove('on'); status();
+  saveDash(); if (set.mode==='walk') walkRefresh(true); W.save(); if (set.mode==='car') Post.end(); $('goTxt').textContent='Start'; $('go').classList.remove('on');
+  $('intro').hidden = false; showTab(true); status();   // the result is the map: go straight to it
 }
 $('go').onclick = async () => {
-  if (S.running){ stopAll(); say('Stopped. The map is saved on this phone.'); return; }
+  if (S.running){ stopAll(); say('Saved on this phone'); return; }
   $('go').disabled = true; const ok = await startLive(); $('go').disabled = false;
   if (ok) begin();
 };
 function begin(){
-  S.running=true; S.iter=0; S.sizeSet = false; S.vpH = []; S.vpUs = []; S.vpOut = []; V.vpU = null; S.calHs = []; S.calH = null; S.calT = null; S.vpPitch = null; $('intro').hidden=true; V.resetLanes(); V.resetGlare(); S.dashA = 0; V.dashV = 0; V.dashProf = null; S.dashP = null; S.dashG = null;
-  V.resetLaneAI?.(); $('goTxt').textContent='Stop mapping'; $('go').classList.add('on');
+  S.running=true; W.walking = set.mode==='walk'; S.iter=0; S.sizeSet = false; S.vpH = []; S.vpUs = []; S.vpOut = []; V.vpU = null; S.calHs = []; S.calH = null; S.calT = null; S.vpPitch = null; $('intro').hidden=true; V.resetLanes(); V.resetGlare(); S.dashA = 0; V.dashV = 0; V.dashProf = null; S.dashP = null; S.dashG = null;
+  V.resetLaneAI?.(); $('goTxt').textContent='Stop'; $('go').classList.add('on'); showTab(false); status();
   Post.begin(S.source, S.source==='video' ? S.start : {e:S.pos.e, n:S.pos.n}, S.source==='video' ? 0 : travelHeading(), yaw());
   loop(); laneLoop(); laneAILoop(); egoLoop(); opLoop(); slLoop();
 }
@@ -252,7 +255,7 @@ $('file').onchange = async () => {
   S.vstep = 0.2; S.autoTilt = []; await seekTo(0);
   if (S.track){ const p0 = trackAt(0); S.start = {e:p0.e, n:p0.n}; S.pos = {e:p0.e, n:p0.n, alt:null}; S.travel = p0.hd; S.travelOk = true;
     say(`Drive pack: the route follows its ${S.track.length} GPS fixes.`, 5000); begin(); $('file').value=''; return; }
-  say(set.mode==='car' ? 'Video mode: no GPS in videos, so the route follows the lane lines.' : 'Video mode: videos have no GPS, so the route is drawn as a straight line.', 5000);
+  say(set.mode==='car' ? 'Videos have no GPS, so the route follows the lane lines.' : 'Videos have no GPS, so the route is drawn as a straight line.', 5000);
   begin(); $('file').value='';
 };
 async function swapMap(key){
@@ -542,7 +545,7 @@ async function loop(){
   if (S.source==='video'){
     // recorded video: step through it frame by frame so nothing is skipped, however slow the phone
     const next = video.currentTime + S.vstep;
-    if (next >= video.duration - 0.05){ stopAll(); say('Video mapped. Open the 3D map to see it.', 4000); return; }
+    if (next >= video.duration - 0.05){ stopAll(); say('Done. Here is the map.', 4000); return; }
     await seekTo(next);
   }
   setTimeout(loop, 10);
@@ -648,7 +651,9 @@ function laneStep(){
     // night signal lamps from coloured blobs: only a fallback for when the trained sign/light finder isn't loaded
     const cam = camModel(), pose = poseNow(), base = baseNow();
     V.lampScan = set.mode==='car' && !V.slOk; V.laneStrict = set.mode==='walk'; V.calScan = set.mode==='car' && (!S.vpH || S.vpH.length < 30 || (S.iter & 3) === 0);
-    const dots = V.lanes(video, S.seg, cam, pose, set.mode==='walk' ? 25 : (V.night.on ? 28 : 36)), pts = [];
+    // on foot, a joint in the sidewalk looks just like a painted line: only paint on the road counts
+    const onRoad = d => { if (set.mode!=='walk') return true; const q = S.seg, c = V.CLASSES[q.lab[Math.min(q.H-1, Math.floor(d.v/cam.vh*q.H))*q.W + Math.min(q.W-1, Math.floor(d.u/cam.vw*q.W))]]; return !!c && c.g==='road'; };
+    const dots = V.lanes(video, S.seg, cam, pose, set.mode==='walk' ? 25 : (V.night.on ? 28 : 36)).filter(onRoad), pts = [];
     V.motion = set.mode==='car' ? {v: S.source==='video' ? vidSpeed() : (S.speed||0), hd: travelHeading(), t: S.source==='video' ? video.currentTime : performance.now()/1000} : null;
     const tNow = performance.now(), lanes = V.fitLanes(dots, tNow, cam, pose), inLane = new Set();
     calibrate(lanes, cam, tNow);
@@ -953,7 +958,7 @@ function draw(t){
   g.drawImage(pic, R.ox, R.oy, VW, VH); if (canFilter) g.filter = 'none';
   const cam = camModel(), pose = poseNow();
   if (S.seg && set.showSeg){ g.globalAlpha=0.45; g.imageSmoothingEnabled=true; g.drawImage(maskCv, R.ox, R.oy, VW, VH); g.globalAlpha=1; }
-  g.font = `600 ${Math.round(13*dpr)}px Archivo, system-ui, sans-serif`; g.lineJoin='round';
+  g.font = `600 ${Math.round(13*dpr)}px -apple-system, system-ui, sans-serif`; g.lineJoin='round';
   // everything drawn over the road stops at the dashboard edge
   let dashPath = null;
   if (V.dashProf && set.mode!=='walk'){ dashPath = new Path2D(); const P = V.dashProf, n = P.length; dashPath.moveTo(X(0), Y(cam.vh));
@@ -1039,10 +1044,13 @@ function drawLanes(X, Y, cam, pose){
   const sg = S.seg, hidden0 = (u, v) => { if (v >= V.dashAt(u, cam)){ HC.dash++; return true; }
     /* the lane AI sees neither road nor paint here (dash, hood, pillar) */ if (aiFresh){ const lp = V.lanePaint(u, v, 4), rd = V.roadAI(u, v); if (lp < 40 && rd < 40){ HC.ai++; return true; } if (lp >= 140) return false; } if (!sg || u<0 || v<0 || u>=cam.vw || v>=cam.vh) return false; const c = V.CLASSES[sg.lab[Math.floor(v/cam.vh*sg.H)*sg.W + Math.floor(u/cam.vw*sg.W)]]; const vh = !!c && c.kind==='veh' && !V.vehFlood; if (vh) HC.veh++; return vh; };
   const hidden = (u, v) => { const h = hidden0(u, v); if (!h) HC.shown++; return h; };
-  const now = performance.now(), segs = (L, off=0) => { const out=[]; let cur=[]; const f0=Math.max(1.2, Math.min(L.f0, 4)), f1=L.f1;
+  const now = performance.now(), segs = (L, off=0) => { const out=[]; let cur=[]; const f0=Math.max(1.2, Math.min(L.f0, 7)), f1=L.f1;   // only where the road was seen, not down over the dash
     for (let f=f0; f<=f1+0.01; f+=Math.max(0.4,(f1-f0)/40)){ const p = V.project(f, V.laneAt(L,f) + off, cam, pose);
-      if (!p || hidden(p.u, p.v)){ if (cur.length>1) out.push(cur); cur=[]; continue; } cur.push([X(p.u), Y(p.v)]); }
+      if (!p || hidden(p.u, p.v)){ if (cur.length>1) out.push(cur); cur=[]; continue; } const q = V.project(f, V.laneAt(L,f) + off + 0.06, cam, pose);
+      cur.push([X(p.u), Y(p.v), q ? Math.max(1.1*dpr, Math.min(6*dpr, Math.abs(X(q.u)-X(p.u)))) : 1.1*dpr]); }
     if (cur.length>1) out.push(cur); return out; };
+  // a painted stripe: wide up close, thin far away, like the real one
+  const stripe = (SG, k=1) => { for (const P of SG){ g.beginPath(); P.forEach(([x,y,w],i)=> i? g.lineTo(x-w*k,y) : g.moveTo(x-w*k,y)); for (let i=P.length-1;i>=0;i--) g.lineTo(P[i][0]+P[i][2]*k, P[i][1]); g.closePath(); g.fill(); } };
   const poly = L => { const out=[]; const f0=Math.max(1.2, Math.min(L.f0, 4)); for (let f=f0; f<=L.f1+0.01; f+=Math.max(0.5,(L.f1-f0)/30)){ const p = V.project(f, V.laneAt(L,f), cam, pose); if (p) out.push([X(p.u), Y(p.v)]); } return out; };
   // your lane: nearest line on each side, 2.4–5.5 m apart
   const left = lanes.filter(L=>L.a<0).pop(), right = lanes.find(L=>L.a>=0);
@@ -1072,7 +1080,8 @@ function drawLanes(X, Y, cam, pose){
       // double yellow: two stripes side by side, each solid or broken as painted
       const h = Math.max(0.09, Math.min(0.25, (L.sep||0.25)/2));
       for (const [off, broken] of [[-h, L.dblKind==='dashed-left'], [h, L.dblKind==='dashed-right']]){
-        const S2 = segs(L, off); g.strokeStyle = col; g.lineWidth = 2.6*dpr; g.setLineDash(broken ? [10*dpr, 14*dpr] : []);
+        const S2 = segs(L, off); if (!broken){ g.fillStyle = col; stripe(S2, 0.6); continue; }
+        g.strokeStyle = col; g.lineWidth = 2.6*dpr; g.setLineDash(broken ? [10*dpr, 14*dpr] : []);
         g.beginPath(); for (const P of S2) P.forEach(([x,y],i)=> i? g.lineTo(x,y) : g.moveTo(x,y)); g.stroke(); }
       g.setLineDash([]);
     } else if (L.dashed && L.paint){
@@ -1086,8 +1095,7 @@ function drawLanes(X, Y, cam, pose){
           if (first){ g.moveTo(X(p.u),Y(p.v)); first = false; } else g.lineTo(X(p.u),Y(p.v)); } }
       g.stroke();
     } else {
-      g.strokeStyle = col; g.lineWidth = 3.5*dpr;
-      g.beginPath(); for (const P of SG) P.forEach(([x,y],i)=> i? g.lineTo(x,y) : g.moveTo(x,y)); g.stroke();
+      g.fillStyle = col; stripe(SG);
     }
   }
   if (set.showSeg) for (const d of S.laneDots){ g.fillStyle = d.yellow ? '#ffd23c' : '#ffffff'; g.fillRect(X(d.u)-1.5*dpr, Y(d.v)-1.5*dpr, 3*dpr, 3*dpr); }
@@ -1100,6 +1108,7 @@ function corners(x, y, w, h){
   g.stroke();
 }
 function label(t, x, y, bg, fg){
+  if (!set.debugOv) t = t.replace(/ · [\d.]+ m$/, '');
   const w=g.measureText(t).width+10*dpr, h=19*dpr;
   x = Math.max(2, Math.min(cv.width-w-2, x)); y = Math.max(h+2, y);
   g.fillStyle=bg; g.fillRect(x, y-h+4*dpr, w, h); g.fillStyle=fg; g.fillText(t, x+5*dpr, y);
@@ -1114,7 +1123,7 @@ function drawMini(){
   const Wd = mini.width, R = 50, k = Wd/2/R, b = S.source ? baseNow() : {e:S.pos.e, n:S.pos.n};
   const hd = travelHeading(), sn = Math.sin(hd), cs = Math.cos(hd);
   const P = (e,n) => { const de=e-b.e, dn=n-b.n; return [Wd/2 + (de*cs - dn*sn)*k, Wd/2 - (de*sn + dn*cs)*k]; };
-  mg.fillStyle = '#06120c'; mg.fillRect(0,0,Wd,Wd);
+  mg.fillStyle = '#14171c'; mg.fillRect(0,0,Wd,Wd);
   mg.save(); mg.beginPath(); mg.arc(Wd/2, Wd/2, Wd/2, 0, 7); mg.clip();
   const ci0 = Math.floor((b.e-R)/W.CELL), ci1 = Math.floor((b.e+R)/W.CELL), cj0 = Math.floor((b.n-R)/W.CELL), cj1 = Math.floor((b.n+R)/W.CELL), sz = W.CELL*k*2+0.5;
   for (let i=ci0;i<=ci1;i+=2) for (let j=cj0;j<=cj1;j+=2){
@@ -1122,11 +1131,11 @@ function drawMini(){
     const [x,y] = P((i+0.5)*W.CELL, (j+0.5)*W.CELL); mg.fillStyle = GC[t]; mg.fillRect(x-sz/2, y-sz/2, sz, sz);
   }
   for (const [key,v] of W.lanes){ const t=W.laneType(v); if(!t) continue; const [i,j]=key.split(',').map(Number), e=i*W.LANE, n=j*W.LANE; if (Math.abs(e-b.e)>R||Math.abs(n-b.n)>R) continue; const [x,y]=P(e,n); mg.fillStyle=t==='yellow'?'#ffd23c':'#fff'; mg.fillRect(x-1,y-1,2,2); }
-  mg.strokeStyle='#5fe3ee'; mg.lineWidth=2; mg.beginPath();
+  mg.strokeStyle='rgba(255,255,255,.35)'; mg.lineWidth=2; mg.beginPath();
   W.path.slice(-200).forEach((p,i)=>{ const [x,y]=P(p[0],p[1]); i?mg.lineTo(x,y):mg.moveTo(x,y); }); mg.stroke();
   for (const ob of W.real()){ if (Math.abs(ob.e-b.e)>R||Math.abs(ob.n-b.n)>R) continue; const [x,y]=P(ob.e,ob.n); mg.fillStyle=OC[ob.o]||'#fff'; mg.beginPath(); mg.arc(x,y,ob.o==='house'?5:3,0,7); mg.fill(); }
   mg.restore();
-  mg.fillStyle='#5fe3ee'; mg.beginPath(); mg.moveTo(Wd/2, Wd/2-10); mg.lineTo(Wd/2+7, Wd/2+8); mg.lineTo(Wd/2, Wd/2+4); mg.lineTo(Wd/2-7, Wd/2+8); mg.closePath(); mg.fill();
+  mg.fillStyle='#fff'; mg.beginPath(); mg.moveTo(Wd/2, Wd/2-10); mg.lineTo(Wd/2+7, Wd/2+8); mg.lineTo(Wd/2, Wd/2+4); mg.lineTo(Wd/2-7, Wd/2+8); mg.closePath(); mg.fill();
   if (set.mode==='side'){ const a = yaw(); mg.strokeStyle='rgba(95,227,238,.6)'; mg.beginPath(); mg.moveTo(Wd/2,Wd/2); mg.lineTo(Wd/2+Math.sin(a)*40, Wd/2-Math.cos(a)*40); mg.stroke(); }
 }
 setInterval(drawMini, 450);
@@ -1186,14 +1195,29 @@ $('runId').onclick = async e => {
 };
 
 // ---------- status + counts ----------
+const pathLen = () => { let len=0; const P=W.path; for (let i=1;i<P.length;i++) len+=Math.hypot(P[i][0]-P[i-1][0], P[i][1]-P[i-1][1]); return len; };
+const dist = m => m*3.281 < 1000 ? Math.round(m*3.281/10)*10 + ' ft' : (m/1609.34).toFixed(m < 16093 ? 1 : 0) + ' mi';
+const many = (n, w) => `${n} ${w}${n===1?'':'s'}`;
 function status(){
-  const real = W.real(), live = S.source==='live';
-  $('gpsChip').className = 'chip ' + (S.source==='video' ? '' : S.fix && Date.now()-S.fix.t < 5000 ? 'ok' : S.running ? 'wait' : '');
-  $('gpsTxt').textContent = S.source==='video' ? 'Video' : !S.running ? 'GPS' : !S.fix ? 'Finding GPS' :
-    set.mode==='walk' ? `±${Math.round(S.fix.acc)} m` : `${Math.round(S.speed*2.237)} mph`;
+  const live = S.source==='live', fresh = S.fix && Date.now()-S.fix.t < 5000, weak = fresh && S.fix.acc > 20;
+  $('gpsChip').hidden = !S.running || !live;
+  $('gpsChip').className = 'chip glass ' + (fresh && !weak ? 'ok' : 'wait');
+  $('gpsTxt').textContent = !fresh ? 'Finding GPS' : weak ? 'Weak GPS' : set.mode==='walk' ? 'GPS' : `${Math.round(S.speed*2.237)} mph`;
   const b = S.source ? baseNow() : S.pos; M3.setPose(b.e, b.n, travelHeading());
   if (M3.visible) renderCounts();
   $('idSigns').hidden = !signObjs().length;
+  $('mapEmpty').hidden = W.path.length > 1 || W.objs.length > 0 || S.running;
+  $('panel').hidden = !$('mapEmpty').hidden;
+  // one plain line about what is happening
+  let t = '';
+  if (S.running){
+    const signs = W.real().filter(o => o.o==='sign' || o.o==='stop').length;
+    if (S.source==='video') t = `Reading the video, ${Math.round(100*(video.currentTime||0)/(video.duration||1))}%`;
+    else if (!fresh) t = 'Waiting for GPS. Mapping starts when it finds you.';
+    else if (set.mode!=='walk' && !V.egoOk && V.egoBytes) t = 'Mapping. The lane AI is still loading.';
+    else t = `${dist(pathLen())} mapped` + (signs ? ` · ${many(signs, 'sign')}` : '');
+  }
+  $('line').textContent = t;
 }
 setInterval(() => { if (S.running) { const b = baseNow(); M3.setPose(b.e, b.n, travelHeading()); } }, 50);
 let lastCounts = 0;
@@ -1201,7 +1225,7 @@ function renderCounts(force){
   const now = performance.now(); if (!force && now-lastCounts < 1200) return; lastCounts = now;
   const area = {}; for (const v of W.cells.values()){ const t=W.cellType(v); if(t) area[t]=(area[t]||0)+W.CELL*W.CELL; }
   const n = {}; for (const ob of W.real()) n[ob.o]=(n[ob.o]||0)+1;
-  let len=0; for (let i=1;i<W.path.length;i++) len+=Math.hypot(W.path[i][0]-W.path[i-1][0], W.path[i][1]-W.path[i-1][1]);
+  const len = pathLen();
   // lane line length: measured along the mapped lines (painted stretches only); before any line exists, from the paint votes
   let lw=0, ly=0, lc=0;
   if (W.lines.length){ for (const L of W.lines){ const n = L.pts.length/2;
@@ -1210,13 +1234,14 @@ function renderCounts(force){
     lw /= W.LANE*2; ly /= W.LANE*2; }
   else for (const v of W.lanes.values()){ const t=W.laneType(v); if(t==='white') lw++; else if(t==='yellow') ly++; }
   const meds = W.medians, total = Object.values(n).reduce((a,b)=>a+b,0);
-  $('sumTxt').textContent = `${len>=1000?(len/1000).toFixed(2)+' km':Math.round(len)+' m'} · ${total} objects`;
-  const rows = [['h','Ground']].concat(W.GTYPES.filter(t=>area[t]).map(t=>[W.GNAME[t], fmtArea(area[t])]))
-    .concat(lw||ly ? [['Lane lines', `${Math.round(lw*W.LANE*2)} m white · ${Math.round(ly*W.LANE*2)} m yellow`]] : [])
-    .concat(lc ? [['Curbs', `${Math.round(lc)} m`]] : [])
-    .concat(meds.length ? [['h','Medians']].concat(meds.slice(0,6).map(m=>[(m.round?'Circle island':'Median')+` · ${Math.round(m.area)} m²`, m.fills.join(' + ')+(m.trees?` · ${m.trees} trees`:'')])) : [])
-    .concat([['h','Objects']]).concat(Object.keys(W.OBJ).filter(k=>n[k]).map(k=>[W.OBJ[k].name, n[k]]))
-    .concat([['Topography', S.source==='video' ? 'off for videos' : {on:'loaded', off:'unavailable here', loading:W.origin?'loading':'after GPS'}[W.demStatus()]]]);
+  $('sumTxt').textContent = `${dist(len)} · ${many(total, 'thing')}`;
+  const ft = u => Math.round(u*W.LANE*2*3.281).toLocaleString('en-US') + ' ft', sq = m2 => Math.round(m2*10.764).toLocaleString('en-US') + ' sq ft';
+  const rows = [['h','Lines']].concat(lw ? [['White', ft(lw)]] : []).concat(ly ? [['Yellow', ft(ly)]] : [])
+    .concat(lc ? [['Curbs', Math.round(lc*3.281).toLocaleString('en-US')+' ft']] : [])
+    .concat(lw||ly||lc ? [] : [['None yet','']])
+    .concat([['h','Beside the road']]).concat(Object.keys(W.OBJ).filter(k=>n[k]).map(k=>[W.OBJ[k].name, n[k]]))
+    .concat(meds.length ? [['Medians', meds.length]] : [])
+    .concat(W.GTYPES.filter(t=>area[t] && t!=='road').map(t=>[W.GNAME[t], sq(area[t])]));
   $('counts').innerHTML = rows.map(([a,b])=> a==='h' ? `<span class="h">${b}</span>` : `<span>${a}</span><b>${b}</b>`).join('');
 }
 
@@ -1224,9 +1249,9 @@ function renderCounts(force){
 $('dpExp').onclick = async () => {
   if (DP.on){ say('Stop mapping first, then export the drive.'); return; }
   const L = await DP.list(); if (!L.length){ say('No saved drives yet. Start mapping with the camera to record one.'); return; }
-  say('Preparing the drive pack…', 3000);
+  say('Getting the drive ready…', 3000);
   const r = await DP.export(L[0].id);
-  say(r === 'shared' ? 'Drive pack shared. Upload both files to Claude.' : r === 'downloaded' ? 'Drive pack downloaded (2 files). Upload both to Claude.' : 'Export cancelled', 5000);
+  say(r === 'shared' ? 'Shared. Upload both files to Claude.' : r === 'downloaded' ? 'Two files downloaded. Upload both to Claude.' : 'Cancelled', 5000);
 };
 $('dpDel').onclick = async () => {
   const L = await DP.list(); if (!L.length){ say('No saved drives.'); return; }
@@ -1280,18 +1305,17 @@ const REC = (() => {
     map:W.serialize() });
   return R;
 })();
-$('rec').textContent='Stop recording'; $('rec').setAttribute('aria-pressed',true);
+$('rec').textContent='Stop snapshots'; $('rec').setAttribute('aria-pressed',true);
 $('rec').onclick = e => { e.preventDefault();
-  if (REC.on){ REC.on=false; $('rec').textContent='Start recording'; $('rec').setAttribute('aria-pressed',false); $('recNote').textContent=`Stopped with ${REC.frames.length} snapshots. Tap Export for Claude.`; }
-  else { REC.start(); $('rec').textContent='Stop recording'; $('rec').setAttribute('aria-pressed',true); $('recNote').textContent='Recording again from scratch. Snapshots collect while you map.'; } };
+  if (REC.on){ REC.on=false; $('rec').textContent='Start snapshots'; $('rec').setAttribute('aria-pressed',false); $('recNote').textContent=`Stopped with ${REC.frames.length} snapshots. Tap Snapshots for Claude.`; }
+  else { REC.start(); $('rec').textContent='Stop snapshots'; $('rec').setAttribute('aria-pressed',true); $('recNote').textContent='Recording again from scratch. Snapshots collect while you map.'; } };
 $('recExp').onclick = async e => { e.preventDefault();
-  if (!REC.frames.length && !W.objs.length){ say('Nothing recorded yet. Tap Start recording, then map for a while.'); return; }
+  if (!REC.frames.length && !W.objs.length){ say('Nothing recorded yet. Tap Start snapshots, then map for a while.'); return; }
   const txt = JSON.stringify(REC.file());
   if (await offerFile('street-mapper-for-claude-'+today()+'.json','application/json',txt)) say(`Saved (${(txt.length/1e6).toFixed(1)} MB). Upload this file in your Claude chat.`, 5000); };
 
 // ---------- boot ----------
 addEventListener('visibilitychange', () => { if (document.hidden) W.save(); });
-if (innerWidth < 700) $('panel').open = false;
 M3.init($('mapv')); M3.setExag(set.exag); applyMode(); applyNight();
 requestAnimationFrame(draw);
 (async () => {
@@ -1310,17 +1334,18 @@ requestAnimationFrame(draw);
   if (!G.skip || Date.now() - (G.skipT || 0) > 3*864e5) G.skip = [];
   if (G.live && G.live.length){   // last visit ended without the page closing normally: the newest big model was too much
     const culprit = G.live[G.live.length-1]; if (!G.skip.includes(culprit)){ G.skip.push(culprit); G.skipT = Date.now(); }
-    say(`The page ran out of memory last time, so ${({ego:'the big lane model (EgoLanes)', sl:'the sign finder', op:'openpilot'})[culprit] || culprit} is off for now.`, 7000); }
+    say(`The page closed by itself last time, so ${({ego:'the main lane AI', sl:'the sign finder', op:'openpilot'})[culprit] || culprit} is off for now.`, 7000); }
   G.live = []; const saveG = () => { try { localStorage.setItem('sm-guard', JSON.stringify(G)); } catch(e){} }; saveG();
   addEventListener('pagehide', () => { G.live = []; saveG(); });            // closed normally: nothing crashed
   addEventListener('pageshow', () => { G.live = (V.egoOk ? ['ego'] : []).concat(V.slOk ? ['sl'] : []).concat(V.opOk ? ['op'] : []); saveG(); });
   const want = k => !G.skip.includes(k) && !(k === 'op' && phone);         // openpilot: only on computers (the post-processing server)
   const load = async (k, f) => { if (!want(k)) return false; G.live.push(k); saveG(); return f(base); };
   const laneP = V.loadLane(base);
-  await V.load((t, f) => { if (booted) return; $('load').textContent = t; if (f!=null) $('loadBar').style.width = Math.round(f*100)+'%'; });
+  await V.load((t, f) => { if (booted) return; $('load').textContent = f!=null ? 'Getting ready…' : t; if (f!=null) $('loadBar').style.width = Math.round(f*100)+'%'; });
   booted = true;
   $('loadBar').style.width = '100%';
-  $('load').textContent = V.segOk ? 'Ready. Press Start mapping.' : 'The scene AI could not load on this device. Details: ' + (V.segErr||'unknown error');
+  $('loadBarBox').classList.add('done');
+  $('load').textContent = V.segOk ? 'Ready.' : 'The AI could not load on this phone: ' + (V.segErr||'unknown error') + '. Reload the page to try again.';
   $('go').disabled = !V.segOk;
   await laneP;
   await load('sl', V.loadSL);    // signs and traffic lights (24 MB file, ~250 MB in use)

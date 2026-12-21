@@ -445,7 +445,7 @@ W.findMedians = () => {
 W.addPath = (e, n, alt) => {
   const last = W.path[W.path.length-1];
   if (last && Math.hypot(last[0]-e, last[1]-n) < 0.8) return;
-  W.path.push([e, n, alt, Date.now()]); W.dirty.path = true;
+  W.path.push(W.walking ? [e, n, alt, Date.now(), 1] : [e, n, alt, Date.now()]); W.dirty.path = true;   // 5th value: walked, not driven
   if (alt!=null){ const s=[e,n,alt]; W.alts.push(s); bucket(s); if (W.alts.length%5===0) W.dirty.terrain = true; }
 };
 

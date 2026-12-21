@@ -11,7 +11,7 @@ const TER = {size: 360, step: 3, cx: 0, cn: 0, res: 0.25};
 const UP = (e,n) => W.elev(e,n) * M.exag;
 const pos = {e:0, n:0, hd:0};
 const COL = {road:'#30363d', sidewalk:'#9a9ea4', grass:'#2f6b3a', mulch:'#5e4632', rock:'#6f716f', plants:'#24583a'};
-const ASPHALT = 0x363d45, BG = 0x05070a;
+const ASPHALT = 0x3d434b, BG = 0x15181d;
 
 // ---- terrain shader: height-tinted green ground, contour lines, a fine grid, and the painted map layer ----
 const terrainMat = () => new THREE.ShaderMaterial({
@@ -28,28 +28,22 @@ const terrainMat = () => new THREE.ShaderMaterial({
     void main(){
       float hm = vW.y / uExag;                       // height in meters
       float k = clamp((vW.y-uLo)/max(uHi-uLo,0.001), 0.0, 1.0);
-      vec3 col = mix(vec3(0.018,0.022,0.028), vec3(0.05,0.058,0.066), k);
+      vec3 col = mix(vec3(0.088,0.099,0.112), vec3(0.15,0.162,0.176), k);
       vec3 n = normalize(cross(dFdx(vW), dFdy(vW)));
       float lit = 0.55 + 0.45*max(dot(n, normalize(vec3(-0.4,0.8,0.3))), 0.0);
       col *= lit;
-      // grid every 3 m, stronger every 30 m
-      float g1 = max(line(vW.x/3.0,1.0), line(vW.z/3.0,1.0));
-      float g2 = max(line(vW.x/30.0,1.2), line(vW.z/30.0,1.2));
-      col += vec3(0.35,0.42,0.5)*g1*0.07 + vec3(0.4,0.5,0.6)*g2*0.1;
+      // a faint grid every 30 m
+            float g2 = max(line(vW.x/30.0,1.2), line(vW.z/30.0,1.2));
+      col += vec3(0.4,0.44,0.5)*g2*0.045;
       // contour lines every 1 m of height, brighter every 5 m
       float c1 = line(hm, 1.0), c5 = line(hm/5.0, 1.4);
-      col += vec3(0.3,0.38,0.45)*(c1*0.05 + c5*0.12);
+      col += vec3(0.34,0.38,0.42)*(c1*0.03 + c5*0.07);
       // painted map layer (sidewalks, road, fills, lane lines)
       vec2 uv = vec2((vW.x-uOrigin.x)/uSize + 0.5, (-vW.z-uOrigin.y)/uSize + 0.5);
       if (uv.x>0.0 && uv.x<1.0 && uv.y>0.0 && uv.y<1.0){ vec4 t = texture2D(uTex, uv); col = mix(col, t.rgb, t.a); }
       // warm pools of light under streetlights
       vec2 wp = vec2(vW.x, -vW.z);
       for (int i=0;i<24;i++){ if (uL[i].z <= 0.0) continue; float dl = distance(wp, uL[i].xy); col += vec3(1.0,0.78,0.45) * uL[i].z * 0.13 * exp(-dl*dl/22.0); }
-      // soft glow around you
-      float dm = length(vec2(vW.x, -vW.z) - uMe);
-      col += vec3(0.2,0.8,0.9) * 0.05 * (1.0-smoothstep(0.0, 10.0, dm));
-      float pulse = fract(uTime*0.5);
-      col += vec3(0.3,0.9,1.0) * 0.22 * (1.0-pulse) * (1.0 - smoothstep(0.0, 0.6, abs(dm - pulse*18.0)));
       float f = smoothstep(110.0, 230.0, distance(vW, uCam));
       gl_FragColor = vec4(mix(col, uFog, f), 1.0);
     }`
@@ -76,10 +70,9 @@ M.init = (container) => {
     fragmentShader:`varying vec3 vP;
       float h(vec3 p){ return fract(sin(dot(p, vec3(12.9898,78.233,45.164)))*43758.5453); }
       void main(){ float y = vP.y;
-        vec3 c = mix(vec3(0.024,0.031,0.04), vec3(0.006,0.008,0.012), smoothstep(0.0, 0.5, y));
-        c += vec3(0.06,0.09,0.12) * exp(-abs(y)*14.0);
-        vec3 q = floor(vP*260.0); float st = step(0.9965, h(q)) * smoothstep(0.08, 0.4, y);
-        gl_FragColor = vec4(c + st*vec3(0.7,0.85,0.8), 1.0); }`}));
+        vec3 c = mix(vec3(0.082,0.094,0.114), vec3(0.028,0.032,0.04), smoothstep(0.0, 0.45, y));
+        c += vec3(0.05,0.055,0.065) * exp(-abs(y-0.02)*16.0);
+        gl_FragColor = vec4(c, 1.0); }`}));
   scene.add(sky);
 
   // painted map layer: fills at one pixel per cell (smoothed when scaled up), lane lines and curbs on top
@@ -91,25 +84,25 @@ M.init = (container) => {
   const g = new THREE.PlaneGeometry(TER.size, TER.size, TER.size/TER.step, TER.size/TER.step); g.rotateX(-Math.PI/2);
   terrain = new THREE.Mesh(g, terrainMat()); terrain.material.uniforms.uTex.value = groundTex; scene.add(terrain);
 
-  pathMesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({color:0x5fe3ee, transparent:true, opacity:0.14, blending:THREE.AdditiveBlending, depthWrite:false, side:THREE.DoubleSide}));
+  pathMesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({color:0xffffff, transparent:true, opacity:0.28, depthWrite:false, side:THREE.DoubleSide}));
   scene.add(pathMesh);
 
   // you: a walker puck or a small car, with a heading wedge
   walker = new THREE.Group();
-  const glow = new THREE.MeshBasicMaterial({color:0x5fe3ee});
+  const glow = new THREE.MeshBasicMaterial({color:0xffffff});
   walkIcon = new THREE.Group();
   const dot = new THREE.Mesh(new THREE.SphereGeometry(0.45, 24, 14), glow); dot.position.y = 0.6; walkIcon.add(dot);
-  const wedge = new THREE.Mesh(new THREE.ConeGeometry(0.9, 2.4, 3), new THREE.MeshBasicMaterial({color:0x5fe3ee, transparent:true, opacity:0.4}));
+  const wedge = new THREE.Mesh(new THREE.ConeGeometry(0.9, 2.4, 3), new THREE.MeshBasicMaterial({color:0xffffff, transparent:true, opacity:0.35}));
   wedge.rotation.x = -Math.PI/2; wedge.position.set(0, 0.35, -1.8); walkIcon.add(wedge);
   carIcon = new THREE.Group();
-  const body = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.7, 4.4), new THREE.MeshLambertMaterial({color:0x5fe3ee, emissive:0x0b4a52}));
+  const body = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.7, 4.4), new THREE.MeshLambertMaterial({color:0xf2f4f6, emissive:0x3a3d42}));
   body.position.y = 0.55; carIcon.add(body);
-  const cab = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.6, 2.2), new THREE.MeshLambertMaterial({color:0x9ff3f8, emissive:0x0b4a52}));
+  const cab = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.6, 2.2), new THREE.MeshLambertMaterial({color:0x2a2f36, emissive:0x101215}));
   cab.position.set(0, 1.15, 0.2); carIcon.add(cab);
-  const beam = new THREE.Mesh(new THREE.ConeGeometry(3, 12, 24, 1, true), new THREE.MeshBasicMaterial({color:0xbff8ff, transparent:true, opacity:0.08, depthWrite:false, side:THREE.DoubleSide}));
-  beam.rotation.x = -Math.PI/2; beam.position.set(0, 0.5, -8.2); carIcon.add(beam);
+  const beam = new THREE.Mesh(new THREE.ConeGeometry(3, 12, 24, 1, true), new THREE.MeshBasicMaterial({color:0xfff3d0, transparent:true, opacity:0.05, depthWrite:false, side:THREE.DoubleSide}));
+  beam.rotation.x = -Math.PI/2; beam.position.set(0, 0.5, -8.2);   // not drawn: it read as a mark on the road
   walker.add(walkIcon, carIcon); carIcon.visible = false;
-  ring = new THREE.Mesh(new THREE.RingGeometry(1.2, 1.45, 48), new THREE.MeshBasicMaterial({color:0x5fe3ee, transparent:true, depthWrite:false}));
+  ring = new THREE.Mesh(new THREE.RingGeometry(1.2, 1.45, 48), new THREE.MeshBasicMaterial({color:0xffffff, transparent:true, depthWrite:false}));
   ring.rotation.x = -Math.PI/2; ring.position.y = 0.08; walker.add(ring);
   scene.add(walker);
 
@@ -127,7 +120,7 @@ M.init = (container) => {
     vertexShader:`attribute vec3 color; attribute float born; uniform float uTime, uScale; varying vec3 vC; varying float vA;
       void main(){ vC = color; float age = uTime - born; vA = age < 0.0 ? 0.0 : max(0.12, 1.0 - age/25.0) * step(age, 600.0);
         vec4 mv = modelViewMatrix*vec4(position,1.0); gl_PointSize = clamp(0.085*uScale/-mv.z, 1.0, 5.0); gl_Position = projectionMatrix*mv; }`,
-    fragmentShader:`varying vec3 vC; varying float vA; void main(){ vec2 d = gl_PointCoord-0.5; float r = dot(d,d); if (r>0.25) discard; gl_FragColor = vec4(vC, vA*(1.0-r*3.0)); }`}));
+    fragmentShader:`varying vec3 vC; varying float vA; void main(){ vec2 d = gl_PointCoord-0.5; float r = dot(d,d); if (r>0.25) discard; gl_FragColor = vec4(mix(vC, vec3(0.62), 0.65), vA*0.35*(1.0-r*3.0)); }`}));
   pts.frustumCulled = false; pts.userData = {n:NP, head:0}; scene.add(pts);
   ctl.addEventListener('start', () => { if (M.follow && !M.top){ M.follow = false; M.onFree && M.onFree(); } });
   const ro = new ResizeObserver(M.resize); ro.observe(el);
@@ -135,7 +128,10 @@ M.init = (container) => {
   requestAnimationFrame(loop);
 };
 M.refreshObjs = () => { W.dirty.objs = true; };
-M.resize = () => { const w = el.clientWidth||1, h = el.clientHeight||1; renderer.setSize(w, h, false); cam.aspect = w/h; cam.updateProjectionMatrix(); };
+M.resize = () => { const w = el.clientWidth||1, h = el.clientHeight||1; renderer.setSize(w, h, false); cam.aspect = w/h;
+  // upright phone: the buttons cover the bottom, so the picture is centred in the space above them
+  if (h > w) cam.setViewOffset(w, h, 0, h*0.11, w, h); else cam.clearViewOffset();
+  cam.updateProjectionMatrix(); };
 M.setPose = (e, n, hd) => { pos.e=e; pos.n=n; pos.hd=hd; };
 M.setMode = (m) => { M.mode = m; carIcon.visible = m!=='walk'; walkIcon.visible = m==='walk'; };
 
@@ -215,14 +211,15 @@ function paintGround(){
 function rebuildPath(){
   const P = W.path; pathMesh.geometry.dispose();
   if (P.length < 2){ pathMesh.geometry = new THREE.BufferGeometry(); return; }
-  const v = [], half = 0.18;
+  // only where you walked: a drive already shows as the road itself
+  const v = [], half = 0.14;
   for (let i=0;i<P.length;i++){
     const a = P[Math.max(0,i-1)], b = P[Math.min(P.length-1,i+1)];
     let dx = b[0]-a[0], dn = b[1]-a[1]; const L = Math.hypot(dx,dn)||1; dx/=L; dn/=L;
     const y = UP(P[i][0],P[i][1])+0.12, re = dn*half, rn = -dx*half;
     v.push(P[i][0]-re, y, -(P[i][1]-rn), P[i][0]+re, y, -(P[i][1]+rn));
   }
-  const idx = []; for (let i=0;i<P.length-1;i++){ const a=i*2; idx.push(a,a+1,a+2, a+1,a+3,a+2); }
+  const idx = []; for (let i=0;i<P.length-1;i++){ if (!P[i][4] || !P[i+1][4] || Math.hypot(P[i+1][0]-P[i][0], P[i+1][1]-P[i][1]) > 25) continue; const a=i*2; idx.push(a,a+1,a+2, a+1,a+3,a+2); }
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(v,3)); g.setIndex(idx);
   pathMesh.geometry = g;
 }
@@ -236,7 +233,8 @@ const ROADMAT = new THREE.MeshBasicMaterial({color: ASPHALT, side: THREE.DoubleS
 const EDGEMAT = new THREE.LineBasicMaterial({color: 0x56606b, transparent: true, opacity: 0.8});
 function roadSamples(){
   const P = W.path, runs = []; let run = [], last = null, acc = 0;
-  for (const q of P){ if (last){ const d = Math.hypot(q[0]-last[0], q[1]-last[1]); if (d > 25){ if (run.length > 1) runs.push(run); run = []; acc = 0; } else { acc += d; if (acc < 2){ last = q; continue; } acc = 0; } }
+  for (const q of P){ if (q[4]){ if (run.length > 1) runs.push(run); run = []; acc = 0; last = null; continue; }   // walked, not driven: no road under it
+    if (last){ const d = Math.hypot(q[0]-last[0], q[1]-last[1]); if (d > 25){ if (run.length > 1) runs.push(run); run = []; acc = 0; } else { acc += d; if (acc < 2){ last = q; continue; } acc = 0; } }
     run.push([q[0], q[1]]); last = q; }
   if (run.length > 1) runs.push(run);
   return runs;
@@ -287,14 +285,13 @@ function rebuildRoad(){
 
 // ---- objects: clean low-poly HD-map shapes ----
 const lam = (c, e=0) => new THREE.MeshLambertMaterial({color:c, emissive:e});
-const MAT = {trunk:lam(0x4d3a28), leaf1:lam(0x27b863,0x06301a), leaf2:lam(0x3fdc7e,0x07381e), pole:lam(0x9aa5a0), cap:new THREE.MeshBasicMaterial({color:0xfff2a8}),
-  stop:lam(0xe0242f,0x3a0508), white:lam(0xffffff,0x222222), plate:lam(0xff5cc8,0x3a0a2c), warn:lam(0xffd23c,0x3a2c05), guide:lam(0x1f9e4f,0x05301a),
+const MAT = {trunk:lam(0x4d3a28), leaf1:lam(0x4b7352,0x0c140e), leaf2:lam(0x5d8763,0x0f1810), pole:lam(0x9aa5a0), cap:new THREE.MeshBasicMaterial({color:0xfff2a8}),
+  stop:lam(0xe0242f,0x3a0508), white:lam(0xffffff,0x222222), plate:lam(0xd5d9de,0x24272b), warn:lam(0xffd23c,0x3a2c05), guide:lam(0x1f9e4f,0x05301a),
   hwy:lam(0x2f6bff,0x081a40), hyd:lam(0xff3b3b,0x400808), bench:lam(0xb07a45), mail:lam(0x3d7bff,0x0a1a40), tl:lam(0x1a201d),
   red:new THREE.MeshBasicMaterial({color:0xff4040}), fence:lam(0xc58cff,0x200a30),
   house:new THREE.MeshLambertMaterial({color:0x9fc3ff, emissive:0x0a1830, transparent:true, opacity:0.5, depthWrite:false}),
   roof:new THREE.MeshLambertMaterial({color:0x6f9cff, emissive:0x0a1830, transparent:true, opacity:0.75}),
   foot:new THREE.MeshBasicMaterial({color:0x78aaff, transparent:true, opacity:0.18, depthWrite:false})};
-MAT.leaf1.flatShading = MAT.leaf2.flatShading = true;
 const edge = new THREE.LineBasicMaterial({color:0xcfe2ff, transparent:true, opacity:0.9});
 const box = (w,h,d,m,y) => { const o=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),m); o.position.y=y??h/2; return o; };
 const cyl = (r,h,m,y,seg=8) => { const o=new THREE.Mesh(new THREE.CylinderGeometry(r,r,h,seg),m); o.position.y=y??h/2; return o; };
@@ -394,8 +391,8 @@ function model(ob){
   switch(ob.o){
     case 'tree': { const h=Math.min(18,Math.max(4,ob.h||7)), w=Math.min(h*0.75,9,Math.max(2,ob.w||4));
       g.add(cyl(0.16,h*0.5,MAT.trunk));
-      const a=new THREE.Mesh(new THREE.IcosahedronGeometry(w/2,1),MAT.leaf1); a.position.y=h-w*0.6; a.scale.y=Math.max(0.9,(h*0.5)/w); g.add(a);
-      const b=new THREE.Mesh(new THREE.IcosahedronGeometry(w*0.34,1),MAT.leaf2); b.position.set(w*0.08,h-w*0.15,-w*0.05); g.add(b); break; }
+      const a=new THREE.Mesh(new THREE.IcosahedronGeometry(w/2,2),MAT.leaf1); a.position.y=h-w*0.6; a.scale.y=Math.max(0.9,(h*0.5)/w); g.add(a);
+      const b=new THREE.Mesh(new THREE.IcosahedronGeometry(w*0.34,2),MAT.leaf2); b.position.set(w*0.08,h-w*0.15,-w*0.05); g.add(b); break; }
     case 'house': { const w=Math.min(24,Math.max(7,ob.w||10)), d=10, h=Math.min(9,Math.max(3,ob.h||5));
       const g2=new THREE.Group(); g2.position.z=-d/2; g.add(g2);
       const f=new THREE.Mesh(new THREE.PlaneGeometry(w+2,d+2).rotateX(-Math.PI/2),MAT.foot); f.position.y=0.06; g2.add(f);
@@ -405,7 +402,7 @@ function model(ob){
       const r=new THREE.Mesh(rg,MAT.roof); g2.add(r, withEdges(r));
       const door=box(1,2.1,0.05,MAT.cap); door.position.set(0,1.05,d/2+0.03); g2.add(door);
       g.rotation.y=-(ob.hd||0); break; }
-    case 'shrub': { const w=Math.min(3,Math.max(0.8,ob.w||1.5)); const b=new THREE.Mesh(new THREE.IcosahedronGeometry(w/2,1),MAT.leaf1); b.scale.y=0.7; b.position.y=w*0.3; g.add(b); break; }
+    case 'shrub': { const w=Math.min(3,Math.max(0.8,ob.w||1.5)); const b=new THREE.Mesh(new THREE.IcosahedronGeometry(w/2,2),MAT.leaf1); b.scale.y=0.7; b.position.y=w*0.3; g.add(b); break; }
     case 'box': g.add(box(0.6,Math.max(0.6,Math.min(1.6,ob.h||1)),0.5,MAT.pole)); break;
     case 'pole': { const h=Math.max(4,Math.min(12,ob.h||7)); g.add(cyl(0.1,h,MAT.pole)); break; }
     case 'light': { const h=Math.max(5,Math.min(12,ob.h||8)); g.add(cyl(0.1,h,MAT.pole)); const arm=box(1.4,0.08,0.08,MAT.pole,h); arm.position.x=0.6; g.add(arm); const l=box(0.6,0.15,0.3,MAT.cap,h-0.1); l.position.x=1.2; g.add(l); break; }
@@ -807,7 +804,7 @@ function loop(t){
   fadeAgents(t);
   const y = UP(pos.e,pos.n);
   walker.position.set(pos.e, y, -pos.n); walker.rotation.y = -pos.hd;
-  const s = 1 + 0.25*Math.sin(t/300); ring.scale.set(s,s,s); ring.material.opacity = 0.5 + 0.3*Math.sin(t/300);
+  const s = 1 + 0.25*Math.sin(t/300); ring.scale.set(s,s,s); ring.material.opacity = M.mode==='walk' ? 0.35 + 0.15*Math.sin(t/300) : 0;
   const u = terrain.material.uniforms; u.uCam.value.copy(cam.position); u.uTime.value = t/1000; u.uMe.value.set(pos.e, pos.n);
   pts.material.uniforms.uTime.value = t/1000; pts.material.uniforms.uScale.value = el.clientHeight*renderer.getPixelRatio()/ (2*Math.tan(cam.fov*Math.PI/360));
   sky.position.copy(cam.position);
@@ -816,7 +813,7 @@ function loop(t){
     if (M.top){ ctl.target.lerp(tgt, 0.15); cam.position.lerp(new THREE.Vector3(pos.e, y+(M.mode==='walk'?38:80), -pos.n+0.01), 0.15); }
     else {
       // chase camera: behind and above, turning with you
-      const back = M.mode==='walk' ? 16 : 26, up = M.mode==='walk' ? 10 : 13;
+      const back = M.mode==='walk' ? 15 : 22, up = M.mode==='walk' ? 10 : 13;
       camOff.set(-Math.sin(pos.hd)*back, up, Math.cos(pos.hd)*back);
       ctl.target.lerp(tgt.clone().add(new THREE.Vector3(Math.sin(pos.hd)*6, 0, -Math.cos(pos.hd)*6)), 0.12);
       cam.position.lerp(tgt.clone().add(camOff), 0.06);

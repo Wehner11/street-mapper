@@ -3,236 +3,269 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#050d09">
+<meta name="theme-color" content="#0b0d10">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>Street mapper</title>
 <meta name="claude:search" content="A phone street-mapping app with walking, car windshield and side-window modes. Press Start mapping and the camera view shows what the AI sees, such as sidewalks, road, lane lines, grass, rock, trees, houses, poles and signs, day or night, while a dark 3D HD map with a green contour-lined terrain builds live. Similar to a self-driving car's HD map view. Recorded videos can also be loaded and mapped.">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..800&display=swap" rel="stylesheet">
 <style>
-:root{color-scheme:dark;--bg:#050d09;--panel:#0b1711;--panel2:#10201a;--line:#1b3326;--ink:#eaf4ee;--dim:#8fa89a;--cyan:#5fe3ee;--green:#3fd47a;--red:#ff4d5e;--yellow:#ffd23c}
+:root{color-scheme:dark;--bg:#0b0d10;--panel:#16191e;--panel2:#1e2228;--line:#2c323a;--ink:#f4f5f6;--dim:#a3abb5;--paint:#ffd23c;--cyan:#ffd23c;--green:#46c46a;--red:#ff453a;--yellow:#ffd23c;
+  --st:env(safe-area-inset-top,0px);--sb:env(safe-area-inset-bottom,0px);--glass:rgba(14,16,20,.72)}
 *{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
 html,body{height:100%;margin:0}
-body{background:var(--bg);color:var(--ink);font:16px/1.45 Archivo,system-ui,-apple-system,sans-serif;overflow:hidden;display:flex;flex-direction:column;padding:env(safe-area-inset-top,0) env(safe-area-inset-right,0) 0 env(safe-area-inset-left,0);-webkit-tap-highlight-color:transparent}
-svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
-button{font:inherit;color:inherit;cursor:pointer}
-button:focus-visible,input:focus-visible{outline:3px solid var(--cyan);outline-offset:2px}
+body{background:#000;color:var(--ink);font:16px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,"Segoe UI",Roboto,sans-serif;overflow:hidden;-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none;overscroll-behavior:none}
+svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+button{font:inherit;color:inherit;cursor:pointer;touch-action:manipulation}
+button:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid var(--paint);outline-offset:2px}
+.glass{background:var(--glass);backdrop-filter:blur(18px) saturate(1.3);-webkit-backdrop-filter:blur(18px) saturate(1.3)}
 
-header{display:flex;align-items:center;gap:8px;padding:8px 12px 8px 16px;min-height:56px}
-h1{font-size:19px;line-height:1.05;margin:0;font-weight:800;font-stretch:118%;letter-spacing:-.01em;white-space:nowrap}
-#modeBtn{display:flex;align-items:center;gap:6px;border:1px solid var(--line);background:var(--panel);border-radius:99px;padding:6px 10px 6px 8px;min-height:40px;font-weight:700;font-size:14px}
-#modeBtn svg{width:18px;height:18px;color:var(--cyan)}
-.chips{margin-left:auto;display:flex;gap:6px;align-items:center}
-.chip{display:flex;align-items:center;gap:5px;font-size:13px;font-weight:600;color:var(--dim);background:var(--panel);border:1px solid var(--line);border-radius:99px;padding:5px 9px;white-space:nowrap}
-.chip svg{width:15px;height:15px}
-.chip i{width:8px;height:8px;border-radius:50%;background:#53625a}
-.chip.ok i{background:var(--green);box-shadow:0 0 8px var(--green)}
-.chip.wait i{background:var(--yellow)}
-#nightChip{color:#cfe0ff;border-color:#2c3e6a;background:#0e1730}
-#nightChip[hidden]{display:none}
-
-#stage{position:relative;flex:1;overflow:hidden;margin:0 8px;border-radius:20px;background:#000;isolation:isolate}
+/* the camera or the map fills the whole screen; everything else floats on it */
+#stage{position:fixed;inset:0;background:#000;isolation:isolate}
 #stage>section{position:absolute;inset:0}
-#stage>section[hidden]{display:none}
 #camv{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
-#mapv{position:absolute;inset:0;background:radial-gradient(120% 80% at 50% 0%,#0c2a1c 0%,#041009 55%,#020805 100%)}
+#mapv{position:absolute;inset:0;background:var(--bg)}
 #mapv canvas{display:block;width:100%!important;height:100%!important;touch-action:none}
-.tabs{position:absolute;z-index:6;top:10px;left:10px;display:flex;background:rgba(5,13,9,.78);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border:1px solid var(--line);border-radius:99px;padding:3px}
-.tabs button{border:0;background:none;color:var(--dim);font-weight:700;font-size:14px;padding:8px 14px;border-radius:99px;min-height:38px}
-.tabs button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
-.glass{background:rgba(5,13,9,.78);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border:1px solid var(--line);border-radius:14px}
-#mini{position:absolute;z-index:4;top:10px;right:10px;width:118px;height:118px;border-radius:16px;border:1px solid var(--line);background:#06120c;cursor:pointer}
-.hud{position:absolute;z-index:4;left:10px;bottom:10px;padding:8px 12px;font-size:13px;line-height:1.5;max-width:calc(100% - 20px)}
+
+header{position:fixed;z-index:10;top:calc(var(--st) + 10px);left:12px;right:12px;display:flex;align-items:flex-start;gap:8px;pointer-events:none}
+header>*{pointer-events:auto}
+h1{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);margin:0}
+#modeBtn,.chip{display:flex;align-items:center;gap:7px;border:0;border-radius:99px;min-height:44px;font-weight:600;font-size:15px;white-space:nowrap}
+#modeBtn{padding:0 12px 0 13px}
+#modeBtn svg:last-child{width:14px;height:14px;color:var(--dim)}
+.chips{margin-left:auto;display:flex;gap:8px}
+.chip{padding:0 14px;font-variant-numeric:tabular-nums}
+.chip i{width:9px;height:9px;border-radius:50%;background:#6b7480}
+.chip.ok i{background:var(--green)}
+.chip.wait i{background:var(--paint);animation:pulse 1.2s infinite}
+.chip svg{width:16px;height:16px}
+@keyframes pulse{50%{opacity:.3}}
+body.home header{display:none}
+
+#mini{position:absolute;z-index:4;top:calc(var(--st) + 64px);right:12px;width:104px;height:104px;border-radius:50%;background:var(--bg);box-shadow:0 0 0 2px rgba(255,255,255,.18),0 6px 20px rgba(0,0,0,.45);cursor:pointer}
+#torch{position:absolute;z-index:4;right:12px;top:calc(var(--st) + 180px)}
+.icon{display:flex;align-items:center;justify-content:center;gap:6px;width:48px;height:48px;border-radius:50%;border:0;font-weight:600;font-size:13px;padding:0}
+.icon[aria-pressed=true]{background:var(--ink);color:#0b0d10}
+.hud{position:absolute;z-index:4;left:12px;right:12px;bottom:calc(var(--sb) + 172px);padding:8px 12px;font-size:12px;line-height:1.5;border-radius:12px}
 .hud b{color:var(--ink)} .hud span{color:var(--dim)}
-#legend{display:flex;flex-wrap:wrap;gap:2px 10px;max-width:300px;margin-bottom:4px}
-#legend i{display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:5px;vertical-align:0}
-#legend[hidden]{display:none}
-#nightBanner{position:absolute;z-index:4;left:50%;top:58px;transform:translateX(-50%);display:flex;gap:6px;align-items:center;font-size:13px;font-weight:700;color:#cfe0ff;background:rgba(14,23,48,.85);border:1px solid #2c3e6a;border-radius:99px;padding:6px 12px;white-space:nowrap}
-#nightBanner[hidden]{display:none}
-#torch{position:absolute;z-index:4;right:10px;top:138px}
-#torch[hidden]{display:none}
+#legend{display:flex;flex-wrap:wrap;gap:2px 10px;margin-bottom:4px}
+#legend i{display:inline-block;width:9px;height:9px;border-radius:3px;margin-right:5px}
+#nightBanner{position:absolute;z-index:4;left:12px;top:calc(var(--st) + 64px);display:flex;gap:6px;align-items:center;font-size:13px;font-weight:600;border-radius:99px;padding:6px 12px}
 
-#panel{position:absolute;z-index:4;left:10px;bottom:10px;width:min(300px,calc(100% - 76px));max-height:calc(100% - 70px);overflow:auto;padding:0}
-#panel summary{list-style:none;display:flex;align-items:baseline;gap:8px;padding:10px 14px;cursor:pointer;font-weight:700}
-#panel summary::-webkit-details-marker{display:none}
-#panel summary span{color:var(--dim);font-weight:500;font-size:13px;margin-left:auto}
-#counts{display:grid;grid-template-columns:1fr auto;gap:2px 14px;padding:0 14px 12px;font-size:14px}
-#counts span{color:var(--dim)} #counts b{text-align:right}
-#counts .h{grid-column:1/-1;color:var(--cyan);font-weight:700;font-size:12px;margin-top:6px}
-#mapbtns{position:absolute;z-index:4;right:10px;bottom:10px;display:flex;flex-direction:column;gap:8px}
-.icon{display:flex;align-items:center;justify-content:center;gap:6px;min-width:46px;min-height:46px;border-radius:14px;border:1px solid var(--line);background:rgba(5,13,9,.82);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);font-weight:700;font-size:13px;padding:0 12px}
-.icon[aria-pressed=true]{border-color:var(--cyan);color:var(--cyan)}
-
-footer{display:flex;gap:8px;align-items:stretch;padding:10px 8px calc(10px + env(safe-area-inset-bottom,0))}
-#go{flex:1;display:flex;align-items:center;justify-content:center;gap:10px;min-height:56px;border:0;border-radius:18px;background:var(--green);color:#03140a;font-weight:800;font-size:18px;font-stretch:112%;box-shadow:0 6px 24px rgba(63,212,122,.25)}
-#go svg{width:22px;height:22px}
-#go.on{background:var(--red);color:#fff;box-shadow:0 6px 24px rgba(255,77,94,.25)}
+/* bottom controls */
+footer{position:fixed;z-index:10;left:0;right:0;bottom:0;padding:44px 18px calc(var(--sb) + 14px);display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:12px 8px;background:linear-gradient(transparent,rgba(0,0,0,.72) 45%);pointer-events:none}
+footer>*{pointer-events:auto}
+#line{grid-column:1/-1;justify-self:center;display:flex;align-items:center;gap:8px;font-size:15px;font-weight:600;text-align:center;text-shadow:0 1px 4px #000;min-height:22px;font-variant-numeric:tabular-nums}
+.tabs{grid-column:1/-1;justify-self:center;display:flex;border-radius:99px;padding:3px}
+.tabs button{border:0;background:none;color:var(--ink);font-weight:600;font-size:15px;padding:0 20px;border-radius:99px;min-height:40px}
+.tabs button[aria-pressed=true]{background:var(--ink);color:#0b0d10}
+#go{grid-column:2;display:grid;justify-items:center;gap:6px;border:0;background:none;padding:0;font-size:13px;font-weight:600;min-width:104px}
+#go svg{display:none}
+#go::before{content:"";width:72px;height:72px;border-radius:50%;border:4px solid #fff;background:radial-gradient(circle,var(--red) 0 27px,transparent 28px);transition:transform .15s}
+#go:active::before{transform:scale(.94)}
+#go.on::before{background:linear-gradient(var(--red),var(--red)) center/28px 28px no-repeat;border-color:rgba(255,255,255,.9)}
 #go:disabled{opacity:.45}
-.fbtn{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;min-width:62px;border:1px solid var(--line);background:var(--panel);border-radius:18px;font-size:12px;font-weight:700;color:var(--dim)}
-.fbtn svg{color:var(--ink)}
+.fbtn{display:grid;justify-items:center;gap:5px;border:0;background:none;font-size:13px;font-weight:600;min-width:72px;min-height:56px;padding:6px;text-shadow:0 1px 4px #000}
+.fbtn svg{width:26px;height:26px}
+#vid{justify-self:start;grid-column:1} #set{justify-self:end;grid-column:3}
 
-#msg{position:absolute;z-index:8;left:50%;bottom:16px;transform:translateX(-50%);background:var(--ink);color:var(--bg);border-radius:12px;padding:9px 14px;font-size:14px;font-weight:600;max-width:calc(100% - 32px);width:max-content;text-align:center;pointer-events:none;opacity:0;transition:opacity .25s}
-#msg.show{opacity:1}
-#intro{position:absolute;z-index:5;inset:0;display:grid;place-items:center;padding:28px;text-align:center;background:radial-gradient(90% 70% at 50% 40%,#0d2a1d,#030a06)}
-#intro[hidden]{display:none}
-#intro div{max-width:440px}
-#intro svg.hero{width:min(260px,70%);height:auto;margin-bottom:14px;stroke-width:1.5}
-#intro h2{font-size:34px;line-height:1.05;margin:0 0 10px;font-stretch:115%;font-weight:800}
-#intro p{color:var(--dim);margin:0 0 10px}
-#load{font-size:14px;color:var(--cyan);font-weight:600}
-.bar{height:4px;border-radius:4px;background:var(--line);overflow:hidden;margin:10px auto 0;width:200px}
-.bar i{display:block;height:100%;width:0;background:var(--cyan);transition:width .2s}
-
-dialog{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:22px;padding:0;width:min(460px,calc(100% - 20px));max-height:calc(100% - 30px)}
-dialog::backdrop{background:rgba(0,0,0,.6)}
-dialog form{padding:18px;display:grid;gap:14px}
-dialog h3{margin:0;font-size:22px;font-stretch:112%;line-height:1.1}
-.grp{display:grid;gap:12px;padding:12px;border-radius:16px;background:var(--panel2)}
-.grp h4{margin:0;font-size:13px;color:var(--cyan)}
-label{display:grid;gap:2px;font-size:14px;color:var(--dim)}
-label output{color:var(--ink);font-weight:700}
-input[type=range]{width:100%;accent-color:var(--cyan);min-height:30px}
-.chk{display:flex;align-items:center;gap:10px;color:var(--ink);font-size:15px}
-.chk input{width:22px;height:22px;accent-color:var(--cyan)}
-.seg{display:flex;background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:3px}
-.seg button{flex:1;border:0;background:none;color:var(--dim);font-weight:700;font-size:14px;min-height:40px;border-radius:9px}
-.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
-.row{display:flex;gap:8px;flex-wrap:wrap}
-.btn{min-height:44px;border-radius:12px;border:1px solid var(--line);background:var(--bg);font-weight:700;font-size:14px;padding:0 14px}
-.btn.pri{background:var(--cyan);color:#03140a;border:0}
-.btn.warn{color:var(--red)}
-.note{font-size:13px;color:var(--dim);margin:0}
+/* home */
+#intro{position:absolute;z-index:5;inset:0;background:var(--bg);overflow:auto;padding:calc(var(--st) + 30px) 20px calc(var(--sb) + 180px);display:flex}
+#intro>div{margin:auto;width:100%;max-width:440px}
+#intro h2{font-size:34px;line-height:1.08;letter-spacing:-.025em;margin:0 0 22px;font-weight:700;text-wrap:balance}
+#intro h2 em{font-style:normal;color:var(--paint)}
 .modes{display:grid;gap:10px}
-.mcard{display:grid;grid-template-columns:84px 1fr;gap:12px;align-items:center;text-align:left;border:1px solid var(--line);background:var(--bg);border-radius:16px;padding:10px}
-.mcard[aria-pressed=true]{border-color:var(--cyan);box-shadow:inset 0 0 0 1px var(--cyan)}
-.mcard svg{width:84px;height:60px;stroke-width:1.6;color:var(--cyan)}
-.mcard b{display:block;font-size:17px}
-.mcard span{display:block;font-size:13px;color:var(--dim);line-height:1.35}
-#sideRow[hidden]{display:none}
-#tagmenu{position:absolute;z-index:7;display:none;flex-wrap:wrap;gap:6px;padding:8px;width:240px}
+.mcard{display:grid;grid-template-columns:64px 1fr 24px;gap:14px;align-items:center;text-align:left;border:0;background:var(--panel);border-radius:18px;padding:14px 16px;min-height:84px;box-shadow:inset 0 0 0 1px transparent}
+.mcard svg{width:64px;height:46px;stroke-width:2.2;color:var(--dim)}
+.mcard b{display:block;font-size:18px;font-weight:600}
+.mcard span{display:block;font-size:14px;color:var(--dim);line-height:1.35;margin-top:1px}
+.mcard i{width:22px;height:22px;border-radius:50%;border:2px solid #4b5460}
+.mcard[aria-pressed=true]{background:var(--panel2);box-shadow:inset 0 0 0 2px var(--paint)}
+.mcard[aria-pressed=true] svg{color:var(--paint)}
+.mcard[aria-pressed=true] i{border:7px solid var(--paint)}
+#homeSide{margin-top:10px}
+#loadRow{margin-top:22px;min-height:44px}
+#load{font-size:15px;color:var(--dim);margin:0}
+.bar{height:4px;border-radius:4px;background:var(--line);overflow:hidden;margin:10px 0 0}
+.bar i{display:block;height:100%;width:0;background:var(--paint);transition:width .25s}
+.bar.done{visibility:hidden}
+
+/* map */
+#panel{position:absolute;z-index:4;left:12px;top:calc(var(--st) + 64px);width:min(330px,calc(100% - 84px));max-height:calc(100% - var(--st) - 270px);overflow:auto;border-radius:16px}
+#panel summary{list-style:none;display:flex;align-items:center;gap:8px;padding:0 14px;min-height:44px;cursor:pointer;font-weight:600;font-size:15px}
+#panel summary::-webkit-details-marker{display:none}
+#panel summary::after{content:"";margin-left:auto;width:8px;height:8px;border:solid var(--dim);border-width:0 2px 2px 0;transform:rotate(45deg) translate(-2px,-2px);transition:transform .2s}
+#panel[open] summary::after{transform:rotate(225deg) translate(-2px,-2px)}
+#sumTxt{font-variant-numeric:tabular-nums}
+#counts{display:grid;grid-template-columns:1fr auto;gap:4px 14px;padding:0 14px 12px;font-size:14px}
+#counts span{color:var(--dim)} #counts b{text-align:right;font-weight:600}
+#counts .h{grid-column:1/-1;color:var(--ink);font-weight:600;margin-top:8px}
+#ppGo{display:block;width:calc(100% - 28px);margin:0 14px 14px;min-height:44px;border:0;border-radius:12px;background:var(--paint);color:#1a1400;font-weight:600;font-size:15px}
+#mapbtns{position:absolute;z-index:4;right:12px;top:calc(var(--st) + 64px);display:flex;flex-direction:column;gap:10px}
+#mapEmpty{position:absolute;z-index:3;left:0;right:0;top:36%;text-align:center;padding:0 40px;pointer-events:none}
+#mapEmpty b{display:block;font-size:22px;letter-spacing:-.01em} #mapEmpty span{color:var(--dim);display:block;margin-top:6px}
+
+#msg{position:fixed;z-index:30;left:50%;top:calc(var(--st) + 122px);transform:translate(-50%,-8px);background:var(--ink);color:#0b0d10;border-radius:14px;padding:11px 16px;font-size:15px;font-weight:600;line-height:1.3;max-width:min(420px,calc(100% - 32px));width:max-content;text-align:center;pointer-events:none;opacity:0;transition:opacity .2s,transform .2s;box-shadow:0 8px 30px rgba(0,0,0,.5)}
+#msg.show{opacity:1;transform:translate(-50%,0)}
+#ppBox{position:fixed;z-index:29;left:50%;bottom:calc(var(--sb) + 210px);transform:translateX(-50%);border-radius:14px;padding:12px 16px;width:min(320px,calc(100% - 32px));font-size:15px;font-weight:600}
+#ppBox .bar{margin-top:9px}
+
+/* sheets */
+dialog{background:var(--panel);color:var(--ink);border:0;border-radius:24px 24px 0 0;padding:0;margin:auto auto 0;width:min(520px,100%);max-width:100%;max-height:calc(100% - var(--st) - 24px);overscroll-behavior:contain}
+dialog[open]{animation:up .22s ease-out}
+@keyframes up{from{transform:translateY(40px);opacity:0}}
+dialog::backdrop{background:rgba(0,0,0,.55)}
+dialog form{padding:0 18px calc(var(--sb) + 22px);display:grid;gap:14px}
+.dh{position:sticky;top:0;z-index:2;background:var(--panel);display:flex;align-items:center;justify-content:space-between;margin:0 -18px;padding:16px 18px 8px}
+dialog h3{margin:0;font-size:22px;letter-spacing:-.01em;line-height:1.1}
+.x{border:0;background:var(--panel2);border-radius:99px;min-height:40px;padding:0 18px;font-weight:600;font-size:15px}
+.grp{display:grid;gap:12px;padding:16px;border-radius:18px;background:var(--panel2)}
+.grp h4{margin:0;font-size:16px;font-weight:600}
+label{display:grid;grid-template-columns:1fr auto;gap:2px 10px;font-size:15px}
+label output{font-weight:600;font-variant-numeric:tabular-nums}
+label small{display:block}
+label small,.note{font-size:13px;color:var(--dim);margin:0;line-height:1.4;grid-column:1/-1}
+input[type=range]{grid-column:1/-1;width:100%;accent-color:var(--paint);min-height:32px;margin:0}
+.chk{display:flex;align-items:center;gap:12px;min-height:32px}
+.chk span{flex:1}
+.chk input{appearance:none;-webkit-appearance:none;order:2;margin:0;width:51px;height:31px;border-radius:99px;background:#454c56;position:relative;transition:background .15s;flex:none}
+.chk input::after{content:"";position:absolute;left:2px;top:2px;width:27px;height:27px;border-radius:50%;background:#fff;transition:transform .15s}
+.chk input:checked{background:var(--green)} .chk input:checked::after{transform:translateX(20px)}
+.seg{display:flex;background:var(--bg);border-radius:12px;padding:3px}
+.seg button{flex:1;border:0;background:none;color:var(--dim);font-weight:600;font-size:15px;min-height:42px;border-radius:9px}
+.seg button[aria-pressed=true]{background:var(--ink);color:#0b0d10}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.btn{min-height:48px;border-radius:12px;border:0;background:#2d333c;font-weight:600;font-size:15px;padding:0 14px}
+.btn.pri{background:var(--paint);color:#1a1400}
+.btn.warn{color:#ff8079}
+.wide{grid-column:1/-1}
+#adv>summary{list-style:none;cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:600;color:var(--dim)}
+#adv>summary::-webkit-details-marker{display:none}
+#adv[open]>summary{margin-bottom:6px}
+#adv>div{display:grid;gap:14px}
+#tagmenu{position:absolute;z-index:7;display:none;flex-wrap:wrap;gap:6px;padding:8px;width:240px;border-radius:16px}
 #tagmenu.show{display:flex}
-#tagmenu button{min-height:40px;border-radius:10px;border:1px solid var(--line);background:var(--bg);font-weight:600;font-size:14px;padding:0 10px}
+#tagmenu button{min-height:44px;border-radius:10px;border:0;background:#2d333c;font-weight:600;font-size:14px;padding:0 12px}
 #signs{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px}
-#signs figure{margin:0;background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:6px;text-align:center;font-size:12px}
+#signs figure{margin:0;background:var(--panel2);border-radius:12px;padding:6px;text-align:center;font-size:12px}
 #signs img{width:100%;height:72px;object-fit:contain;border-radius:6px;background:#000}
-#signs figcaption{margin-top:4px;color:var(--dim)}
-#signs figcaption b{display:block;color:var(--ink)}
-@media (prefers-reduced-motion:reduce){#msg,.bar i{transition:none}}
-@media (max-width:440px){h1{font-size:16px;font-stretch:100%}}
-@media (max-width:400px){h1{display:none}}
+#signs figcaption{margin-top:4px;color:var(--dim)} #signs figcaption b{display:block;color:var(--ink)}
+
+/* phone on its side: controls move to the right edge, out of the road */
+@media (orientation:landscape) and (max-height:520px){
+  footer{left:auto;top:0;width:132px;padding:calc(var(--st) + 10px) calc(env(safe-area-inset-right,0px) + 10px) calc(var(--sb) + 10px) 10px;grid-template-columns:1fr 1fr;grid-template-rows:auto 1fr auto auto;gap:8px 4px;background:linear-gradient(90deg,transparent,rgba(0,0,0,.6))}
+  .tabs{padding:3px} .tabs button{padding:0 10px;font-size:13px}
+  #line{display:none}
+  #go{grid-column:1/-1;align-self:center} #vid{grid-column:1;min-width:0} #set{grid-column:2;min-width:0} .fbtn{font-size:12px;padding:4px 0}
+  header{right:calc(env(safe-area-inset-right,0px) + 144px);left:calc(env(safe-area-inset-left,0px) + 12px)}
+  #mini{right:calc(env(safe-area-inset-right,0px) + 144px);width:88px;height:88px} #torch,#mapbtns{right:calc(env(safe-area-inset-right,0px) + 144px)} #torch{top:160px}
+  #intro{padding:20px 160px 20px calc(env(safe-area-inset-left,0px) + 20px)} #intro h2{font-size:24px;margin-bottom:12px} .mcard{min-height:60px;padding:8px 14px}
+  .hud{bottom:10px;right:150px} #panel{left:calc(env(safe-area-inset-left,0px) + 12px);max-height:calc(100% - 80px)} #ppBox{bottom:16px}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 </style>
 </head>
-<body>
-<header>
-  <h1>Street mapper</h1>
-  <button id="modeBtn" aria-label="Change mode"><svg id="modeIco" viewBox="0 0 24 24"></svg><span id="modeName">Walking</span><svg viewBox="0 0 24 24" style="width:14px;height:14px;color:var(--dim)"><path d="m6 9 6 6 6-6"/></svg></button>
-  <div class="chips">
-    <span class="chip" id="nightChip" hidden><svg viewBox="0 0 24 24"><path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z"/></svg>Night</span>
-    <span class="chip" id="gpsChip"><i></i><span id="gpsTxt">GPS</span></span>
-  </div>
-</header>
+<body class="home">
+<h1>Street mapper</h1>
 <div id="stage">
-  <div class="tabs" role="group" aria-label="View">
-    <button id="tabCam" aria-pressed="true">Camera</button>
-    <button id="tabMap" aria-pressed="false">3D map</button>
-  </div>
   <section id="camSec">
-    <canvas id="camv" aria-label="Camera view with what the AI sees"></canvas>
-    <canvas id="mini" width="236" height="236" aria-label="Mini map. Tap to open the 3D map"></canvas>
-    <button class="icon" id="torch" hidden aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M9 2h6l-1 7h-4L9 2Z"/><path d="M10 9v11a2 2 0 0 0 4 0V9"/></svg>Light</button>
-    <div id="nightBanner" hidden><svg viewBox="0 0 24 24" style="width:16px;height:16px"><path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z"/></svg><span id="nightTxt">Night vision on</span></div>
+    <canvas id="camv" aria-label="Camera view with the lines and signs the app sees"></canvas>
+    <canvas id="mini" width="236" height="236" aria-label="Small map. Tap to open the full map"></canvas>
+    <button class="icon glass" id="torch" hidden aria-pressed="false" aria-label="Light"><svg viewBox="0 0 24 24"><path d="M9 2h6l-1 7h-4L9 2Z"/><path d="M10 9v11a2 2 0 0 0 4 0V9"/></svg></button>
+    <div id="nightBanner" class="glass" hidden><span id="nightTxt">Night vision on</span></div>
     <div id="intro"><div>
-      <svg class="hero" viewBox="0 0 260 150" aria-hidden="true">
-        <path d="M10 140 L110 40 L150 40 L250 140" stroke="#2a4a38"/>
-        <path d="M130 46 v10 M130 66 v14 M130 92 v18 M130 122 v18" stroke="#ffd23c" stroke-width="3"/>
-        <path d="M70 140 L118 46" stroke="#eaf4ee"/><path d="M190 140 L142 46" stroke="#eaf4ee"/>
-        <path d="M20 140 L104 46" stroke="#5fe3ee" stroke-dasharray="3 5"/>
-        <circle cx="52" cy="68" r="16" stroke="#3fd47a"/><path d="M52 84v22" stroke="#8a6a48"/>
-        <rect x="196" y="58" width="40" height="30" stroke="#78aaff"/><path d="M192 60 L216 40 L240 60" stroke="#78aaff"/>
-        <path d="M88 76v24" stroke="#9aa5a0"/><rect x="80" y="64" width="16" height="13" rx="2" stroke="#ff5ac8"/>
-      </svg>
-      <h2>Map the street as you go.</h2>
-      <p id="introTip">Hold the phone upright at chest height, pointed along the sidewalk, and press Start mapping.</p>
-      <p id="load">Loading AI models…</p>
-      <div class="bar"><i id="loadBar"></i></div>
+      <h2>Drive a road.<br><em>Get its map.</em></h2>
+      <div class="modes" id="homeModes" role="group" aria-label="How is the phone placed?"></div>
+      <div class="seg" id="homeSide" hidden><button type="button" data-v="left">Left window</button><button type="button" data-v="right">Right window</button></div>
+      <div id="loadRow"><p id="load">Getting ready…</p><div class="bar" id="loadBarBox"><i id="loadBar"></i></div></div>
     </div></div>
-    <div class="hud glass"><div id="legend"></div><div id="camhud"></div></div>
+    <div class="hud glass" id="hudBox" hidden><div id="legend"></div><div id="camhud"></div></div>
     <div id="tagmenu" class="glass" role="menu" aria-label="Tag this spot"></div>
   </section>
   <section id="mapSec" hidden>
     <div id="mapv"></div>
-    <details id="panel" class="glass" open><summary>Mapped <span id="sumTxt"></span></summary><div id="counts"></div></details>
+    <div id="mapEmpty" hidden><b>No map yet</b><span>Start mapping and the road draws itself here.</span></div>
+    <details id="panel" class="glass"><summary><span id="sumTxt">Mapped so far</span></summary><div id="counts"></div></details>
     <div id="mapbtns">
-      <button class="icon" id="idSigns" title="Identify signs with Claude" hidden><svg viewBox="0 0 24 24"><path d="M12 2 22 12 12 22 2 12Z"/><path d="M12 8v5M12 16h.01"/></svg></button>
-      <button class="icon" id="follow" aria-pressed="true" title="Follow me"><svg viewBox="0 0 24 24"><path d="M3 11 21 3l-8 18-2-8-8-2Z"/></svg></button>
-      <button class="icon" id="topdown" aria-pressed="false" title="Top view"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 12h16M12 4v16"/></svg></button>
+      <button class="icon glass" id="follow" aria-pressed="true" aria-label="Follow me"><svg viewBox="0 0 24 24"><path d="M3 11 21 3l-8 18-2-8-8-2Z"/></svg></button>
+      <button class="icon glass" id="topdown" aria-pressed="false" aria-label="View from above"><svg viewBox="0 0 24 24"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2-6-2ZM9 4v14M15 6v14"/></svg></button>
+      <button class="icon glass" id="idSigns" aria-label="Signs found" hidden><svg viewBox="0 0 24 24"><path d="M8 2h8l6 6v8l-6 6H8l-6-6V8Z"/></svg></button>
     </div>
   </section>
-  <div id="msg" role="status" aria-live="polite"></div>
 </div>
+<header>
+  <button id="modeBtn" class="glass" aria-label="Change how the phone is placed"><svg id="modeIco" viewBox="0 0 24 24"></svg><span id="modeName">Car</span><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+  <div class="chips">
+    <span class="chip glass" id="nightChip" hidden>Night</span>
+    <span class="chip glass" id="gpsChip"><i></i><span id="gpsTxt">GPS</span></span>
+  </div>
+</header>
+<div id="msg" role="status" aria-live="polite"></div>
 <footer>
-  <button id="go" disabled><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg><span id="goTxt">Start mapping</span></button>
-  <button class="fbtn" id="vid" title="Map a recorded video"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="13" height="12" rx="2"/><path d="m16 10 5-3v10l-5-3"/></svg>Video</button>
-  <button class="fbtn" id="set" title="Settings"><svg viewBox="0 0 24 24"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>Settings</button>
+  <div id="line" aria-live="off"></div>
+  <div class="tabs glass" role="group" aria-label="View">
+    <button id="tabCam" aria-pressed="true">Camera</button>
+    <button id="tabMap" aria-pressed="false">Map</button>
+  </div>
+  <button class="fbtn" id="vid"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m10 9 5 3-5 3Z"/></svg>Use a video</button>
+  <button id="go" disabled><span id="goTxt">Start</span></button>
+  <button class="fbtn" id="set"><svg viewBox="0 0 24 24"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.6"/><circle cx="8" cy="17" r="2.6"/></svg>Settings</button>
   <input type="file" id="file" accept="video/*,.json,application/json" multiple hidden>
   <input type="file" id="bfile" accept=".json,application/json" hidden>
 </footer>
 
-<dialog id="modeDlg"><form method="dialog">
-  <h3>How is the phone mounted?</h3>
+<dialog id="modeDlg" aria-labelledby="mdT"><form method="dialog">
+  <div class="dh"><h3 id="mdT">Where is the phone?</h3><button class="x" value="ok">Done</button></div>
   <div class="modes" id="modes"></div>
-  <div id="sideRow" class="grp"><h4>Which window?</h4><div class="seg" id="sideSeg"><button type="button" data-v="left">Left window</button><button type="button" data-v="right">Right window</button></div>
-  <p class="note">Point the back camera out the window, roughly level. A little upward is fine. Keep it close to the glass to cut reflections, especially at night.</p></div>
-  <button class="btn pri" value="ok">Done</button>
+  <div id="sideRow"><div class="seg" id="sideSeg"><button type="button" data-v="left">Left window</button><button type="button" data-v="right">Right window</button></div></div>
 </form></dialog>
 
-<dialog id="dlg"><form method="dialog">
-  <h3>Settings</h3>
-  <div class="grp"><h4>Camera</h4>
-    <label>Phone height above the ground (<span id="hMode">walking</span>) <output id="hOut"></output><input type="range" id="camH" min="0.6" max="2.2" step="0.05" value="1.35"></label>
-    <label>Camera field of view, long side <output id="fOut"></output><input type="range" id="fov" min="45" max="110" step="1" value="66"></label>
-    <label>Camera tilt down, for videos and phones without a tilt sensor <output id="tOut"></output><input type="range" id="tilt" min="-15" max="45" step="1" value="18"></label>
-    <label>Dashboard / hood at the bottom of the picture to ignore (car and side window). Found automatically and remembered; this sets a minimum <output id="dOut"></output><input type="range" id="dash" min="0" max="60" step="1" value="0"></label>
+<dialog id="dlg" aria-labelledby="stT"><form method="dialog">
+  <div class="dh"><h3 id="stT">Settings</h3><button class="x" value="ok">Done</button></div>
+  <div class="grp"><h4>Last drive</h4>
+    <button type="button" class="btn pri" id="dpExp">Share the last drive</button>
+    <p class="note" id="dpNote">Shares two files: the video, and a file with GPS and every sensor. Save both to Files, then upload both to Claude.</p>
+  </div>
+  <div class="grp"><h4>Recording</h4>
+    <label class="chk"><span>Record sound<small>Anything said in the car is recorded too</small></span><input type="checkbox" id="recSound" checked></label>
+    <label>Phone height off the ground <output id="hOut"></output><input type="range" id="camH" min="0.6" max="2.2" step="0.05" value="1.35"></label>
   </div>
   <div class="grp"><h4>Night vision</h4>
     <div class="seg" id="nightSeg"><button type="button" data-v="auto">Auto</button><button type="button" data-v="on">On</button><button type="button" data-v="off">Off</button></div>
-    <p class="note">Brightens dark video before the AI sees it, blends frames to cut grain, and trusts only nearby, lit things. Daytime passes of the same street outrank night ones.</p>
-  </div>
-  <div class="grp"><h4>View</h4>
-    <label>Hill height exaggeration <output id="xOut"></output><input type="range" id="exag" min="1" max="4" step="0.5" value="2"></label>
-    <label class="chk"><input type="checkbox" id="debugOv"> AI debug overlays on camera</label>
-    <label class="chk"><input type="checkbox" id="recSound" checked> Record sound in the drive video (rumble strips, bridge joints; also anything said in the cab)</label>
-    <label class="chk"><input type="checkbox" id="useDet" checked> Detect stop signs, hydrants, benches, lights</label>
-  </div>
-  <div class="grp"><h4>Send to Claude</h4>
-    <div class="row">
-      <button class="btn" id="rec" value="x" aria-pressed="false">Start recording</button>
-      <button class="btn" id="recExp" value="x">Export for Claude</button>
-    </div>
-    <div class="row">
-      <button class="btn" id="dpExp" value="x">Export drive pack</button>
-      <button class="btn" id="dpDel" value="x">Delete saved drives</button>
-    </div>
-    <p class="note" id="dpNote">Every live drive is saved on this phone: the full video, every GPS fix, compass, tilt and motion sensors, and what the app saw, all time-synced. Export sends the video and a data file to your share sheet: save them to Files, then upload both to Claude.</p>
-    <p class="note" id="recNote">Always on: keeps a snapshot every second or two while you map (latest 300): the camera picture, what the AI saw, detections, GPS, tilt and timing. Export the file and upload it in your Claude chat for analysis.</p>
   </div>
   <div class="grp"><h4>Your map</h4>
     <div class="row">
-      <button class="btn" id="exp" value="x">Export GeoJSON</button>
-      <button class="btn" id="bak" value="x">Save backup</button>
-      <button class="btn" id="res" value="x">Load backup</button>
-      <button class="btn warn" id="clr" value="x">Clear map</button>
+      <button type="button" class="btn" id="bak">Save a copy</button>
+      <button type="button" class="btn" id="res">Open a copy</button>
+      <button type="button" class="btn warn wide" id="clr">Clear map</button>
     </div>
-    <p class="note">Walks and drives all build one map on this phone. Tap the camera view on something the AI missed, such as a mailbox, to tag it by hand.</p>
   </div>
-  <button class="btn pri" value="ok">Done</button>
+  <details id="adv"><summary>Advanced</summary><div>
+    <div class="grp"><h4>Camera</h4>
+      <label>Field of view <output id="fOut"></output><input type="range" id="fov" min="45" max="110" step="1" value="66"></label>
+      <label>Tilt, for videos only <output id="tOut"></output><input type="range" id="tilt" min="-15" max="45" step="1" value="18"></label>
+      <label>Ignore the bottom of the picture <output id="dOut"></output><input type="range" id="dash" min="0" max="60" step="1" value="0"><small>The dash is found by itself. Raise this only if lines are drawn on it.</small></label>
+      <label>Hill height on the map <output id="xOut"></output><input type="range" id="exag" min="1" max="4" step="0.5" value="2"></label>
+      <label class="chk"><span>Find stop signs, hydrants and benches</span><input type="checkbox" id="useDet" checked></label>
+      <label class="chk"><span>Show what the AI sees</span><input type="checkbox" id="debugOv"></label>
+    </div>
+    <div class="grp"><h4>Files</h4>
+      <div class="row">
+        <button type="button" class="btn" id="recExp">Snapshots for Claude</button>
+        <button type="button" class="btn" id="rec" aria-pressed="false">Start snapshots</button>
+        <button type="button" class="btn" id="exp">Map as GeoJSON</button>
+        <button type="button" class="btn warn" id="dpDel">Delete saved drives</button>
+      </div>
+      <p class="note" id="recNote">Keeps the latest 300 snapshots while you map.</p>
+    </div>
+  </div></details>
 </form></dialog>
 
-<dialog id="signDlg"><form method="dialog">
-  <h3>Signs</h3>
-  <p class="note" id="signNote">Claude reads each sign snapshot, including street names, highway mile markers and route shields.</p>
+<dialog id="signDlg" aria-labelledby="sgT"><form method="dialog">
+  <div class="dh"><h3 id="sgT">Signs found</h3><button class="x" value="ok">Done</button></div>
+  <p class="note" id="signNote"></p>
   <div id="signs"></div>
-  <div class="row"><button class="btn pri" id="runId" value="x">Identify with Claude</button><button class="btn" value="ok">Close</button></div>
+  <button type="button" class="btn pri" id="runId">Read them with Claude</button>
 </form></dialog>
 
 <script src="lib/three.min.js"></script>
