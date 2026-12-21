@@ -220,7 +220,7 @@ V.runLaneAI = async (src, cam, pose) => {
 // It sees the same wide 16:9 view, squeezed to 640x320 (it was trained on whole frames squeezed to 2:1).
 let eid = 0; const epend = new Map();
 const ecv = document.createElement('canvas'); ecv.width = 640; ecv.height = 320; const ecx = ecv.getContext('2d', {willReadFrequently:true});
-V.egoAI = null; V.egoOk = false; V.egoBytes = 0;
+V.egoAI = null; V.egoSlim = false; V.egoOk = false; V.egoBytes = 0;
 V.loadEgo = (base) => new Promise((res) => {
   let w; try { w = V.modelWorker(base, 'ego'); } catch(e){ return res(false); }
   const to = setTimeout(()=>{ w.terminate(); res(false); }, 300000);
@@ -230,7 +230,7 @@ V.loadEgo = (base) => new Promise((res) => {
     else if (m.type==='result'){ epend.get(m.id)?.res(m); epend.delete(m.id); }
     else if (m.type==='error'){ if (m.id==null){ clearTimeout(to); console.warn('EgoLanes unavailable', m.message); w.terminate(); res(false); } else { epend.get(m.id)?.rej(new Error(m.message)); epend.delete(m.id); } } };
   w.onerror = e => { clearTimeout(to); console.warn('EgoLanes worker', e); res(false); };
-  w.postMessage({type:'init', base, ver: V.MODEL_VER});
+  w.postMessage({type:'init', base, ver: V.MODEL_VER, slim: V.egoSlim});
 });
 V.runEgo = async (src, cam, pose) => {
   if (!V.egoWorker) return null;

@@ -1,4 +1,6 @@
 // EgoLanes (Autoware Foundation, VisionPilot; Apache-2.0) off the main thread: the main lane-line model.
+// The slim copy keeps EgoLanes' own image reader and replaces its huge last stage with a small one trained to
+// give the same answers (tools/slim_lanes/).
 // Input: the app's wide road view (16:9 crop) squeezed to 640x320 RGBA. Output: three 160x80 maps (0..255):
 // left boundary of the car's lane, right boundary of the car's lane, every other lane line.
 // The model file is in parts (GitHub's file size limit) and kept in the phone's cache after the first download.
@@ -9,8 +11,8 @@ async function cachedParts(base, path, n, ver, report){
   // parts are copied into one buffer as they arrive (sized from the parts' lengths when known), so the whole
   // model is never held twice: a phone's tab is killed when it holds too much
   const rs = [];
-  for (let i = 0; i < n; i++){
-    const url = base + path + i;
+  for (let i = 0; i < Math.max(1, n); i++){
+    const url = base + path + (n ? i : '');
     let r = cache ? await cache.match(url) : null;
     if (!r){ r = await fetch(url); if (!r.ok) throw new Error(path + i + ' ' + r.status); if (cache) try { await cache.put(url, r.clone()); r = await cache.match(url) || r; } catch(e){} }
     rs.push(r);
@@ -32,7 +34,9 @@ onmessage = async (ev) => {
   const m = ev.data;
   try {
     if (m.type === 'init'){
-      const get = () => cachedParts(m.base, 'models/ego/egolanes.part', 3, m.ver, n => postMessage({type:'progress', n}));
+      // phones get the slim copy (one small file); a computer (post-processing) gets the full EgoLanes
+      const get = () => m.slim ? cachedParts(m.base, 'models/ego/slim.onnx', 0, m.ver, n => postMessage({type:'progress', n}))
+        : cachedParts(m.base, 'models/ego/egolanes.part', 3, m.ver, n => postMessage({type:'progress', n}));
       if (self.navigator && navigator.gpu){
         try { const ad = await navigator.gpu.requestAdapter(); if (!ad) throw 0;
           importScripts(m.base+'lib/ort.webgpu.min.js'); ort.env.wasm.wasmPaths = m.base+'lib/'; ort.env.wasm.numThreads = 1;

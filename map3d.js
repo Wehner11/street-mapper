@@ -237,7 +237,11 @@ function roadSamples(){
     if (last){ const d = Math.hypot(q[0]-last[0], q[1]-last[1]); if (d > 25){ if (run.length > 1) runs.push(run); run = []; acc = 0; } else { acc += d; if (acc < 2){ last = q; continue; } acc = 0; } }
     run.push([q[0], q[1]]); last = q; }
   if (run.length > 1) runs.push(run);
-  return runs;
+  // GPS wanders a little from fix to fix; the road doesn't. The centre line is averaged over ~16 m (less at the ends
+  // and where the road really turns), so the pavement edges come out clean.
+  return runs.map(r => r.map((p, i) => { const R = Math.min(6, i, r.length-1-i); if (R < 1) return p;
+    let e = 0, n = 0, w = 0; for (let j=-R;j<=R;j++){ const k = Math.exp(-j*j/18); e += r[i+j][0]*k; n += r[i+j][1]*k; w += k; } e /= w; n /= w;
+    const d = Math.hypot(e-p[0], n-p[1]), m = d > 1.2 ? 1.2/d : 1; return [p[0] + (e-p[0])*m, p[1] + (n-p[1])*m]; }));
 }
 function rebuildRoad(){
   while (roadGroup.children.length){ const c = roadGroup.children.pop(); c.geometry.dispose(); }

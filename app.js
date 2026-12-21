@@ -1347,8 +1347,10 @@ requestAnimationFrame(draw);
   $('load').textContent = V.segOk ? 'Ready.' : 'The AI could not load on this phone: ' + (V.segErr||'unknown error') + '. Reload the page to try again.';
   $('go').disabled = !V.segOk;
   await V.loadLane(base);        // after the scene AI: they share one engine, and Start needs the scene AI first
+  const SLIM_READY = false;      // turn on once models/ego/slim.onnx is trained, checked and in the repo
+  V.egoSlim = SLIM_READY && (phone || !/[?&]full\b/.test(location.search));   // the full-size lane model only for the post-processing server (?full)
+  await load('ego', V.loadEgo);  // lane lines
   await load('sl', V.loadSL);    // signs and traffic lights (24 MB file, ~250 MB in use)
-  await load('ego', V.loadEgo);  // the big lane model (~500-700 MB in use)
   await load('op', V.loadOp);    // openpilot (~500 MB in use)
   V.allLoaded = true;
 })();
