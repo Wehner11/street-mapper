@@ -220,7 +220,7 @@ V.runLaneAI = async (src, cam, pose) => {
 // It sees the same wide 16:9 view, squeezed to 640x320 (it was trained on whole frames squeezed to 2:1).
 let eid = 0; const epend = new Map();
 const ecv = document.createElement('canvas'); ecv.width = 640; ecv.height = 320; const ecx = ecv.getContext('2d', {willReadFrequently:true});
-V.egoAI = null; V.egoSlim = false; V.egoOk = false; V.egoBytes = 0;
+V.egoAI = null; V.egoSlim = true; V.egoOk = false; V.egoBytes = 0;
 V.loadEgo = (base) => new Promise((res) => {
   let w; try { w = V.modelWorker(base, 'ego'); } catch(e){ return res(false); }
   const to = setTimeout(()=>{ w.terminate(); res(false); }, 300000);

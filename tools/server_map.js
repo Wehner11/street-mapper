@@ -21,7 +21,7 @@ srv.listen(0, '127.0.0.1', async () => {
   p.on('pageerror', e => errs.push(e.message));
   const settings = Object.assign({mode: meta.mode || 'car', showLeg: false, showSeg: false}, meta.settings || {}, {mode: meta.mode || 'car'});
   await p.addInitScript(s => { localStorage.clear(); localStorage.setItem('sm-settings', s); }, JSON.stringify(settings));
-  await p.goto(`http://127.0.0.1:${port}/index.html?full`);
+  await p.goto(`http://127.0.0.1:${port}/index.html`);
   await p.waitForFunction(() => !document.getElementById('go').disabled, null, {timeout: 300000});
   // every model: wait for the lane, sign and openpilot models too
   await p.waitForFunction(() => Vision.allLoaded, null, {timeout: 900000}).catch(() => console.log('some models did not load; going on'));

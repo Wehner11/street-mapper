@@ -1011,7 +1011,7 @@ function draw(t){
   const cal = set.mode==='car' && S.calH ? ` <span>· cam</span> <b>${S.calH.toFixed(1)} m</b>` : '';
   const lr = S.running && mode().lanes && S.laneMs ? ` <span>· lanes</span> <b>${Math.round(Math.min(S.camFps||60, 1000/Math.max(set.mode==='walk'?60:12, S.laneMs*2)))}/s</b>` : '';
   const sg = V.slOk ? ` <span>· signs AI</span> <b>${S.slMs ? (1000/S.slMs).toFixed(1)+'/s' : 'ready'}</b>` : V.slBytes ? ` <span>· signs AI</span> <b>loading</b>` : '';
-  const eg = set.mode!=='walk' && (V.egoOk || V.egoBytes) ? (V.egoOk ? ` <span>· lines AI</span> <b>${S.egoMs ? (1000/S.egoMs).toFixed(1)+'/s' : 'ready'}</b>` : ` <span>· lines AI</span> <b>loading ${Math.round(V.egoBytes/1.04e6)}%</b>`) : '';
+  const eg = set.mode!=='walk' && (V.egoOk || V.egoBytes) ? (V.egoOk ? ` <span>· lines AI</span> <b>${S.egoMs ? (1000/S.egoMs).toFixed(1)+'/s' : 'ready'}</b>` : ` <span>· lines AI</span> <b>loading ${Math.round(V.egoBytes/(V.egoSlim ? 1.05e5 : 1.04e6))}%</b>`) : '';
   const gl = V.glare.frac > 0.03 ? ` <span>· glare</span> <b style="color:#ffb44a">${Math.round(V.glare.frac*100)}%</b>` : '';
   const eng = V.backend==='gpu' ? 'GPU' : 'CPU', fps = S.segMs ? Math.min(99, 1000/S.segMs) : 0;
   $('camhud').innerHTML = S.running || S.frames ? `<span>scene AI (${eng}, ${V.size()})</span> <b>${fps.toFixed(fps<10?1:0)}/s</b> <span>· objects</span> <b>${Math.round(S.detMs)} ms</b> <span>· tilt</span> <b>${Math.round(pose.pitch/D2R)}°</b> <span>· heading</span> <b>${Math.round(((camHeading()/D2R)%360+360)%360)}°</b>${cal}${lr}${eg}${sg}${gl}` : '';
@@ -1284,7 +1284,7 @@ const REC = (() => {
         yaw_deg: V.vpU != null && cam ? +(Math.atan((V.vpU - cam.vw/2)/cam.f)/D2R).toFixed(1) : null},
       pos:{e:+base.e.toFixed(2), n:+base.n.toFixed(2), heading_deg:Math.round(((base.hd/D2R)%360+360)%360), lat:ll&&+ll.lat.toFixed(7), lon:ll&&+ll.lon.toFixed(7), gpsAcc:S.fix?.acc??null, speed:S.speed},
       night:{on:V.night.on, lum:Math.round(V.night.lum), gain:+V.night.gain.toFixed(2)},
-      timing:{scene_ms:Math.round(S.segMs), objects_ms:Math.round(S.detMs), backend:V.backend||'?', lane_model: V.egoOk ? 'EgoLanes' : 'TwinLiteNet', ego_ms: S.egoMs ? Math.round(S.egoMs) : null, ego_backend: V.egoBackend||null, op_ms: S.opMs ? Math.round(S.opMs) : null, op_backend: V.opBackend||null, signs_ms: S.slMs ? Math.round(S.slMs) : null, signs_backend: V.slBackend||null, signs_found: (V.slAI?.dets||[]).map(d=>[d.o, +d.s.toFixed(2), Math.round(d.x), Math.round(d.y), Math.round(d.w), Math.round(d.h)])},
+      timing:{scene_ms:Math.round(S.segMs), objects_ms:Math.round(S.detMs), backend:V.backend||'?', lane_model: V.egoOk ? (V.egoSlim ? 'slim v2' : 'EgoLanes') : 'TwinLiteNet', ego_ms: S.egoMs ? Math.round(S.egoMs) : null, ego_backend: V.egoBackend||null, op_ms: S.opMs ? Math.round(S.opMs) : null, op_backend: V.opBackend||null, signs_ms: S.slMs ? Math.round(S.slMs) : null, signs_backend: V.slBackend||null, signs_found: (V.slAI?.dets||[]).map(d=>[d.o, +d.s.toFixed(2), Math.round(d.x), Math.round(d.y), Math.round(d.w), Math.round(d.h)])},
       openpilot: V.opAI && performance.now() - V.opAI.t < 1500 ? {lanes: V.opAI.lanes.map(L => ({p:+L.p.toFixed(2), right_m:[5,10,20,40].map(f => +opAt(L.pts, f).toFixed(2))})), edges: V.opAI.edges.map(E => ({right_m:[5,10,20,40].map(f => +opAt(E.pts, f).toFixed(2)), down_m:+opAt(E.pts, 10, 2).toFixed(2)}))} : null,
       mask:{w:r.W, h:r.H, rle:enc(r.lab)},
       marks:S.marks.map(m=>({kind:m.o, text:m.text, box:[m.x0,m.y0,m.x1,m.y1].map(Math.round)})),
@@ -1331,6 +1331,7 @@ requestAnimationFrame(draw);
   // is skipped next time (the smaller lane model and the scene AI still run). Skips are forgotten after 3 days.
   const phone = /iPhone|iPad|Android/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
   let G = {}; try { G = JSON.parse(localStorage.getItem('sm-guard') || '{}'); } catch(e){}
+  if (G.v !== 2){ G.v = 2; G.skip = (G.skip || []).filter(k => k !== 'ego'); G.live = []; }   // new lane model: earlier crashes don't count against it
   if (!G.skip || Date.now() - (G.skipT || 0) > 3*864e5) G.skip = [];
   if (G.live && G.live.length){   // last visit ended without the page closing normally: the newest big model was too much
     const culprit = G.live[G.live.length-1]; if (!G.skip.includes(culprit)){ G.skip.push(culprit); G.skipT = Date.now(); }
@@ -1347,8 +1348,7 @@ requestAnimationFrame(draw);
   $('load').textContent = V.segOk ? 'Ready.' : 'The AI could not load on this phone: ' + (V.segErr||'unknown error') + '. Reload the page to try again.';
   $('go').disabled = !V.segOk;
   await V.loadLane(base);        // after the scene AI: they share one engine, and Start needs the scene AI first
-  const SLIM_READY = false;      // turn on once models/ego/slim.onnx is trained, checked and in the repo
-  V.egoSlim = SLIM_READY && (phone || !/[?&]full\b/.test(location.search));   // the full-size lane model only for the post-processing server (?full)
+  V.egoSlim = !/[?&]full\b/.test(location.search);   // our own lane model; ?full loads the old 104 MB EgoLanes to compare
   await load('ego', V.loadEgo);  // lane lines
   await load('sl', V.loadSL);    // signs and traffic lights (24 MB file, ~250 MB in use)
   await load('op', V.loadOp);    // openpilot (~500 MB in use)

@@ -263,3 +263,11 @@ Fixes:
 Checked: tests/walk_lines.js (synthetic lines, double yellow, curbs, cul-de-sac, surface) passes; ix tests pass;
 replay of the uploaded walk renders a round paved cul-de-sac with curb, tan slab sidewalks, no corner false bulb.
 Not checked: new lane paint on a real walk video (the upload has stills only).
+
+## Our own lane model ("slim v2") replaces EgoLanes
+- 10 MB instead of 104 MB. EgoLanes' encoder kept, new 1.2 M decoder trained on EgoLanes' answers, the user's drive frames and hand-marked paint (comma10k). Scripts: tools/slim_lanes.
+- User's 3 labelled frames (held out): F1 0.57 (EgoLanes 0.50, TwinLiteNet 0.30). Only three frames, so weak evidence; the setting was also chosen partly on them.
+- Held-out hand-marked photos, first 60: 0.91. Same exam on 100: EgoLanes 0.69, TwinLiteNet 0.71. These photos are the same kind it trained on, which favours it.
+- Desktop Chromium, all models loaded: 1,491 MB -> 788 MB; everything loaded 16.7 s -> 6.0 s. Not measured on an iPhone.
+- Clip replays: c12 (night) clean. d01 (dusk, hand-held truck clip): almost no lines on screen and a thin map, same with EgoLanes, so the fault is after the model. Open.
+- `?full` in the address loads the old EgoLanes to compare.
