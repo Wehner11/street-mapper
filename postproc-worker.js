@@ -654,6 +654,8 @@ async function findMarks(R, M, sEnd){
     const r = Marks.find(px, Wd, Hn, res, {d0: -DH, s0: sA, lines: lineFns});
     for (const k of r.marks){
       if (k.s < sA + (sA > -5 ? OV/2 : -1e9) || k.s > sA + CH - OV/2) continue;   // each overlap belongs to one piece
+      // US road arrows are white and sit in the middle of a lane: a yellow one, or one lying on a lane line, is the line's own paint
+      if (k.kind === 'arrow' && (k.yellow || lineFns.some(f => { const d = f(k.s); return d != null && Math.abs(d - k.d) < 0.7; }))) continue;
       const c = refPoint(R, k.s, k.d), a = refPoint(R, k.s - 1, k.d), b = refPoint(R, k.s + 1, k.d);
       const mk = {kind: k.kind, sub: k.sub || null, e: +c.e.toFixed(2), n: +c.n.toFixed(2), hd: +Math.atan2(b.e - a.e, b.n - a.n).toFixed(3), ls: k.ls, ld: k.ld, yellow: k.yellow, s: +k.s.toFixed(1), d: +k.d.toFixed(2)};
       if (k.read) mk.crop = Marks.crop(px, Wd, Hn, k.box, res);

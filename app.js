@@ -226,7 +226,7 @@ $('go').onclick = async () => {
   if (ok) begin();
 };
 function begin(){
-  S.running=true; W.walking = set.mode==='walk'; S.iter=0; S.sizeSet = false; S.vpH = []; S.vpUs = []; S.vpOut = []; V.vpU = null; S.calHs = []; S.calH = null; S.calT = null; S.vpPitch = null; $('intro').hidden=true; V.resetLanes(); V.resetGlare(); S.dashA = 0; V.dashV = 0; V.dashProf = null; S.dashP = null; S.dashG = null;
+  S.running=true; W.walking = set.mode==='walk'; S.iter=0; S.sizeSet = false; S.vpH = []; S.vpUs = []; S.vpOut = []; S.egoVs = []; S.egoVT = 0; S.vpYaw = null; V.vpU = null; S.calHs = []; S.calH = null; S.calT = null; S.vpPitch = null; $('intro').hidden=true; V.resetLanes(); V.resetGlare(); S.dashA = 0; V.dashV = 0; V.dashProf = null; S.dashP = null; S.dashG = null;
   V.resetLaneAI?.(); $('goTxt').textContent='Stop'; $('go').classList.add('on'); showTab(false); status();
   Post.begin(S.source, S.source==='video' ? S.start : {e:S.pos.e, n:S.pos.n}, S.source==='video' ? 0 : travelHeading(), yaw());
   loop(); laneLoop(); laneAILoop(); egoLoop(); opLoop(); slLoop();
@@ -381,9 +381,10 @@ function lensNote(lanes, cam, tNow){
 }
 function poseNow(){
   // car: the road's horizon point sets the tilt once it's known (the gravity sensor leans 2-6 degrees whenever you speed up or brake)
-  const pitch = set.mode==='car' && S.vpPitch != null && (S.vpH||[]).length >= 8 ? CALIB.tilt(S.vpPitch, S.tiltOk ? S.pitch : null, S.tiltOk ? S.pitchSlow : null) : S.pitch;
+  const pitch = set.mode==='car' && S.vpPitch != null && (S.vpH||[]).length >= 8 ? CALIB.tilt(S.vpPitch, S.tiltOk ? S.pitch : null, S.tiltOk ? S.pitchSlow : null, S.vpYaw != null ? 0.012 : 0.035) : S.pitch;
   // aim: the road's vanishing point left/right of the picture's centre (car mode, once settled)
-  let yaw = 0; if (set.mode==='car' && V.vpU != null && (S.vpUs||[]).length >= 8 && video.videoWidth){ const cm = camModel(); yaw = Math.max(-0.12, Math.min(0.12, Math.atan((V.vpU - cm.vw/2)/cm.f))); }
+  let yaw = 0; if (set.mode==='car' && S.vpYaw != null) yaw = Math.max(-0.4, Math.min(0.4, S.vpYaw));
+  else if (set.mode==='car' && V.vpU != null && (S.vpUs||[]).length >= 8 && video.videoWidth){ const cm = camModel(); yaw = Math.max(-0.12, Math.min(0.12, Math.atan((V.vpU - cm.vw/2)/cm.f))); }
   return {h: (set.mode==='car' && S.calH) ? S.calH : set.hs[set.mode], pitch, roll:S.roll, yaw}; }
 
 // ---------- self-calibration from lane lines (car mode) ----------
@@ -391,6 +392,7 @@ function poseNow(){
 // camera's tilt. And the gap between the two lines of your own lane (≈3.6 m on highways) gives the camera's
 // height. Works for any mount, any phone, and for videos (which have no tilt sensor).
 const LANE_W = CALIB.LANE_W;
+V.vidT = () => S.source==='video' ? video.currentTime : null;
 const median = a => { const s = [...a].sort((x,y)=>x-y); return s[s.length>>1]; };
 function imageLines(dots, cam){
   let pool = dots.map(d=>({u:d.u, v:d.v})); const out = [], tol = Math.max(3, cam.vw*0.008);
@@ -413,9 +415,31 @@ function imageLines(dots, cam){
   }
   return out;
 }
+// The horizon point from the two lines of your own lane, as the lane model marks them (CALIB.fromLane). On two real
+// drives this held the tilt within about 2 degrees where the older line-by-line search below wandered over 10.
+// True once enough looks agree; the middle of the last 60 is used, so a bend or a lane change doesn't move it.
+function laneHorizon(cam){
+  const E = V.egoAI, q = S.egoVs = S.egoVs || [];
+  if (E && E.t !== S.egoVT){ S.egoVT = E.t;
+    const r = CALIB.fromLane(E.maps, E.crop, cam, cam.k1 ? (u, v) => V.undist(u, v, cam) : null);
+    if (r){ q.push(r); if (q.length > 60) q.shift();
+      // the mount was moved: the last 8 looks agree with each other but not with the ones before
+      if (q.length >= 16){ const vs = q.map(x => x.v), l8 = vs.slice(-8), m8 = median(l8.slice()), all = median(vs.slice(0, -8));
+        if (Math.abs(m8 - all) > cam.vh*0.03 && l8.every(x => Math.abs(x - m8) < cam.vh*0.03)) q.splice(0, q.length - 8); } } }
+  if (q.length < 6) return false;
+  const v = median(q.map(x => x.v)), u = median(q.map(x => x.u));
+  if (q.filter(x => Math.abs(x.v - v) < cam.vh*0.04).length < q.length*0.6) return false;
+  const a = CALIB.aim(u, v, S.roll, cam);
+  S.vpH = q.map(x => x.v); while (S.vpH.length < 8) S.vpH.push(v);
+  S.vpUs = q.map(x => x.u); while (S.vpUs.length < 8) S.vpUs.push(u); V.vpU = u;
+  S.vpPitch = a.pitch; S.vpYaw = a.yaw; if (!S.tiltOk) S.pitch = a.pitch;
+  const h = median(q.map(x => x.h))*Math.cos(a.pitch); if (h > 0.6 && h < 3.5) S.calH = h;
+  return true;
+}
 function calibrate(lanes, cam, now){
   if (set.mode!=='car' || !cam) return;
-  // find straight lines among the raw paint points right in the picture (no road geometry needed yet)
+  if (laneHorizon(cam)) return;
+  // The lane model hasn't shown both lines of your lane yet: find straight lines among the raw paint points right in the picture (no road geometry needed yet)
   // skip points on the hood/dash zone and the bottom of the picture (hood edges, gauges, reflections)
   let pool = (S.laneDots || []).filter(d => d.v < cam.vh*0.85 && d.v < V.dashAt(d.u, cam) - 4 && !V.inGlare(d.u, d.v, cam));
   for (const d of (V.calDots || [])) if (d.v >= (S.lanePose ? V.horizonV(cam, S.lanePose.pose) : 0) + 3 || (S.vpH||[]).length < 30) pool.push(d);

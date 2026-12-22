@@ -203,7 +203,7 @@ function viewCrop(V0, cam, pose){
 }
 V.runLaneAI = async (src, cam, pose) => {
   if (!V.laneWorker) return null;
-  const views = [], t0 = performance.now();
+  const views = [], t0 = performance.now(), vt = V.vidT();
   for (const V0 of VIEWS){
     const c = viewCrop(V0, cam, pose);
     lcx.drawImage(src, c.x, c.y, c.w, c.h, 0, 0, 640, 360);
@@ -211,7 +211,7 @@ V.runLaneAI = async (src, cam, pose) => {
     const r = await new Promise((res, rej) => { lpend.set(id, {res, rej}); V.laneWorker.postMessage({type:'run', id, px}, [px]); });
     views.push({ll: r.ll, da: r.da, crop: c});
   }
-  V.laneAI = {views, t: performance.now(), ms: performance.now() - t0, crop: views[0].crop};
+  V.laneAI = {vt, views, t: performance.now(), ms: performance.now() - t0, crop: views[0].crop};
   return V.laneAI;
 };
 // ---------- EgoLanes (Autoware VisionPilot): the main lane-line model, in its own worker ----------
@@ -234,11 +234,11 @@ V.loadEgo = (base) => new Promise((res) => {
 });
 V.runEgo = async (src, cam, pose) => {
   if (!V.egoWorker) return null;
-  const c = viewCrop(VIEWS[0], cam, pose);
+  const c = viewCrop(VIEWS[0], cam, pose), vt = V.vidT();
   ecx.drawImage(src, c.x, c.y, c.w, c.h, 0, 0, 640, 320);
   const px = ecx.getImageData(0, 0, 640, 320).data.buffer.slice(0), id = ++eid;
   const r = await new Promise((res, rej) => { epend.set(id, {res, rej}); V.egoWorker.postMessage({type:'run', id, px}, [px]); });
-  V.egoAI = {maps: r.maps, crop: c, t: performance.now(), ms: r.ms};
+  V.egoAI = {maps: r.maps, crop: c, t: performance.now(), vt, ms: r.ms};
   return V.egoAI;
 };
 // ---------- Signs and traffic lights (tinylens D-FINE base): boxes every sign and signal head above the road ----------
@@ -315,9 +315,14 @@ V.opEdgeNear = (right, fwd) => { const O = V.opAI; if (!O || performance.now() -
     const d = Math.abs(y - right); if (!best || d < best.d) best = {d, std: sd}; }
   return best; };
 const EGO_FRESH = 1200;
-const egoFresh = () => V.egoAI && performance.now() - V.egoAI.t < EGO_FRESH;
+// How old is a lane model's look? Live: by the clock. On a recorded video the picture waits while it is worked on, so
+// age goes by the video's own time (a slow phone would otherwise call the look at this very frame out of date).
+V.vidT = () => null;   // the app gives the video's time here while one is playing
+const lookFresh = (A, ms, now=performance.now()) => { if (!A) return false; const t = V.vidT();
+  return t != null && A.vt != null ? Math.abs(t - A.vt)*1000 < ms*0.5 : now - A.t < ms; };
+const egoFresh = () => lookFresh(V.egoAI, EGO_FRESH);
 // is any lane model's look at the road fresh?
-V.laneFresh = (now=performance.now()) => (V.useEgo !== false && !!V.egoAI && now - V.egoAI.t < EGO_FRESH) || (!!V.laneAI && now - V.laneAI.t < 1500);
+V.laneFresh = (now=performance.now()) => (V.useEgo !== false && lookFresh(V.egoAI, EGO_FRESH, now)) || lookFresh(V.laneAI, 1500, now);
 // EgoLanes' three maps at a picture point: [left of my lane, right of my lane, other lines] (0..255), or null
 V.egoAt = (u, v, rad=0) => { if (!egoFresh()) return null; const E = V.egoAI, c = E.crop;
   const x = Math.floor((u - c.x)/c.w*160), y = Math.floor((v - c.y)/c.h*80); if (x < 0 || y < 0 || x >= 160 || y >= 80) return null;
@@ -331,18 +336,18 @@ const viewAt = (A, u, v) => { const out = []; for (const W of A.views){ const c 
   if (x >= 0 && y >= 0 && x < 640 && y < 360) out.push([W, x, y]); } return out; };
 V.lanePaint = (u, v, rad=2) => {
   if (V.useEgo !== false){ const e = V.egoAt(u, v, Math.ceil(rad/4)); if (e) return Math.max(e[0], e[1], e[2]); }
-  const A = V.laneAI; if (!A || performance.now() - A.t > 1500) return -1;
+  const A = V.laneAI; if (!lookFresh(A, 1500)) return -1;
   const at = viewAt(A, u, v); if (!at.length) return -1;
   let m = 0;
   for (const [W, x, y] of at){ const r2 = rad;
     for (let dy=-r2; dy<=r2; dy++){ const yy = y+dy; if (yy<0||yy>=360) continue; for (let dx=-r2; dx<=r2; dx++){ const xx = x+dx; if (xx<0||xx>=640) continue; const q = W.ll[yy*640+xx]; if (q > m) m = q; } } }
   return m;
 };
-V.roadNear = (u, v, rad) => { const A = V.laneAI; if (!A || performance.now() - A.t > 1500) return -1;
+V.roadNear = (u, v, rad) => { const A = V.laneAI; if (!lookFresh(A, 1500)) return -1;
   const at = viewAt(A, u, v); if (!at.length) return -1; let m = 0;
   for (const [W, x, y] of at) for (let dy=-rad; dy<=rad; dy+=2){ const yy=y+dy; if (yy<0||yy>=360) continue; for (let dx=-rad; dx<=rad; dx+=2){ const xx=x+dx; if (xx<0||xx>=640) continue; const q = W.da[yy*640+xx]; if (q > m) m = q; } }
   return m; };
-V.roadAI = (u, v) => { const A = V.laneAI; if (!A || performance.now() - A.t > 1500) return -1;
+V.roadAI = (u, v) => { const A = V.laneAI; if (!lookFresh(A, 1500)) return -1;
   const at = viewAt(A, u, v); if (!at.length) return -1; let m = 0; for (const [W, x, y] of at) m = Math.max(m, W.da[y*640+x]); return m; };
 
 // Run segmentation on a video/canvas source. Returns labels (M*M) and timing.
@@ -525,7 +530,9 @@ const yScore = (r, g, b) => { const m = (r + g)/2; return m < 12 || r < g*0.6 ||
 const pix = (d, LW, y, x) => { const q = (y*LW + x)*4; return [d[q], d[q+1], d[q+2]]; };
 const yRel = (d, LW, y, x0, x1, k, r, g, b) => {   // stripe colour r,g,b over x0..x1; asphalt k px to each side
   const a = pix(d, LW, y, Math.max(0, x0 - k)), c = pix(d, LW, y, Math.min(LW-1, x1 + k));
-  return yScore(r, g, b) - (yScore(a[0], a[1], a[2]) + yScore(c[0], c[1], c[2]))/2; };
+  // near-black asphalt says little about the light: its colour is camera noise (often bluish), which made white paint look yellow
+  const tint = q => yScore(q[0], q[1], q[2])*Math.min(1, (q[0] + q[1])/120);
+  return yScore(r, g, b) - (tint(a) + tint(c))/2; };
 const isYel = (yr, r, g, b) => yr > 0.12 && Math.max(r, g) > 20;
 V.lanes = (src, seg, cam, pose, maxD=30) => {
   const LH = Math.round(LW*cam.vh/cam.vw); if (lc.width!==LW||lc.height!==LH){ lc.width=LW; lc.height=LH; }
@@ -705,7 +712,9 @@ V.fitLanes = (dots, now=performance.now(), cam=null, pose=null) => {
         for (const p of pts){ if (!rows.has(p.ri)) rows.set(p.ri, []); rows.get(p.ri).push(p.gp.right - fitAt(p.gp.fwd)); }
         const seps = [], mids = [];
         for (const r of rows.values()) if (r.length >= 2){ const lo = Math.min(...r), hi = Math.max(...r), d = hi - lo; if (d > 0.1 && d < 0.6){ seps.push(d); mids.push((lo+hi)/2); } }
-        if (seps.length >= 3 && seps.length >= rows.size*0.2){
+        // only rows near enough for the scan to tell two stripes apart get a say (farther off, any double melts into one)
+        const near = new Set(pts.filter(p => (p.k||0) >= 5 && !p.ai).map(p => p.ri)).size;
+        if (seps.length >= 3 && seps.length >= Math.min(rows.size, Math.max(6, near))*0.2){
           seps.sort((a,b)=>a-b); mids.sort((a,b)=>a-b);
           const sep = seps[seps.length>>1], mid = mids[mids.length>>1]; let nl = 0, nr = 0;
           for (const r of rows.values()){ if (r.some(x => x < mid - sep*0.25)) nl++; if (r.some(x => x > mid + sep*0.25)) nr++; }
@@ -757,7 +766,9 @@ V.fitLanes = (dots, now=performance.now(), cam=null, pose=null) => {
     const aiOn = V.laneFresh(now);
     // the lane AI looking at the same spots and seeing paint vouches for a faint line (a dashed line at night is much dimmer than a solid one)
     const aiSees = L => { if (!aiOn) return false; const ps = L.pts.filter((p,i) => i % Math.max(1, Math.floor(L.pts.length/12)) === 0), v = ps.map(p => V.lanePaint(p.u, p.v, 3)).sort((a,b)=>a-b); return v.length >= 3 && v[v.length>>1] >= 100; };
-    for (let i=fresh.length-1;i>=0;i--) if ((fresh[i].con||0) < top*(V.night.on ? 0.33 : 0.22)*(fresh[i].yellow ? 0.5 : 1) && !aiSees(fresh[i])){ fresh.splice(i,1); DROP.faint++; } }   // yellow paint is darker than white   // tighter than any highway or street bend
+    // a long line in clear yellow on the left is the centre line, however dim beside the white edge line: glass reflections aren't
+    const centre = L => L.yellow && L.a < 0 && L.n >= 12 && L.f1 - L.f0 > 10;
+    for (let i=fresh.length-1;i>=0;i--) if (!centre(fresh[i]) && (fresh[i].con||0) < top*(V.night.on ? 0.33 : 0.22)*(fresh[i].yellow ? 0.5 : 1) && !aiSees(fresh[i])){ fresh.splice(i,1); DROP.faint++; } }   // yellow paint is darker than white   // tighter than any highway or street bend
   // nothing is painted inside a lane: a short line sitting between two long lines one lane apart is
   // a hood reflection, a crack or a skid mark
   { const longL = fresh.filter(L => L.f1 - L.f0 > 10).sort((x,y)=>x.a-y.a);

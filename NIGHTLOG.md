@@ -271,3 +271,13 @@ Not checked: new lane paint on a real walk video (the upload has stills only).
 - Desktop Chromium, all models loaded: 1,491 MB -> 788 MB; everything loaded 16.7 s -> 6.0 s. Not measured on an iPhone.
 - Clip replays: c12 (night) clean. d01 (dusk, hand-held truck clip): almost no lines on screen and a thin map, same with EgoLanes, so the fault is after the model. Open.
 - `?full` in the address loads the old EgoLanes to compare.
+
+## Horizon, aim and camera height from the lane model
+- CALIB.fromLane: where the left and right line of your own lane meet = horizon point; how far they spread = camera height. Middle of the last 60 looks.
+- User's two Dec 18 drives, 200 stored frames: a horizon in 76 of them, 5-95% spread about 2 degrees (the tilt the app had recorded: about 10). Height median 1.24 and 1.28 m (recorded: 1.4-2.6 m).
+- Lane model looks age by the video's clock on recorded video. They used to expire mid-frame on slow machines, and lines were then dropped as faint. Earlier replays were hurt by this too.
+- A long clear yellow line on the left is no longer dropped as a faint ghost. Near-black asphalt no longer turns white paint yellow.
+- Double yellow judged only on rows near enough to split two stripes. Yellow arrows and arrows lying on a lane line are dropped.
+- Replays, 8 s each (before = the new lane model without these fixes): c12 yellow 195 -> 308 ft, white 320 -> 491 ft, false bend gone. c03 (horizon fix only -> all fixes) 686 -> 1,200 ft.
+- New tests: tests/lane_horizon.js, tests/lines_iphone.js (needs the local server).
+- Open: d01 (wide truck-cab shot) still gets no horizon; two doubtful arrows on c03; dashed highway lines drawn solid on the small clips; c12's double yellow drawn single (640 px wide video); some line drawn beside its paint by a few inches.
