@@ -531,7 +531,8 @@ const pix = (d, LW, y, x) => { const q = (y*LW + x)*4; return [d[q], d[q+1], d[q
 const yRel = (d, LW, y, x0, x1, k, r, g, b) => {   // stripe colour r,g,b over x0..x1; asphalt k px to each side
   const a = pix(d, LW, y, Math.max(0, x0 - k)), c = pix(d, LW, y, Math.min(LW-1, x1 + k));
   // near-black asphalt says little about the light: its colour is camera noise (often bluish), which made white paint look yellow
-  const tint = q => yScore(q[0], q[1], q[2])*Math.min(1, (q[0] + q[1])/120);
+  // (warm light on the asphalt still counts in full: it tints the paint too)
+  const tint = q => { const t = yScore(q[0], q[1], q[2]); return t < 0 ? t*Math.min(1, (q[0] + q[1])/120) : t; };
   return yScore(r, g, b) - (tint(a) + tint(c))/2; };
 const isYel = (yr, r, g, b) => yr > 0.12 && Math.max(r, g) > 20;
 V.lanes = (src, seg, cam, pose, maxD=30) => {
@@ -594,7 +595,7 @@ V.lanes = (src, seg, cam, pose, maxD=30) => {
             if (gp){ let r=0, gg=0, b=0, n=0; for (let xx=Math.max(0,x0); xx<x0+run; xx++){ const q=(y*LW+xx)*4; r+=d[q]; gg+=d[q+1]; b+=d[q+2]; n++; } r/=n; gg/=n; b/=n;
               const bg = Math.max(Y[Math.max(0, x0-4)], Y[Math.min(LW-1, x0+run+3)]);
               const yr = yRel(d, LW, y, x0, x0 + run - 1, 4, r, gg, b);
-              row.push({x:xc, y, u, v, gp, ai:true, yr, yellow: isYel(yr, r, gg, b), k: Math.max(2, run), ri: rows.length, con: Math.max(4, Y[xc]-bg), c: [r|0, gg|0, b|0]}); } }
+              row.push({x:xc, y, u, v, gp, ai:true, yr, yellow: isYel(yr, r, gg, b), k: Math.max(2, run), ri: rows.length, con: Math.max(4, Y[xc]-bg), raw: Y[xc]-bg, c: [r|0, gg|0, b|0]}); } }
           run = 0; }
       }
     }
@@ -694,7 +695,11 @@ V.fitLanes = (dots, now=performance.now(), cam=null, pose=null) => {
       // Dashed or solid: walk along the line and find where the paint really stops. A gap only counts when
       // the scan looked at those rows (≥2 scan rows with no paint) and it's a real distance (>1.5 m), close
       // enough (<24 m) that a solid line would certainly have shown there. The painted pieces are kept to draw.
-      const sorted = pts.slice().sort((a,b)=>a.gp.fwd-b.gp.fwd), paint = [];
+      // The lane AI draws straight through the gaps of a dashed line. Its points only count as paint where the picture is
+      // really brighter there, compared with the rest of this same line (so a worn solid line stays solid).
+      const cs = pts.filter(p => !p.ai).map(p => p.con||0).sort((a,b)=>a-b), cm = cs.length >= 3 ? cs[cs.length>>1]*0.3 : 0;
+      const real = cm ? pts.filter(p => !p.ai || (p.raw ?? 0) >= cm) : pts;
+      const sorted = (real.length >= 3 ? real : pts).slice().sort((a,b)=>a.gp.fwd-b.gp.fwd), paint = [];
       let s0 = sorted[0].gp.fwd, pf = s0, pr = sorted[0].ri, gaps = 0;
       for (let i=1;i<sorted.length;i++){
         const q = sorted[i], gap = q.gp.fwd - pf, missing = Math.abs(pr - q.ri) - 1;
@@ -709,12 +714,13 @@ V.fitLanes = (dots, now=performance.now(), cam=null, pose=null) => {
       let dbl = null;
       if (yellow){
         const fitAt = f => fit[0] + fit[1]*f + (fit[2]||0)*f*f, rows = new Map();
-        for (const p of pts){ if (!rows.has(p.ri)) rows.set(p.ri, []); rows.get(p.ri).push(p.gp.right - fitAt(p.gp.fwd)); }
+        const own = pts.filter(p => !p.ai);   // the stripes themselves, not the lane AI's one broad mark over both
+        for (const p of own.length >= 8 ? own : pts){ if (!rows.has(p.ri)) rows.set(p.ri, []); rows.get(p.ri).push(p.gp.right - fitAt(p.gp.fwd)); }
         const seps = [], mids = [];
         for (const r of rows.values()) if (r.length >= 2){ const lo = Math.min(...r), hi = Math.max(...r), d = hi - lo; if (d > 0.1 && d < 0.6){ seps.push(d); mids.push((lo+hi)/2); } }
         // only rows near enough for the scan to tell two stripes apart get a say (farther off, any double melts into one)
         const near = new Set(pts.filter(p => (p.k||0) >= 5 && !p.ai).map(p => p.ri)).size;
-        if (seps.length >= 3 && seps.length >= Math.min(rows.size, Math.max(6, near))*0.2){
+        if (seps.length >= 3 && seps.length >= Math.min(rows.size, Math.max(6, near))*0.12){
           seps.sort((a,b)=>a-b); mids.sort((a,b)=>a-b);
           const sep = seps[seps.length>>1], mid = mids[mids.length>>1]; let nl = 0, nr = 0;
           for (const r of rows.values()){ if (r.some(x => x < mid - sep*0.25)) nl++; if (r.some(x => x > mid + sep*0.25)) nr++; }
@@ -818,7 +824,13 @@ V.fitLanes = (dots, now=performance.now(), cam=null, pose=null) => {
   //     (weighted by how much of it was seen); each keeps its own sideways place. Straight, parallel lines.
   { const T = kept.filter(L => L.trusted && !L.coast), w = L => (L.n||1)*Math.min(20, Math.max(1, L.f1 - L.f0));
     if (T.length >= 2){ let sw = 0, sb = 0, scc = 0; for (const L of T){ const k = w(L); sw += k; sb += L.b*k; scc += L.c*k; }
-      const B = sb/sw, C = scc/sw; for (const L of kept) if (L.trusted){ L.b += (B - L.b)*0.5; L.c += (C - L.c)*0.5; } } }
+      const B = sb/sw, C = scc/sw; for (const L of kept) if (L.trusted){
+        // turned about the middle of the stretch that was seen, so the line stays on its own paint (turning it about the
+        // car would swing its far end sideways)
+        // A line that is seen well keeps its own direction; only short or thin ones lean on the others.
+        const own = L.coast ? 0 : Math.min(1, (L.n||0)/18)*Math.min(1, (L.f1 - L.f0)/12), kp = 0.5*(1 - 0.9*own);
+        const db = (B - L.b)*kp, dc = (C - L.c)*kp, fm = Math.max(L.f0, Math.min(14, (L.f0 + L.f1)/2));
+        L.b += db; L.c += dc; L.a -= db*fm + dc*fm*fm; } } }
   // Yellow separates you from oncoming traffic (or marks a divided road's left edge), so: at most one yellow line
   // (a double yellow counts as one) on the left, and only the most clearly yellow one; on the right only paint
   // that is overwhelmingly yellow (it almost never is). Lines between you and the yellow line are white.
@@ -839,13 +851,15 @@ function colVote(P, L, k){
 // Double yellow is voted over time like dashed-ness: a row or two of split paint shouldn't make it flicker.
 // Kinds: 'solid' both stripes solid (no passing), 'dashed-left'/'dashed-right' one broken stripe (passing allowed from that side).
 function dblVote(P, L, k){
-  const D = L.dblNow, dv = (P?.dv ?? (D ? 0.6 : 0))*(1-k) + (D ? 1 : 0)*k;
+  // the broken stripe of a passing zone is out of view for part of every 12 m, so "double" is let go of slowly
+  const D = L.dblNow, kd = D ? k : k*0.35, dv = (P?.dv ?? (D ? 0.6 : 0))*(1-kd) + (D ? 1 : 0)*kd;
   const sep = D ? (P?.sep ? P.sep*0.8 + D.sep*0.2 : D.sep) : (P?.sep || 0.25);
   const dl = (P?.dl ?? 0)*(1-k) + (D ? D.dashL : (P?.dl ?? 0))*k, dr = (P?.dr ?? 0)*(1-k) + (D ? D.dashR : (P?.dr ?? 0))*k;
-  const dbl = L.yellow && (P?.dbl ? dv > 0.3 : dv > 0.55);
+  // by the voted colour, not this one frame's: a waver in the colour must not turn a double line single for a moment
+  const dbl = colVote(P, L, k).yellow && (P?.dbl ? dv > 0.3 : dv > 0.55);
   return {dv, sep, dl, dr, dbl, dblKind: !dbl ? null : dl > 0.6 ? 'dashed-left' : dr > 0.6 ? 'dashed-right' : 'solid'};
 }
-V.resetLanes = () => { prevLanes = []; prevHd = null; prevMt = null; };
+V.resetLanes = () => { prevLanes = []; prevT = 0; prevHd = null; prevMt = null; };
 V.laneAt = (L, f) => L.a + L.b*f + L.c*f*f;
 function lsq(xs, ys, deg){
   const n = deg+1, A = Array.from({length:n}, ()=>new Float64Array(n+1));

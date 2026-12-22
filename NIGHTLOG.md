@@ -281,3 +281,12 @@ Not checked: new lane paint on a real walk video (the upload has stills only).
 - Replays, 8 s each (before = the new lane model without these fixes): c12 yellow 195 -> 308 ft, white 320 -> 491 ft, false bend gone. c03 (horizon fix only -> all fixes) 686 -> 1,200 ft.
 - New tests: tests/lane_horizon.js, tests/lines_iphone.js (needs the local server).
 - Open: d01 (wide truck-cab shot) still gets no horizon; two doubtful arrows on c03; dashed highway lines drawn solid on the small clips; c12's double yellow drawn single (640 px wide video); some line drawn beside its paint by a few inches.
+
+## Lines on their paint, dashes, passing zones, arrows
+- Making lines parallel turned them about the car, which swung far ends off the paint. Now about the middle of the seen stretch, and a well-seen line keeps its own direction.
+- Dash test: the lane AI's points in the gaps only count where the picture is really brighter.
+- Double yellow: judged from real stripes and the voted colour; let go of slowly (the broken stripe leaves view every 12 m).
+- Blue cast correction only softened for bluish black asphalt (warm light had made a white dash yellow).
+- Arrows over 5.8 m or pointing three ways are dropped.
+- tests/lines_iphone.js now adds a lane model that bridges gaps, and checks lines within 0.2 m at 15 m. 8/8.
+- Open: on c03 (640 px, highway speed, motion blur) most dashed lines still map solid; one doubtful arrow; a phantom traffic light from something lit in the cab; c12 double yellow drawn single.

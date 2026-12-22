@@ -105,7 +105,8 @@ const Marks = (() => {
       else if (diag.length >= 3 && diag.length >= g.length*0.6 && (() => { const a = diag.map(p => p.ax.deg), m = a.reduce((x,y)=>x+y,0)/a.length; return a.every(v => Math.abs(v - m) < 15); })()){ M.kind = 'hatched area'; M.sub = diag[0].ax.deg > 0 ? 'chevron right' : 'chevron left'; }
       else if (ld >= 2.4 && ls <= 0.9 && fill > 0.45){ M.kind = 'stop line'; }
       else if (g.length >= 2 && ld >= 1.4 && ls >= 1.6 && ls <= 4.5 && g.every(p => p.ld <= 1.0 && p.ls >= 1.6 && Math.abs(p.ax.deg) < 20 && p.ax.elong > 2.5)){ M.kind = 'crosswalk'; M.sub = 'ladder'; }
-      else if (g.length <= 3 && ls >= 2.4 && ls <= 9 && ld >= 0.6 && ld <= 2.6 && fill < 0.6){ const k = arrowKind(g.length === 1 ? g[0] : {px: g.flatMap(p => p.px), x0, x1, y0, y1}, W, res); if (k){ M.kind = 'arrow'; M.sub = k; } }
+      else if (g.length <= 3 && ls >= 2.4 && ls <= 9 && ld >= 0.6 && ld <= 2.6 && fill < 0.6){ const k = arrowKind(g.length === 1 ? g[0] : {px: g.flatMap(p => p.px), x0, x1, y0, y1}, W, res); // US lane arrows run 2.4-5.5 m and none points three ways: anything longer is smeared lane paint
+        if (k && ls <= 5.8 && k !== 'straight+left+right'){ M.kind = 'arrow'; M.sub = k; } }
       if (!M.kind && g.length >= 2 && ls >= 1.2 && ls <= 4 && ld >= 0.9 && ld <= 4.2){ M.kind = 'word'; M.read = true; }
       if (!M.kind && ls >= 1.2 && ls <= 4 && ld >= 0.6 && ld <= 3.6 && n*res*res > 0.3){ M.kind = 'marking'; M.read = true; }   // a symbol or single letter: let the reader try
       if (opt.debug) opt.debug.push([M.kind, M.s.toFixed(1), M.d.toFixed(1), M.ls, M.ld, +fill.toFixed(2), g.length]);
