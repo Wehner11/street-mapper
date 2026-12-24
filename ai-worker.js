@@ -5,15 +5,19 @@
 const RANK = {lane: 0, ego: 1, seg: 2, op: 3, sl: 4, ocr: 5};
 const mods = {}, jobs = []; let busy = false, gpu = false;
 const realImport = importScripts.bind(self), realPost = postMessage.bind(self);
+// Only the plain build of the engine is ever loaded here. The old graphics build (ort.webgpu + jsep.wasm) could not use
+// the graphics chip in any current browser (it calls requestAdapterInfo, which browsers removed), and just having it
+// loaded made Safari's own compiler eat memory without end: 3 GB in two minutes in WebKit, where a phone's tab is
+// killed at about 2. That was the crash.
 function engine(url){   // the engine is loaded once, whichever model asks first
-  if (/\/ort\.(wasm|webgpu)\.min\.js$/.test(url)){ if (typeof ort === 'undefined') realImport(url.replace(/ort\.(wasm|webgpu)\.min\.js$/, gpu ? 'ort.webgpu.min.js' : 'ort.wasm.min.js')); return; }
+  if (/\/ort\.(wasm|webgpu)\.min\.js$/.test(url)){ if (typeof ort === 'undefined') realImport(url.replace(/ort\.(wasm|webgpu)\.min\.js$/, 'ort.wasm.min.js')); return; }
   realImport(url);
 }
 async function mod(kind, base){
   if (mods[kind]) return mods[kind];
   const r = await fetch(base + kind + '-worker.js'); if (!r.ok) throw new Error(kind + '-worker.js ' + r.status);
-  const make = new Function('postMessage', 'importScripts', 'var onmessage;\n' + await r.text() + '\n;return m => onmessage({data: m});');
-  return mods[kind] = make((m, t) => realPost({kind, m}, t || []), (...u) => u.forEach(engine));
+  const make = new Function('postMessage', 'importScripts', 'navigator', 'var onmessage;\n' + await r.text() + '\n;return m => onmessage({data: m});');
+  return mods[kind] = make((m, t) => realPost({kind, m}, t || []), (...u) => u.forEach(engine), {gpu: gpu ? navigator.gpu : null});
 }
 async function next(){
   if (busy) return; busy = true;

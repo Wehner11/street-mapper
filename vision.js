@@ -92,7 +92,7 @@ let wid = 0; const pend = new Map(), dpend = new Map();
 // Every ONNX model lives in one shared worker (ai-worker.js), so the engine is in memory once. Without a graphics
 // chip to run on, the slow ones (signs, reading) get a second worker, so the lane lines never wait for them.
 const HUB = {};
-const gpuP = (async () => { try { return !!(navigator.gpu && await navigator.gpu.requestAdapter()); } catch(e){ return false; } })();
+const gpuP = Promise.resolve(false);   // see ai-worker.js: having a graphics chip is not the same as the engine being able to use it
 V.modelWorker = (base, kind) => {
   const w = {onmessage: null, onerror: null, dead: false, q: [], real: null,
     postMessage(m, tr){ if (w.dead) return; if (w.real) w.real.postMessage({kind, m, g: w.g}, tr || []); else w.q.push([m, tr]); },
