@@ -295,8 +295,8 @@ Not checked: new lane paint on a real walk video (the upload has stills only).
 - The phone's own reports said `webgpu: true, backend: cpu`. The graphics build of the AI engine calls requestAdapterInfo,
   which browsers removed, so it always fell back to the CPU, but it had already loaded the big "jsep" program.
 - Safari's compiler never finishes with that program. Measured with the whole app live in WebKitGTK 2.52 (Safari's
-  engine) in the iPhone's state: 2.8 GB after loading, 5.5 GB after 100 s, still climbing. An iPhone tab is killed near 2 GB.
+  engine) in the iPhone's state: 1.4 GB after loading, 4.4 GB after 80 s of driving, still climbing. An iPhone tab is killed near 2 GB.
 - It also put every model in one queue, so the lane model waited for the sign model (one answer every ~4 s; answers
   older than 1.2 s are thrown away, so live lines mostly ran without the lane model).
-- Fix: only the plain engine build is loaded. Same test: 1.8 GB after loading, 2.1 GB peak, ready in 17 s instead of 83 s.
+- Fix: only the plain engine build is loaded. Same test: flat at 1.5 GB, ready in 12 s instead of 25 s.
 - Test method kept: WebKitWebDriver + a server that feeds a road video as the camera.

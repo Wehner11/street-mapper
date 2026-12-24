@@ -45,11 +45,10 @@ const DET = {
 const LUT = new Uint8ClampedArray(256*4);
 for (let i=0;i<150;i++){const c=CLASSES[i]; if(c){LUT[i*4]=c.col[0];LUT[i*4+1]=c.col[1];LUT[i*4+2]=c.col[2];LUT[i*4+3]=c.kind==='skip'?0:c.kind==='veh'?90:150;}}
 
-const V = {CLASSES, DET, M, seg:null, det:null, segIn:'pixel_values', segOk:false, detOk:false};
+const V = {CLASSES, DET, M};
 const cv = document.createElement('canvas'); cv.width=cv.height=S;
 let IW = S, IH = S;   // actual model input (not square: keeps the picture's real shape)
 const cx = cv.getContext('2d', {willReadFrequently:true});
-let input = new Float32Array(3*S*S);
 // Smaller frames run faster: 384 px is about twice as fast as 512 px.
 V.setSize = (n) => { if (n===S) return; S = n; prevIn = null; };
 V.size = () => S;
@@ -63,134 +62,13 @@ V.tune = (ms, target, min=288) => {
   if (avg > target*1.25 && i > 0 && STEPS[i-1] >= min) V.setSize(STEPS[i-1]);   // never below the quality floor
   else if (avg < target*0.6 && i < STEPS.length-1) V.setSize(STEPS[i+1]);
 };
-const MEAN=[0.485,0.456,0.406], STD=[0.229,0.224,0.225];
-V.MODEL_VER = 'v1';
+// Every model runs in engine.js / ai/worker.js. These say whether one is ready to use.
+for (const [k, kind] of Object.entries({segOk:'seg', detOk:'cars', egoOk:'ego', slOk:'signs', opOk:'op', laneAIok:'lane'})) Object.defineProperty(V, k, {get: () => Engine.ready(kind)});
 
-// Model files are kept in the phone's cache after the first download, so later start-ups skip the network.
-// (Bump V.MODEL_VER when a model file changes.)
-async function cachedFetch(url){
-  let cache = null; try { cache = await caches.open('sm-models-' + (V.MODEL_VER || 'v1')); } catch(e){}
-  const hit = cache && await cache.match(url).catch(()=>null); if (hit) return hit;
-  const r = await fetch(url); if (r.ok && cache) try { await cache.put(url, r.clone()); } catch(e){}
-  return r;
-}
-async function fetchProgress(url, onBytes){
-  const r = await cachedFetch(url); if(!r.ok) throw new Error(url+' '+r.status);
-  const total = +r.headers.get('content-length')||0;
-  if(!r.body||!r.body.getReader) {const b=await r.arrayBuffer(); onBytes(b.byteLength,total); return b;}
-  const rd=r.body.getReader(), parts=[]; let n=0;
-  for(;;){const {done,value}=await rd.read(); if(done)break; parts.push(value); n+=value.length; onBytes(n,total);}
-  const out=new Uint8Array(n); let o=0; for(const p of parts){out.set(p,o);o+=p.length;} return out.buffer;
-}
-
-// Packed copies of the model files (script files), for hosts that will not serve raw model files.
-function loadScript(src){ return new Promise((res,rej)=>{ const e=document.createElement('script'); e.src=src; e.onload=res; e.onerror=()=>rej(new Error('missing '+src)); document.head.appendChild(e); }); }
-function b64(s){ const bin=atob(s), out=new Uint8Array(bin.length); for(let i=0;i<bin.length;i++) out[i]=bin.charCodeAt(i); return out.buffer; }
-
-// Background worker for the scene AI
-let wid = 0; const pend = new Map(), dpend = new Map();
-// Every ONNX model lives in one shared worker (ai-worker.js), so the engine is in memory once. Without a graphics
-// chip to run on, the slow ones (signs, reading) get a second worker, so the lane lines never wait for them.
-const HUB = {};
-const gpuP = Promise.resolve(false);   // see ai-worker.js: having a graphics chip is not the same as the engine being able to use it
-V.modelWorker = (base, kind) => {
-  const w = {onmessage: null, onerror: null, dead: false, q: [], real: null,
-    postMessage(m, tr){ if (w.dead) return; if (w.real) w.real.postMessage({kind, m, g: w.g}, tr || []); else w.q.push([m, tr]); },
-    terminate(){ w.dead = true; } };
-  gpuP.then(g => { const k = kind === 'op' ? 'op' : g || !(kind === 'sl' || kind === 'ocr') ? 'main' : 'slow';
-    let h = HUB[k]; if (!h){ h = HUB[k] = {w: new Worker(base + 'ai-worker.js'), kinds: {}};
-      h.w.onmessage = ev => { const t = h.kinds[ev.data.kind]; if (t && !t.dead && t.onmessage) t.onmessage({data: ev.data.m}); };
-      h.w.onerror = e => { for (const t of Object.values(h.kinds)) t.onerror && t.onerror(e); }; }
-    h.kinds[kind] = w; w.g = g; w.real = h.w; for (const [m, tr] of w.q) w.postMessage(m, tr); w.q = [];
-  }).catch(e => w.onerror && w.onerror(e));
-  return w;
-};
-function startWorker(base, buf){
-  return new Promise((res, rej) => {
-    const w = V.modelWorker(base, 'seg');
-    const to = setTimeout(()=>rej(new Error('worker timeout')), 60000);
-    w.onmessage = (ev) => { const m = ev.data;
-      if (m.type==='ready'){ clearTimeout(to); V.worker = w; V.backend = m.backend; res(); }
-      else if (m.type==='result'){ pend.get(m.id)?.res(m); pend.delete(m.id); }
-      else if (m.type==='error'){ if (m.id==null){ clearTimeout(to); rej(new Error(m.message)); } else { pend.get(m.id)?.rej(new Error(m.message)); pend.delete(m.id); } } };
-    w.onerror = (e) => { clearTimeout(to); rej(e); };
-    w.postMessage({type:'init', base, buf, ver: V.MODEL_VER}, [buf]);
-  });
-}
-
-V.load = async (report) => {
-  const base = new URL('.', location.href).href;
-  let segB=0, wasmNote='';
-  const say=()=>report(`Loading scene AI… ${(segB/1e6).toFixed(1)} of 4.4 MB${wasmNote}`, Math.min(0.6, segB/4.4e6*0.6));
-  try {
-    let buf;
-    try { buf = await fetchProgress(base+'models/seg/model.onnx', n=>{segB=n;say();}); }
-    catch(e){ report('Loading scene AI (packed)…'); await loadScript(base+'models/packed/seg.js'); buf = b64(PACKED.seg); PACKED.seg=null; }
-    wasmNote=' (starting engine)'; say();
-    try { await startWorker(base, buf.slice(0)); }
-    catch(e){ console.warn('worker failed, using main thread', e); V.worker = null;
-      if (typeof ort === 'undefined') await loadScript(base+'lib/ort.wasm.min.js'); ort.env.wasm.wasmPaths = base+'lib/'; ort.env.wasm.numThreads = 1;
-      V.seg = await ort.InferenceSession.create(buf, {executionProviders:['wasm'], graphOptimizationLevel:'all'});
-      V.segIn = V.seg.inputNames[0]; V.backend = 'cpu'; }
-    V.segOk = true;
-  } catch(e){ console.error(e); V.segErr = String(e && e.message || e).slice(0,160); report('Scene AI failed to load: '+V.segErr); }
-  V.detReady = (async () => { try {
-    report('Loading object AI…', 0.75);
-    V.detWorker = await new Promise((res) => {
-      let w; try { w = new Worker(base+'det-worker.js'); } catch(e){ return res(null); }
-      const to = setTimeout(()=>{ w.terminate(); res(null); }, 90000);
-      w.onmessage = ev => { const m = ev.data;
-        if (m.type==='ready'){ clearTimeout(to); res(w); }
-        else if (m.type==='error' && m.id==null){ clearTimeout(to); w.terminate(); res(null); }
-        else if (m.type==='result'){ dpend.get(m.id)?.(m.r); dpend.delete(m.id); }
-        else if (m.type==='error'){ dpend.get(m.id)?.([]); dpend.delete(m.id); } };
-      w.onerror = () => { clearTimeout(to); res(null); };
-      w.postMessage({type:'init', base});
-    });
-    if (V.detWorker){ V.detOk = true; report(V.segOk ? 'AI ready' : 'Scene AI unavailable'); return; }
-    if (typeof tf === 'undefined'){ await loadScript(base+'lib/tf.min.js'); await loadScript(base+'lib/coco-ssd.min.js'); }   // only when the worker can't run it
-    try { await tf.setBackend('webgl'); } catch(e){ await tf.setBackend('cpu'); }
-    await tf.ready();
-    const url = base+'models/det/model.json';
-    const json = await (await fetch(url)).json();
-    let model = url;
-    const probe = await fetch(base+'models/det/'+json.weightsManifest[0].paths[0], {method:'HEAD'}).catch(()=>null);
-    if (!probe || !probe.ok){
-      const n = json.weightsManifest.reduce((a,g)=>a+g.paths.length,0), parts=[];
-      for (let i=0;i<n;i++){ report(`Loading object AI (packed) ${i+1}/${n}…`, 0.7+0.25*i/n); await loadScript(base+`models/packed/det${i}.js`); parts.push(new Uint8Array(b64(PACKED.det[i]))); PACKED.det[i]=null; }
-      const all = new Uint8Array(parts.reduce((a,p)=>a+p.length,0)); let o=0; for(const p of parts){ all.set(p,o); o+=p.length; }
-      model = tf.io.fromMemory({modelTopology:json.modelTopology, format:json.format, generatedBy:json.generatedBy, convertedBy:json.convertedBy,
-        weightSpecs:json.weightsManifest.flatMap(g=>g.weights), weightData:all.buffer, signature:json.signature, userDefinedMetadata:json.userDefinedMetadata, modelInitializer:json.modelInitializer});
-    }
-    V.det = await cocoSsd.load({base:'lite_mobilenet_v2', modelUrl: model});
-    V.detOk = true;
-  } catch(e){ console.error(e); }
-  report(V.segOk ? 'AI ready' : 'Scene AI unavailable');
-  })();
-};
-
-// ---------- Lane AI (TwinLiteNet): lane paint + drivable road, in its own worker ----------
-// It was trained on dashcams with the road filling the lower half, so it is fed a 16:9 crop of the road. Which
-// crop is found automatically (any vehicle, any dash, any mount): a few framings are tried and the one where it
-// sees the most road wins, re-checked now and then.
-let lid = 0; const lpend = new Map();
+// ---------- TwinLiteNet: lane paint + drivable road. Only the stand-in for when the main lane model can't load ----------
+// It was trained on dashcams with the road filling the lower half, so it is fed 16:9 crops of the road.
 const lcv = document.createElement('canvas'); lcv.width = 640; lcv.height = 360; const lcx = lcv.getContext('2d', {willReadFrequently:true});
-V.laneAI = null; V.laneAIok = false;
-V.loadLane = async (base) => {
-  try {
-    const buf = await (await cachedFetch(base+'models/lane/twinlite.onnx')).arrayBuffer();
-    V.laneWorker = await new Promise((res, rej) => {
-      const w = V.modelWorker(base, 'lane'); const to = setTimeout(()=>rej(new Error('lane worker timeout')), 90000);
-      w.onmessage = ev => { const m = ev.data;
-        if (m.type==='ready'){ clearTimeout(to); V.laneBackend = m.backend; res(w); }
-        else if (m.type==='result'){ lpend.get(m.id)?.res(m); lpend.delete(m.id); }
-        else if (m.type==='error'){ if (m.id==null){ clearTimeout(to); rej(new Error(m.message)); } else { lpend.get(m.id)?.rej(new Error(m.message)); lpend.delete(m.id); } } };
-      w.onerror = e => { clearTimeout(to); rej(e); };
-      w.postMessage({type:'init', base, buf}, [buf]);
-    });
-    V.laneAIok = true;
-  } catch(e){ console.warn('lane AI unavailable', e); V.laneAIok = false; }
-};
+V.laneAI = null;
 V.resetLaneAI = () => { V.laneAI = null; };
 // Two fixed views every time, results combined: a wide one (whole width, horizon a third of the way down: the near
 // road by the hood) and a tight one (55% width, horizon 42% down: the far road, where lines are small).
@@ -202,60 +80,32 @@ function viewCrop(V0, cam, pose){
   return {x: Math.max(0, Math.min(vw - w, cu - w/2)), y: Math.max(0, Math.min(vh - h, hv - h*V0.hz)), w, h};
 }
 V.runLaneAI = async (src, cam, pose) => {
-  if (!V.laneWorker) return null;
+  if (!V.laneAIok) return null;
   const views = [], t0 = performance.now(), vt = V.vidT();
   for (const V0 of VIEWS){
     const c = viewCrop(V0, cam, pose);
     lcx.drawImage(src, c.x, c.y, c.w, c.h, 0, 0, 640, 360);
-    const px = lcx.getImageData(0, 0, 640, 360).data.buffer.slice(0), id = ++lid;
-    const r = await new Promise((res, rej) => { lpend.set(id, {res, rej}); V.laneWorker.postMessage({type:'run', id, px}, [px]); });
+    const px = lcx.getImageData(0, 0, 640, 360).data.buffer, r = await Engine.run('lane', {px}, [px]);
     views.push({ll: r.ll, da: r.da, crop: c});
   }
   V.laneAI = {vt, views, t: performance.now(), ms: performance.now() - t0, crop: views[0].crop};
   return V.laneAI;
 };
-// ---------- EgoLanes (Autoware VisionPilot): the main lane-line model, in its own worker ----------
-// Scored best on the user's own drive pictures (finds 39% of hand-drawn lines with 72% of its marks real, vs 20%/54%
-// for TwinLiteNet; best at night). Slower, so it runs on its own loop and TwinLiteNet covers until it is ready.
-// It sees the same wide 16:9 view, squeezed to 640x320 (it was trained on whole frames squeezed to 2:1).
-let eid = 0; const epend = new Map();
+// ---------- The main lane-line model: "slim v2", our own, trained from EgoLanes (Autoware VisionPilot) ----------
+// It sees the wide 16:9 view, squeezed to 640x320 (EgoLanes was trained on whole frames squeezed to 2:1).
 const ecv = document.createElement('canvas'); ecv.width = 640; ecv.height = 320; const ecx = ecv.getContext('2d', {willReadFrequently:true});
-V.egoAI = null; V.egoSlim = true; V.egoOk = false; V.egoBytes = 0;
-V.loadEgo = (base) => new Promise((res) => {
-  let w; try { w = V.modelWorker(base, 'ego'); } catch(e){ return res(false); }
-  const to = setTimeout(()=>{ w.terminate(); res(false); }, 300000);
-  w.onmessage = ev => { const m = ev.data;
-    if (m.type==='progress') V.egoBytes = m.n;
-    else if (m.type==='ready'){ clearTimeout(to); V.egoWorker = w; V.egoBackend = m.backend; V.egoOk = true; res(true); }
-    else if (m.type==='result'){ epend.get(m.id)?.res(m); epend.delete(m.id); }
-    else if (m.type==='error'){ if (m.id==null){ clearTimeout(to); console.warn('EgoLanes unavailable', m.message); w.terminate(); res(false); } else { epend.get(m.id)?.rej(new Error(m.message)); epend.delete(m.id); } } };
-  w.onerror = e => { clearTimeout(to); console.warn('EgoLanes worker', e); res(false); };
-  w.postMessage({type:'init', base, ver: V.MODEL_VER, slim: V.egoSlim});
-});
+V.egoAI = null;
 V.runEgo = async (src, cam, pose) => {
-  if (!V.egoWorker) return null;
-  const c = viewCrop(VIEWS[0], cam, pose), vt = V.vidT();
+  if (!V.egoOk) return null;
+  const c = viewCrop(VIEWS[0], cam, pose), vt = V.vidT(), t = performance.now();
   ecx.drawImage(src, c.x, c.y, c.w, c.h, 0, 0, 640, 320);
-  const px = ecx.getImageData(0, 0, 640, 320).data.buffer.slice(0), id = ++eid;
-  const r = await new Promise((res, rej) => { epend.set(id, {res, rej}); V.egoWorker.postMessage({type:'run', id, px}, [px]); });
-  V.egoAI = {maps: r.maps, crop: c, t: performance.now(), vt, ms: r.ms};
+  const px = ecx.getImageData(0, 0, 640, 320).data.buffer, r = await Engine.run('ego', {px}, [px]);
+  V.egoAI = {maps: r.maps, crop: c, t, done: performance.now(), vt, ms: r.ms};
   return V.egoAI;
 };
 // ---------- Signs and traffic lights (tinylens D-FINE base): boxes every sign and signal head above the road ----------
-let sid = 0; const spend = new Map();
 const scv = document.createElement('canvas'); scv.width = 640; scv.height = 640; const scx = scv.getContext('2d', {willReadFrequently:true});
-V.slAI = null; V.slOk = false; V.slBytes = 0;
-V.loadSL = (base) => new Promise((res) => {
-  let w; try { w = V.modelWorker(base, 'sl'); } catch(e){ return res(false); }
-  const to = setTimeout(()=>{ w.terminate(); res(false); }, 300000);
-  w.onmessage = ev => { const m = ev.data;
-    if (m.type==='progress') V.slBytes = m.n;
-    else if (m.type==='ready'){ clearTimeout(to); V.slWorker = w; V.slBackend = m.backend; V.slOk = true; res(true); }
-    else if (m.type==='result'){ spend.get(m.id)?.res(m); spend.delete(m.id); }
-    else if (m.type==='error'){ if (m.id==null){ clearTimeout(to); console.warn('sign model unavailable', m.message); w.terminate(); res(false); } else { spend.get(m.id)?.rej(new Error(m.message)); spend.delete(m.id); } } };
-  w.onerror = e => { clearTimeout(to); console.warn('sign worker', e); res(false); };
-  w.postMessage({type:'init', base, ver: V.MODEL_VER});
-});
+V.slAI = null;
 // The picture above the road (signs and signals stand higher than the camera) cut into square-ish tiles,
 // each squeezed to 640x640: a wide band in two overlapping halves, a tall one without the empty sky at the top.
 V.slTiles = (cam, pose) => {
@@ -268,43 +118,29 @@ V.slTiles = (cam, pose) => {
   return T;
 };
 V.runSL = async (src, cam, pose) => {
-  if (!V.slWorker) return null;
+  if (!V.slOk) return null;
   const t0 = performance.now(), all = [];
-  for (const T of V.slTiles(cam, pose)){
-    scx.drawImage(src, T.x, T.y, T.w, T.h, 0, 0, 640, 640);
-    const px = scx.getImageData(0, 0, 640, 640).data.buffer.slice(0), id = ++sid;
-    const r = await new Promise((res, rej) => { spend.set(id, {res, rej}); V.slWorker.postMessage({type:'run', id, px, thr: 0.3}, [px]); });
+  const tiles = V.slTiles(cam, pose).map(T => { scx.drawImage(src, T.x, T.y, T.w, T.h, 0, 0, 640, 640); return [T, scx.getImageData(0, 0, 640, 640).data.buffer]; });   // all taken at the same moment
+  const looks = await Promise.all(tiles.map(([T, px]) => Engine.run('signs', {px, thr: 0.3}, [px])));
+  for (let i=0;i<tiles.length;i++){ const T = tiles[i][0], r = looks[i];
     const kx = T.w/640, ky = T.h/640;
     for (const d of r.dets){ const b = {o: d.c ? 'tlight' : 'sign', s: d.s, x: T.x + d.x0*kx, y: T.y + d.y0*ky, w: (d.x1-d.x0)*kx, h: (d.y1-d.y0)*ky};
       // the same thing seen in both halves: keep the better one
       const dup = all.find(a => a.o === b.o && Math.max(0, Math.min(a.x+a.w, b.x+b.w) - Math.max(a.x, b.x))*Math.max(0, Math.min(a.y+a.h, b.y+b.h) - Math.max(a.y, b.y)) > 0.4*Math.min(a.w*a.h, b.w*b.h));
       if (dup){ if (b.s > dup.s) Object.assign(dup, b); } else all.push(b); }
   }
-  V.slAI = {dets: all, t: performance.now(), ms: performance.now() - t0};
-  return V.slAI;
+  return {dets: all, t: t0, done: performance.now(), ms: performance.now() - t0};
 };
 // ---------- openpilot (comma.ai): second opinion for curbs (road edges) and real-metre line positions ----------
-let oid = 0; const opend = new Map();
 const ocv = document.createElement('canvas'); const ocx = ocv.getContext('2d', {willReadFrequently:true});
-V.opAI = null; V.opOk = false;
-V.loadOp = (base) => new Promise((res) => {
-  let w; try { w = V.modelWorker(base, 'op'); } catch(e){ return res(false); }
-  const to = setTimeout(()=>{ w.terminate(); res(false); }, 300000);
-  w.onmessage = ev => { const m = ev.data;
-    if (m.type==='ready'){ clearTimeout(to); V.opWorker = w; V.opBackend = m.backend; V.opOk = true; res(true); }
-    else if (m.type==='result'){ opend.get(m.id)?.res(m); opend.delete(m.id); }
-    else if (m.type==='error'){ if (m.id==null){ clearTimeout(to); console.warn('openpilot unavailable', m.message); w.terminate(); res(false); } else { opend.get(m.id)?.rej(new Error(m.message)); opend.delete(m.id); } } };
-  w.onerror = e => { clearTimeout(to); console.warn('openpilot worker', e); res(false); };
-  w.postMessage({type:'init', base, ver: V.MODEL_VER});
-});
-V.resetOp = () => { V.opAI = null; V.opWorker?.postMessage({type:'reset'}); };
+V.opAI = null;
+V.resetOp = () => { V.opAI = null; Engine.tell('op', {type:'reset'}); };
 V.runOp = async (src, cam, pose) => {
-  if (!V.opWorker) return null;
+  if (!V.opOk) return null;
   const k = Math.min(1, 960/Math.max(cam.vw, cam.vh)), W = Math.round(cam.vw*k), H = Math.round(cam.vh*k);
   if (ocv.width !== W || ocv.height !== H){ ocv.width = W; ocv.height = H; }
   ocx.drawImage(src, 0, 0, W, H);
-  const px = ocx.getImageData(0, 0, W, H).data.buffer.slice(0), id = ++oid;
-  const r = await new Promise((res, rej) => { opend.set(id, {res, rej}); V.opWorker.postMessage({type:'run', id, px, W, H, f: cam.f*k, pitch: pose.pitch, yaw: pose.yaw||0, roll: pose.roll||0}, [px]); });
+  const px = ocx.getImageData(0, 0, W, H).data.buffer, r = await Engine.run('op', {px, W, H, f: cam.f*k, pitch: pose.pitch, yaw: pose.yaw||0, roll: pose.roll||0}, [px]);
   V.opAI = {lanes: r.lanes, edges: r.edges, t: performance.now(), ms: r.ms};
   return V.opAI;
 };
@@ -314,7 +150,14 @@ V.opEdgeNear = (right, fwd) => { const O = V.opAI; if (!O || performance.now() -
     const a = P[i-1], b = P[i], t = (fwd - a[0])/Math.max(1e-6, b[0] - a[0]), y = a[1] + (b[1]-a[1])*t, sd = a[3] + (b[3]-a[3])*t;
     const d = Math.abs(y - right); if (!best || d < best.d) best = {d, std: sd}; }
   return best; };
-const EGO_FRESH = 1200;
+const EGO_FRESH = 2200;   // ms since the photo was taken
+// The camera has turned and nodded since an AI took its photo: where in that photo is the spot that is at (u, v) now?
+// Driving straight ahead keeps lane lines where they are, so only the turning counts. A.sh = [right, up, f, cx, cy] is
+// set by the app from the motion sensors; the answer is left in wu, wv.
+let wu = 0, wv = 0;
+const was = (A, u, v) => { const s = A.sh; if (!s){ wu = u; wv = v; return; } const f = s[2], x = (u - s[3])/f, y = (v - s[4])/f; wu = u + f*(s[0]*(1 + x*x) - s[1]*x*y); wv = v + f*(s[0]*x*y - s[1]*(1 + y*y)); };
+// the scene mask cell at a picture point (edges clamped)
+V.cell = (seg, cam, u, v) => { was(seg, u, v); return Math.max(0, Math.min(seg.H-1, Math.floor(wv/cam.vh*seg.H)))*seg.W + Math.max(0, Math.min(seg.W-1, Math.floor(wu/cam.vw*seg.W))); };
 // How old is a lane model's look? Live: by the clock. On a recorded video the picture waits while it is worked on, so
 // age goes by the video's own time (a slow phone would otherwise call the look at this very frame out of date).
 V.vidT = () => null;   // the app gives the video's time here while one is playing
@@ -325,7 +168,7 @@ const egoFresh = () => lookFresh(V.egoAI, EGO_FRESH);
 V.laneFresh = (now=performance.now()) => (V.useEgo !== false && lookFresh(V.egoAI, EGO_FRESH, now)) || lookFresh(V.laneAI, 1500, now);
 // EgoLanes' three maps at a picture point: [left of my lane, right of my lane, other lines] (0..255), or null
 V.egoAt = (u, v, rad=0) => { if (!egoFresh()) return null; const E = V.egoAI, c = E.crop;
-  const x = Math.floor((u - c.x)/c.w*160), y = Math.floor((v - c.y)/c.h*80); if (x < 0 || y < 0 || x >= 160 || y >= 80) return null;
+  was(E, u, v); const x = Math.floor((wu - c.x)/c.w*160), y = Math.floor((wv - c.y)/c.h*80); if (x < 0 || y < 0 || x >= 160 || y >= 80) return null;
   const o = [0,0,0], M = 12800;
   for (let dy=-rad; dy<=rad; dy++){ const yy = y+dy; if (yy<0||yy>=80) continue; for (let dx=-rad; dx<=rad; dx++){ const xx = x+dx; if (xx<0||xx>=160) continue;
     const i = yy*160+xx; for (let k=0;k<3;k++) if (E.maps[k*M+i] > o[k]) o[k] = E.maps[k*M+i]; } }
@@ -343,12 +186,13 @@ V.lanePaint = (u, v, rad=2) => {
     for (let dy=-r2; dy<=r2; dy++){ const yy = y+dy; if (yy<0||yy>=360) continue; for (let dx=-r2; dx<=r2; dx++){ const xx = x+dx; if (xx<0||xx>=640) continue; const q = W.ll[yy*640+xx]; if (q > m) m = q; } } }
   return m;
 };
-V.roadNear = (u, v, rad) => { const A = V.laneAI; if (!lookFresh(A, 1500)) return -1;
-  const at = viewAt(A, u, v); if (!at.length) return -1; let m = 0;
-  for (const [W, x, y] of at) for (let dy=-rad; dy<=rad; dy+=2){ const yy=y+dy; if (yy<0||yy>=360) continue; for (let dx=-rad; dx<=rad; dx+=2){ const xx=x+dx; if (xx<0||xx>=640) continue; const q = W.da[yy*640+xx]; if (q > m) m = q; } }
-  return m; };
-V.roadAI = (u, v) => { const A = V.laneAI; if (!lookFresh(A, 1500)) return -1;
-  const at = viewAt(A, u, v); if (!at.length) return -1; let m = 0; for (const [W, x, y] of at) m = Math.max(m, W.da[y*640+x]); return m; };
+// Does the scene model see road at this picture point or right beside it? Yes too where it can't tell (no mask, the
+// dash rows it never sees, or a view it takes for the inside of a vehicle).
+V.roadSeen = (seg, cam, u, v) => {
+  if (!seg || V.vehFlood) return true;
+  const q = V.cell(seg, cam, u, v), x = q%seg.W, y = (q/seg.W)|0;
+  for (let yy=Math.max(0, y-1); yy<=Math.min(seg.H-1, y+1); yy++) for (let xx=Math.max(0, x-1); xx<=Math.min(seg.W-1, x+1); xx++){ const c = seg.lab[yy*seg.W+xx]; if (c === 0 || c === 255) return true; }
+  return false; };
 
 // Run segmentation on a video/canvas source. Returns labels (M*M) and timing.
 // Night vision: stretch the darks with auto-levels + gamma, and blend frames to cut grain.
@@ -401,23 +245,8 @@ V.segment = async (src, blend, cutV, square=false) => {
     return Lm; };
   const full = (lab, MW, MH) => { const FH = Math.max(MH, Math.round(MH*vh/keep)), lum = cellLum(MW, MH, FH); if (FH===MH) return {lab, W:MW, H:MH, lum};
     const L = new Uint8Array(MW*FH).fill(255); L.set(lab); return {lab:L, W:MW, H:FH, lum}; };
-  if (V.worker){
-    const id = ++wid, px = d.buffer.slice(0);
-    const r = await new Promise((res, rej) => { pend.set(id, {res, rej}); V.worker.postMessage({type:'run', id, px, w, h}, [px]); });
-    return {...full(r.lab, r.W, r.H), ms: performance.now()-t0, night, inW:w, inH:h};
-  }
-  if (input.length !== 3*N) input = new Float32Array(3*N);
-  for (let i=0,p=0;i<N;i++,p+=4){
-    input[i]       =(d[p]/255-MEAN[0])/STD[0];
-    input[i+N]     =(d[p+1]/255-MEAN[1])/STD[1];
-    input[i+2*N]   =(d[p+2]/255-MEAN[2])/STD[2];
-  }
-  const out = await V.seg.run({[V.segIn]: new ort.Tensor('float32', input, [1,3,h,w])});
-  const lg = out[V.seg.outputNames[0]];
-  const [, C, H, W] = lg.dims, a = lg.data, HW=H*W;
-  const lab = new Uint8Array(HW), best = new Float32Array(HW).fill(-1e9);
-  for (let c=0;c<C;c++){const o=c*HW; for(let i=0;i<HW;i++){const v=a[o+i]; if(v>best[i]){best[i]=v;lab[i]=c;}}}
-  return {...full(lab, W, H), ms: performance.now()-t0, night, inW:w, inH:h};
+  const buf = d.buffer.slice(0), r = await Engine.run('seg', {px: buf, w, h}, [buf]);   // a copy: the picture is still needed for cellLum
+  return {...full(r.lab, r.W, r.H), ms: performance.now()-t0, run: r.ms, night, inW:w, inH:h};
 };
 
 // Lane lines: thin bright stripes on the road, found row by row (a "top-hat" filter).
@@ -560,7 +389,7 @@ V.lanes = (src, seg, cam, pose, maxD=30) => {
           // clear paint by the lane AI outranks the scene AI (which at night calls the lit road ahead a "truck")
           const aiPaint = ok && V.laneFresh() ? V.lanePaint(u, v, 3) : -1;
           if (ok && seg && aiPaint < 140){
-            const mx=Math.min(seg.W-1, Math.floor(u/cam.vw*seg.W)), my=Math.min(seg.H-1, Math.floor(v/cam.vh*seg.H));
+            const mq = V.cell(seg, cam, u, v), mx = mq%seg.W, my = (mq/seg.W)|0;
             const l0 = seg.lab[my*seg.W+mx], l1 = seg.lab[my*seg.W+Math.max(0,mx-1)], l2 = seg.lab[my*seg.W+Math.min(seg.W-1,mx+1)];
             // walking: only real road (sidewalk seams aren't lanes). Driving: anything that isn't clearly not-road,
             // because the AI often labels the paint itself, or worn asphalt, as something else.
@@ -568,9 +397,9 @@ V.lanes = (src, seg, cam, pose, maxD=30) => {
             if (!ok) st.seg++;
             if (ok && V.nearVeh(seg.lab, seg.W, seg.H, mx, my, 1)) ok = false;
           }
-          // the lane AI decides where it has a fresh view: no paint there = not a line; outside its view (pillars, dash, sky) = not a line either
-          // (on dark roads it's unsure of faint paint, so a stripe on what it sees as road is still kept)
-          if (ok && self.__laiVeto !== false && aiPaint >= 0){ const lp = aiPaint; if (lp < 60 && V.roadNear(u, v, 6) < 60){ ok = false; st.ai = (st.ai||0) + 1; } }
+          // the lane AI sees no paint here and the scene AI no road (pillar, dash, sky, grass): not a line
+          // (on dark roads the lane AI is unsure of faint paint, so a stripe on the road is still kept)
+          if (ok && aiPaint >= 0 && aiPaint < 60 && !V.roadSeen(seg, cam, u, v)){ ok = false; st.ai = (st.ai||0) + 1; }
           if (ok){
             const r = cr/run, gg = cg/run, b = cb/run;   // the stripe's average colour
             const gp = V.toGround(u, v, cam, pose, maxD);
@@ -589,7 +418,7 @@ V.lanes = (src, seg, cam, pose, maxD=30) => {
         if (on){ if (!run) x0 = x; run++; continue; }
         if (run){ const xc = x0 + (run>>1), wm = run*mpp, u = xc*sc, v = y*sc;
           // walking: paint only counts on the road itself (the lane AI also likes sidewalk seams and edges)
-          const onRoad = !V.laneStrict || !seg || (() => { const mx=Math.min(seg.W-1, Math.floor(u/cam.vw*seg.W)), my=Math.min(seg.H-1, Math.floor(v/cam.vh*seg.H)); return ROAD.has(seg.lab[my*seg.W+mx]); })();
+          const onRoad = !V.laneStrict || !seg || ROAD.has(seg.lab[V.cell(seg, cam, u, v)]);
           if (onRoad && wm <= 1.0 && !row.some(o => Math.abs(o.x - xc) <= Math.max(3, run)) && !V.inGlare(u, v, cam)){
             const gp = V.toGround(u, v, cam, pose, maxD);
             if (gp){ let r=0, gg=0, b=0, n=0; for (let xx=Math.max(0,x0); xx<x0+run; xx++){ const q=(y*LW+xx)*4; r+=d[q]; gg+=d[q+1]; b+=d[q+2]; n++; } r/=n; gg/=n; b/=n;
@@ -935,7 +764,7 @@ V.snap = (src, x, y, w, h) => {
   return sc2.toDataURL('image/jpeg', 0.8);
 };
 
-const dsc = document.createElement('canvas'), dsg = dsc.getContext('2d');
+const dsc = document.createElement('canvas'), dsg = dsc.getContext('2d', {willReadFrequently:true});
 // band: optional {y0, y1} rows (video pixels) where cars can be: from a bit above the horizon down to the dash.
 // The detector squeezes whatever it is given into ~300x300, so a tall portrait frame makes far cars a few pixels
 // high. Giving it just the road band (in two overlapping halves when the band is wide) makes them 2-3x bigger:
@@ -944,28 +773,23 @@ const iouB = (a, b) => { const x0 = Math.max(a[0], b[0]), y0 = Math.max(a[1], b[
   const i = Math.max(0, x1-x0)*Math.max(0, y1-y0); return i/(a[2]*a[3] + b[2]*b[3] - i || 1); };
 V.detect = async (src, band) => {
   if(!V.detOk) return [];
-  const min = V.night.on ? 0.35 : 0.45;
-  let r;
-  if (V.detWorker && self.createImageBitmap){
-    const sw = src.videoWidth || src.width, sh = src.videoHeight || src.height;
-    const run = async (x, y, w, h) => {   // one crop, scaled to at most 640 on its long side
-      const k = Math.min(1, 640/Math.max(w, h)), W2 = Math.round(w*k), H2 = Math.round(h*k);
-      if (dsc.width!==W2 || dsc.height!==H2){ dsc.width=W2; dsc.height=H2; } dsg.drawImage(src, x, y, w, h, 0, 0, W2, H2);
-      const img = await createImageBitmap(dsc), id = ++wid;
-      const out = await new Promise(res => { dpend.set(id, res); V.detWorker.postMessage({type:'run', id, img, min}, [img]); setTimeout(()=>{ if (dpend.has(id)){ dpend.delete(id); res([]); } }, 8000); });
-      return out.map(d => ({...d, bbox:[x + d.bbox[0]/k, y + d.bbox[1]/k, d.bbox[2]/k, d.bbox[3]/k]})); };
-    let y0 = band ? Math.max(0, Math.floor(band.y0)) : 0, y1 = band ? Math.min(sh, Math.ceil(band.y1)) : sh;
-    if (!band || y1 - y0 < sh*0.15 || y1 - y0 > sh*0.8){ y0 = 0; y1 = sh; }
-    const bh = y1 - y0;
-    if (y0 === 0 && y1 === sh) r = await run(0, 0, sw, sh);
-    else if (sw/bh > 1.5){ const w = Math.round(sw*0.58); r = [...await run(0, y0, w, bh), ...await run(sw - w, y0, w, bh)]; }
-    else r = await run(0, y0, sw, bh);
-    // the halves overlap: keep one box per car
-    r.sort((a, b) => b.score - a.score); const keep = [];
-    for (const d of r) if (!keep.some(k => k.class === d.class && (iouB(k.bbox, d.bbox) > 0.45 || iouB(k.bbox, d.bbox) > 0.2 && Math.abs(k.bbox[1] - d.bbox[1]) < k.bbox[3]*0.2))) keep.push(d);
-    r = keep;
-  } else r = await V.det.detect(src, 20, min);
-  return r.filter(x=>DET[x.class]);
+  const min = V.night.on ? 0.35 : 0.45, sw = src.videoWidth || src.width, sh = src.videoHeight || src.height;
+  const grab = (x, y, w, h) => {   // one crop, scaled to at most 640 on its long side
+    const k = Math.min(1, 640/Math.max(w, h)), W2 = Math.round(w*k), H2 = Math.round(h*k);
+    if (dsc.width!==W2 || dsc.height!==H2){ dsc.width=W2; dsc.height=H2; } dsg.drawImage(src, x, y, w, h, 0, 0, W2, H2);
+    return {x, y, k, m: {px: dsg.getImageData(0, 0, W2, H2).data.buffer, w: W2, h: H2, min}}; };
+  // all crops are taken now, before the first is looked at: a car moves 30 m in the second a look can take
+  const run = async (...crops) => (await Promise.all(crops.map(async c => (await Engine.run('cars', c.m, [c.m.px])).r.map(d => ({...d, bbox:[c.x + d.bbox[0]/c.k, c.y + d.bbox[1]/c.k, d.bbox[2]/c.k, d.bbox[3]/c.k]}))))).flat();
+  let y0 = band ? Math.max(0, Math.floor(band.y0)) : 0, y1 = band ? Math.min(sh, Math.ceil(band.y1)) : sh, r;
+  if (!band || y1 - y0 < sh*0.15 || y1 - y0 > sh*0.8){ y0 = 0; y1 = sh; }
+  const bh = y1 - y0;
+  if (y0 === 0 && y1 === sh) r = await run(grab(0, 0, sw, sh));
+  else if (sw/bh > 1.5){ const w = Math.round(sw*0.58); r = await run(grab(0, y0, w, bh), grab(sw - w, y0, w, bh)); }
+  else r = await run(grab(0, y0, sw, bh));
+  // the halves overlap: keep one box per car
+  r.sort((a, b) => b.score - a.score); const keep = [];
+  for (const d of r) if (!keep.some(k => k.class === d.class && (iouB(k.bbox, d.bbox) > 0.45 || iouB(k.bbox, d.bbox) > 0.2 && Math.abs(k.bbox[1] - d.bbox[1]) < k.bbox[3]*0.2))) keep.push(d);
+  return keep.filter(x=>DET[x.class]);
 };
 
 // Is mask pixel (x,y) a vehicle or person, or right next to one? Those hide what is behind and under them.
@@ -1052,10 +876,10 @@ V.heightAt = (u, v, d, cam, pose) => {
 // Image row of the horizon at column u (for the overlay).
 V.horizonV = (cam, pose) => cam.vh/2 - Math.tan(pose.pitch)*cam.f;
 // Project a level ground point back into the image (for drawing the distance grid).
-V.project = (fwd, right, cam, pose) => {
+V.project = (fwd, right, cam, pose, up=0) => {   // up: metres above the road
   if (pose.yaw){ const cy = Math.cos(pose.yaw), sy = Math.sin(pose.yaw), f2 = fwd*cy - right*sy, r2 = right*cy + fwd*sy; fwd = f2; right = r2; }
   const c=Math.cos(pose.pitch), s=Math.sin(pose.pitch);
-  const down = pose.h;
+  const down = pose.h - up;
   const zc = fwd*c + down*s, yc = -fwd*s + down*c;
   if (zc < 0.2) return null;
   let x = right/zc, y = yc/zc;

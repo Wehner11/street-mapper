@@ -1,11 +1,8 @@
-// Reads the words on a sign crop off the main thread with PaddleOCR (PP-OCRv6 tiny, Apache 2.0):
-// a text finder (det) marks where the words are, then a reader (rec) reads each line.
-// Input: an RGBA crop. Output: lines of text with confidence and box, in reading order.
-let det = null, rec = null, dict = null, ascii = null, backend = 'cpu';
-const MEAN = [0.485, 0.456, 0.406], STD = [0.229, 0.224, 0.225];
-
-async function make(buf, eps){ return ort.InferenceSession.create(buf, {executionProviders: eps, graphOptimizationLevel: 'all'}); }
-
+// Reads the words on a sign crop with PaddleOCR (PP-OCRv6 tiny, Apache-2.0): a text finder (det) marks where the words
+// are, then a reader (rec) reads each line. Small enough to always run on the processor.
+// In: an RGBA crop. Out: lines of text with confidence and box, in reading order.
+{
+let det = null, rec = null, dict = null, ascii = null;
 // bilinear sample of the RGBA crop
 function sample(px, W, H, x, y, c){
   x = Math.max(0, Math.min(W-1.001, x)); y = Math.max(0, Math.min(H-1.001, y));
@@ -21,7 +18,7 @@ async function findText(px, W, H){
   // the model was trained on BGR pictures
   for (let j=0;j<h;j++) for (let i=0;i<w;i++){
     const sx = (i+0.5)*W/w-0.5, sy = (j+0.5)*H/h-0.5, k = j*w+i;
-    for (let c=0;c<3;c++) x[c*N+k] = (sample(px, W, H, sx, sy, 2-c)/255 - MEAN[c])/STD[c];
+    for (let c=0;c<3;c++) x[c*N+k] = (sample(px, W, H, sx, sy, 2-c)/255 - IMNET[0][c])/IMNET[1][c];
   }
   const o = await det.run({[det.inputNames[0]]: new ort.Tensor('float32', x, [1,3,h,w])});
   const t = o[det.outputNames[0]], p = await (t.getData ? t.getData() : t.data);
@@ -67,25 +64,18 @@ async function readLine(px, W, H, b){
   return {text, conf: conf/n, box: [b.x0, b.y0, bw, bh]};
 }
 
-onmessage = async (ev) => {
-  const m = ev.data;
-  try {
-    if (m.type === 'init'){
-      importScripts(m.base+'lib/ort.wasm.min.js');
-      ort.env.wasm.wasmPaths = m.base+'lib/'; ort.env.wasm.numThreads = 1;
-      dict = m.dict; const C = dict.length + 2; ascii = new Uint8Array(C);
-      for (let c=1;c<C-1;c++){ const ch = dict[c-1]; ascii[c] = ch.length === 1 && ch.charCodeAt(0) >= 33 && ch.charCodeAt(0) < 127 ? 1 : 0; }
-      ascii[C-1] = 1; // space
-      det = await make(m.det, ['wasm']); rec = await make(m.rec, ['wasm']);
-      postMessage({type:'ready', backend});
-    } else if (m.type === 'read'){
-      const t0 = performance.now(), px = new Uint8ClampedArray(m.px), W = m.W, H = m.H;
-      const boxes = await findText(px, W, H), lines = [];
-      boxes.sort((a, b) => b.score - a.score); boxes.length = Math.min(boxes.length, 8);
-      for (const b of boxes){ const r = await readLine(px, W, H, b); if (r) lines.push(r); }
-      // reading order: top to bottom, then left to right within a row
-      lines.sort((a, b) => Math.abs(a.box[1]-b.box[1]) < Math.min(a.box[3], b.box[3])*0.5 ? a.box[0]-b.box[0] : a.box[1]-b.box[1]);
-      postMessage({type:'result', id:m.id, lines, ms: performance.now()-t0});
-    }
-  } catch(e){ postMessage({type:'error', id:m.id, message: String(e && e.message || e)}); }
-};
+
+AI.ocr = {
+  async load(m, get, opt){
+    dict = await (await fetch(base + 'models/ocr/dict.json' + tag)).json(); const C = dict.length + 2; ascii = new Uint8Array(C);
+    for (let c=1;c<C-1;c++){ const ch = dict[c-1]; ascii[c] = ch.length === 1 && ch.charCodeAt(0) >= 33 && ch.charCodeAt(0) < 127 ? 1 : 0; }
+    ascii[C-1] = 1; // space
+    det = await ort.InferenceSession.create(await get(['models/ocr/det.onnx']), opt); rec = await ort.InferenceSession.create(await get(['models/ocr/rec.onnx']), opt); },
+  async run(m){
+    const px = new Uint8ClampedArray(m.px), W = m.W, H = m.H, boxes = await findText(px, W, H), lines = [];
+    boxes.sort((a, b) => b.score - a.score); boxes.length = Math.min(boxes.length, 8);
+    for (const b of boxes){ const r = await readLine(px, W, H, b); if (r) lines.push(r); }
+    // reading order: top to bottom, then left to right within a row
+    lines.sort((a, b) => Math.abs(a.box[1]-b.box[1]) < Math.min(a.box[3], b.box[3])*0.5 ? a.box[0]-b.box[0] : a.box[1]-b.box[1]);
+    return [{lines}, []]; }};
+}

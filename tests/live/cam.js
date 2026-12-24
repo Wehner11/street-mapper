@@ -1,0 +1,35 @@
+// Stands in for the phone: plays the made-up drive as the camera, and gives the matching GPS (once a second, late, a
+// few metres off), attitude and accelerometer (sixty times a second). Put in front of the app's page by run.js.
+(() => {
+  const q = new URLSearchParams(location.search), T = TRACK, when = q.get('drive') || 'day', LAT = 39.37, LON = -104.86, mE = 86174, mN = 111022;   // metres in a degree at this latitude (the real, slightly flattened earth)
+  const cv = document.createElement('canvas'); cv.width = T.cam.w; cv.height = T.cam.hpx; const g = cv.getContext('2d'); g.fillRect(0, 0, cv.width, cv.height);
+  const L = window.LIVE = {t0: null, over: false, shown: -1, late: 0, info: null, time: () => L.t0 == null ? 0 : Math.min(T.dur - 0.1, (performance.now() - L.t0)/1000), ERRS: []};
+  const F = new Map(); let ahead = 0;
+  const get = i => { if (F.has(i)) return; F.set(i, null); fetch(`/.wt/live/${when}/${i}.jpg`).then(r => r.blob()).then(b => createImageBitmap(b)).then(m => F.set(i, m)).catch(() => F.delete(i)); };
+  fetch(`/.wt/live/${when}/info.json`).then(r => r.json()).then(j => { L.info = j; for (let i=0;i<20;i++) get(i); });
+  const tick = () => { requestAnimationFrame(tick); if (!L.info) return; const i = Math.min(L.info.n - 1, Math.floor(L.time()*L.info.fps));
+    for (let k=i;k<i+20 && k<L.info.n;k++) get(k); for (const [k, m] of F) if (k < i - 3 && m){ m.close(); F.delete(k); }
+    if (i !== L.shown){ const m = F.get(i); if (m){ if (L.shown >= 0 && i > L.shown + 1) L.late += i - L.shown - 1; g.drawImage(m, 0, 0); L.shown = i; L.shownT = i/L.info.fps; } } if (L.t0 != null && performance.now() - L.t0 > T.dur*1000) L.over = true; };
+  requestAnimationFrame(tick);
+  const begin = () => { if (L.t0 == null){ L.t0 = performance.now() + (+q.get('still') || 0)*1000; } };
+  Object.defineProperty(navigator, 'mediaDevices', {configurable: true, value: {getUserMedia: async o => { if (!o.video) throw new Error('no sound'); begin(); return cv.captureStream(30); }, enumerateDevices: async () => [], getSupportedConstraints: () => ({})}});
+  let sd = 77; const rnd = () => (sd = (sd*16807) % 2147483647)/2147483647, gs = () => Math.sqrt(-2*Math.log(rnd() + 1e-9))*Math.cos(6.283*rnd());
+  let ge = gs()*1.6, gn = gs()*1.6; L.gps = []; const bias = q.has('exact') ? 0 : 1;
+  const fix = ok => { const t = L.time(), p = T.car(t), when = Date.now(); ge += -ge*0.017 + gs()*0.25; gn += -gn*0.017 + gs()*0.25; const e = p.e + (ge + gs()*0.2)*bias, n = p.n + (gn + gs()*0.2)*bias; L.gps.push([t, e, n]);
+    const c = {latitude: LAT + n/mN, longitude: LON + e/mE, accuracy: 4.7, speed: Math.max(0, p.v + gs()*0.1*bias), heading: p.v > 0.8 ? ((p.h + gs()*(10/Math.max(3, p.v))*T.D*bias)/T.D + 720) % 360 : null, altitude: 1800, altitudeAccuracy: 6};
+    setTimeout(() => ok({coords: c, timestamp: when}), 350 + rnd()*250); };
+  Object.defineProperty(navigator, 'geolocation', {configurable: true, value: {watchPosition: ok => { fix(ok); return setInterval(() => fix(ok), 1000); }, clearWatch: id => clearInterval(id), getCurrentPosition: ok => fix(ok)}});
+  const fire = (name, o) => { const e = new Event(name); for (const k in o) Object.defineProperty(e, k, {value: o[k]}); dispatchEvent(e); };
+  const comp = gs()*0.2, ph = PHONE({roll: T.cam.roll, lean: +(q.get('lean') || 15), noise: gs}); L.tilts = [];
+  if (!q.has('nosensors')) setInterval(() => { if (L.t0 == null) return; const t = L.time(), p = T.pose(t), o = ph(t, {hd: p.hd, ch: p.h, down: p.down, rate: T.rate(t), dip: T.dip(t), v: p.v, a: p.a}); if (!o) return;
+    L.tilts.push([t, p.down, o.beta, o.gamma]); if (L.tilts.length > 4000) L.tilts.shift();
+    fire('deviceorientation', {alpha: o.alpha, beta: o.beta, gamma: o.gamma, absolute: false, webkitCompassHeading: ((p.hd + comp)/T.D + 720) % 360, webkitCompassAccuracy: 20});
+    const xyz = v => ({x: v[0], y: v[1], z: v[2]}); fire('devicemotion', {acceleration: xyz(o.user), accelerationIncludingGravity: xyz(o.total), rotationRate: {alpha: o.rot[0], beta: o.rot[1], gamma: o.rot[2]}, interval: 16}); }, 16);
+  // where does the app think it is, and where is it really? (run.js marks the map against this)
+  L.poses = []; setInterval(() => { try { if (L.t0 == null || !App.S.running || !App.S.fix) return; const t = L.time(), b = App.baseNow ? App.baseNow() : null; const w = World.toLatLon(b.e, b.n); L.poses.push([t, b.e, b.n, b.hd, (w.lon - LON)*mE, (w.lat - LAT)*mN]); } catch(e){} }, 100);
+  // every look at the lines, with the moment of the picture it was made from (run.js marks these too, before any map is made of them)
+  L.looks = []; const hook = setInterval(() => { if (!window.Post || !Post.live) return; clearInterval(hook); const f = Post.live; let last = -1; Post.live = (t, gps, lanes, tNow) => { if (t - last > 0.09){ last = t; L.looks.push([(t*1000 - L.t0)/1000, L.shownT, lanes.filter(q => q.seen === tNow && (q.hits||1) >= 2).map(q => [q.a, q.b, q.c, q.f0, q.f1, q.yellow ? 1 : 0, q.dashed ? 1 : 0, q.dbl ? 1 : 0, q.curb ? 1 : 0]
+        .map(v => +(+v).toFixed(4))), (q => [q.pitch, q.roll, q.yaw, q.h].map(v => +v.toFixed(5)))(App.poseNow())]); } return f(t, gps, lanes, tNow); }; }, 50);
+  addEventListener('error', e => L.ERRS.push('E ' + e.message + ' ' + String(e.filename).split('/').pop() + ':' + e.lineno)); addEventListener('unhandledrejection', e => L.ERRS.push('P ' + String(e.reason && e.reason.stack || e.reason).slice(0, 300)));
+  for (const n of ['error', 'warn']){ const f = console[n]; console[n] = (...a) => { L.ERRS.push(n + ' ' + a.map(x => String(x && x.message || x)).join(' ').slice(0, 200)); f.apply(console, a); }; }
+})();

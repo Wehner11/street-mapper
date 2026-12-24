@@ -1,0 +1,8 @@
+// Draws the made-up drive to pictures: node tests/live/render.js [day|night] [frames a second]  ->  .wt/live/<day|night>/
+const { chromium } = require('playwright'); const fs = require('fs'), path = require('path'), http = require('http'); const T = require('./track.js');
+const [,, when='day', fps='12', only] = process.argv, ROOT = path.resolve(__dirname, '../..'), out = path.join(ROOT, '.wt/live', when); fs.mkdirSync(out, {recursive: true});
+const srv = http.createServer((q, r) => fs.readFile(path.join(ROOT, q.url.split('?')[0]), (e, d) => { r.writeHead(e ? 404 : 200, {'content-type': q.url.includes('.js') ? 'text/javascript' : 'text/html'}); r.end(d); }));
+srv.listen(0, '127.0.0.1', async () => { const n = Math.floor(T.dur*fps), W = only ? 1 : 3, b = await chromium.launch({args: ['--enable-unsafe-swiftshader', '--use-gl=angle', '--use-angle=swiftshader']}), t0 = Date.now(); let k = 0;
+  await Promise.all(Array.from({length: W}, async (_, w) => { const p = await b.newPage({viewport: {width: 1100, height: 1940}}); p.on('pageerror', e => console.log('ERR', e.message)); await p.goto(`http://127.0.0.1:${srv.address().port}/tests/live/scene.html${when === 'night' ? '?night' : ''}`); await p.waitForFunction(() => window.SCENE || typeof SCENE !== 'undefined');
+    for (let i = only ? Math.floor(only*fps) : w; i < n; i += only ? 1e9 : W){ const u = await p.evaluate(t => SCENE.draw(t), i/fps); fs.writeFileSync(path.join(out, i + '.jpg'), Buffer.from(u.split(',')[1], 'base64')); if (++k % 120 === 0) console.log(k, 'of', n, ((Date.now()-t0)/1000).toFixed(0) + ' s'); } }));
+  fs.writeFileSync(path.join(out, 'info.json'), JSON.stringify({fps: +fps, n})); console.log('done', k, ((Date.now()-t0)/1000).toFixed(0) + ' s'); await b.close(); srv.close(); });

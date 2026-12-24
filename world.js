@@ -43,15 +43,14 @@ const W = {CELL, LANE, GTYPES, GCOL, GNAME, OBJ,
   nextId:1,
 };
 
+// Metres in a degree north and east, for the earth's real, slightly flattened shape (the round numbers were 0.4% short
+// going north, 17 m on a 4 km drive). They are kept with the map's origin: maps saved before keep the numbers they were made with.
+const perDegree = lat => { const p = lat*Math.PI/180; return {mN: 111132.95 - 559.85*Math.cos(2*p) + 1.175*Math.cos(4*p), mE: 111412.88*Math.cos(p) - 93.5*Math.cos(3*p) + 0.118*Math.cos(5*p)}; };
 W.toLocal = (lat, lon) => {
-  if (!W.origin) W.origin = {lat, lon};
-  const k = Math.cos(W.origin.lat*Math.PI/180);
-  return {e:(lon-W.origin.lon)*111320*k, n:(lat-W.origin.lat)*110540};
+  const O = W.origin || (W.origin = {lat, lon, ...perDegree(lat)});
+  return {e: (lon - O.lon)*(O.mE || 111320*Math.cos(O.lat*Math.PI/180)), n: (lat - O.lat)*(O.mN || 110540)};
 };
-W.toLatLon = (e, n) => {
-  const k = Math.cos(W.origin.lat*Math.PI/180);
-  return {lat: W.origin.lat + n/110540, lon: W.origin.lon + e/(111320*k)};
-};
+W.toLatLon = (e, n) => { const O = W.origin; return {lat: O.lat + n/(O.mN || 110540), lon: O.lon + e/(O.mE || 111320*Math.cos(O.lat*Math.PI/180))}; };
 
 // Ground votes
 W.voteGround = (e, n, g, wgt) => {
@@ -70,25 +69,69 @@ W.voteLane = (e, n, yellow, wgt) => {
 W.laneType = v => (v[0]+v[1] >= 1.0) ? (v[1] > v[0]*0.6 ? 'yellow' : 'white') : null;
 
 // Object sightings: merge into the nearest existing object of the same kind.
+// ---- where signs and signals stand: crossing the lines of sight ----
+// One look gives a good direction and a poor distance (it is guessed from how big such a sign usually is). Looks from
+// different places along the road cross where the thing really stands; that also tells its real size and height.
+// A ray: {e, n: the camera, az: bearing (radians from north), d: the distance guess, sd: how rough it is (m), sb: how
+// rough the bearing is (m at that distance), aw: width as an angle, te: slope up to it, ch: camera height, sz: pixels}
+function cross(R){
+  const E = R[0].e, N = R[0].n, W1 = R.map(() => 1); let x = 0, y = 0, cov = null;
+  for (let it=0; it<5; it++){ let a = 1e-9, b = 0, c = 1e-9, p = 0, q = 0;
+    R.forEach((r, i) => { const s = Math.sin(r.az), k = Math.cos(r.az), e = r.e - E, n = r.n - N, w1 = W1[i]/(r.sb*r.sb), w2 = 1/(r.sd*r.sd*R.length), m = k*e - s*n, t = s*e + k*n + r.d;   // the size guess is the same guess every time: more looks don't make it surer
+      a += k*k*w1 + s*s*w2; b += -k*s*w1 + s*k*w2; c += s*s*w1 + k*k*w2; p += k*m*w1 + s*t*w2; q += -s*m*w1 + k*t*w2; });
+    const D = a*c - b*b; x = (p*c - q*b)/D; y = (a*q - b*p)/D; cov = [c/D, -b/D, a/D];
+    R.forEach((r, i) => { const z = Math.abs((x + E - r.e)*Math.cos(r.az) - (y + N - r.n)*Math.sin(r.az))/r.sb; W1[i] = z > 1.5 ? 1.5/z : 1; }); }
+  return {e: x + E, n: y + N, err: Math.sqrt((cov[0] + cov[2])/2 + Math.sqrt(((cov[0] - cov[2])/2)**2 + cov[1]**2))};
+}
+const midOf = a => { const s = a.slice().sort((p, q) => p - q); return s[s.length >> 1]; };
+function place(ob){
+  const R = ob.rays, P = cross(R); ob.e = P.e; ob.n = P.n; ob.err = P.err; ob.pw = Math.min(50, 1/Math.max(0.15, P.err)**2);
+  const far = R.map(r => Math.hypot(ob.e - r.e, ob.n - r.n)), near = far.map((d, i) => [d, R[i]]).sort((a, b) => a[0] - b[0]).slice(0, 5);   // size and height from the closest looks
+  if (near.some(([, r]) => r.aw)) ob.w = midOf(near.filter(([, r]) => r.aw).map(([d, r]) => r.aw*d)); ob.up = midOf(near.map(([d, r]) => r.ch + r.te*d));
+}
+// The thing this look is of, if it is on the map already: in the same direction, at a distance that can be right, and not
+// already seen as something else in the same photo.
+function sameThing(o, r, shot, room){
+  let best = null, bs = 1; const s = Math.sin(r.az), k = Math.cos(r.az);
+  for (const ob of W.objs){ if (ob.o !== o || shot && ob.shots && ob.shots.includes(shot)) continue;
+    const de = ob.e - r.e, dn = ob.n - r.n, al = de*s + dn*k, ac = Math.abs(de*k - dn*s); if (al < 1 || al > 160) continue;
+    const slack = (ob.err || 2), tilt = ob.up != null && r.te != null ? Math.abs(ob.up - (r.ch + r.te*al)) : 0;
+    const q = Math.max(ac/(0.9 + r.sb*2 + slack*0.35*Math.min(1, 12/al) + room), Math.abs(al - r.d)/Math.max(5, r.sd*2.2 + slack), tilt/(1.1 + al*0.025)); if (q < bs){ bs = q; best = ob; } }
+  return best;
+}
 W.sight = (o, e, n, w, h, manual, hd, wgt=1, img=null, imgSize=0, extra=null) => {
   // extra.r: wider merge radius for far, fast sightings (a sign 60 m away is only placed to within a few metres)
+  // extra.ray: the line of sight (signs, stop signs, signals); extra.shot: which photo; extra.only: may confirm a thing, never add one
   if (o === 'house') return null;                                  // the map is about the road: buildings aren't mapped
-  const spec = OBJ[o]; let best=null, bd=Math.max(spec.r, extra?.r||0);
+  const spec = OBJ[o], ray = extra?.ray; let best=null, bd=Math.max(spec.r, extra?.r||0);
   // how much this sighting says about where the thing is: a far, fast sighting (big extra.r) much less than a close one
   const pw = 1/Math.max(1, (extra?.r || spec.r))**2 * (wgt||1);
-  for (const ob of W.objs){ if(ob.o!==o) continue; const d=Math.hypot(ob.e-e, ob.n-n); if(d<bd){bd=d;best=ob;} }
+  if (ray) best = sameThing(o, ray, extra.shot, 0);
+  else for (const ob of W.objs){ if(ob.o!==o) continue; const d=Math.hypot(ob.e-e, ob.n-n); if(d<bd){bd=d;best=ob;} }
   const now = Date.now();
   if (best){
     const k = 1/Math.min(best.c+1, 12);
-    if (best.pw == null) best.pw = 1/Math.max(1, spec.r)**2;
-    const kp = pw/(best.pw + pw); best.e += (e-best.e)*kp; best.n += (n-best.n)*kp; best.pw = Math.min(best.pw + pw, 50);
-    if(w) best.w = best.w? best.w+(w-best.w)*k : w;
+    if (ray){
+      const R = best.rays || (best.rays = []);
+      if (extra.shot){ (best.shots || (best.shots = [])).push(extra.shot); if (best.shots.length > 12) best.shots.shift(); }
+      // standing still adds nothing new: looks from the same spot replace each other, the sharper one stays
+      const same = R.findIndex(r => Math.hypot(r.e - ray.e, r.n - ray.n) < 1.5);
+      if (same < 0){ R.push(ray); if (R.length > 14) R.splice(1 + ((R.length*0.5)|0), 1); } else if (ray.sz >= R[same].sz) R[same] = ray;
+      if (hd != null && (best.hd == null || ray.d < (best.hdD ?? 1e9))){ best.hd = hd; best.hdD = ray.d; }                              // it faces the road as it was close by, not 60 m before a bend
+      place(best);
+    } else {
+      if (best.pw == null) best.pw = 1/Math.max(1, spec.r)**2;
+      const kp = pw/(best.pw + pw); best.e += (e-best.e)*kp; best.n += (n-best.n)*kp; best.pw = Math.min(best.pw + pw, 50);
+      if(w) best.w = best.w? best.w+(w-best.w)*k : w;
+    }
     if(h) best.h = best.h? best.h+(h-best.h)*k : h;
     best.c+=wgt; best.t=now; if (extra?.label && !best.text && (!best.label || imgSize>=(best.imgSize||0))) best.label = extra.label;
     if (extra?.info && (!best.info || (extra.info.px||0) >= (best.info.px||0)*0.8)) best.info = extra.info; if(img && imgSize>(best.imgSize||0)){ best.img=img; best.imgSize=imgSize; } if(manual) best.manual=true; if(hd!=null&&best.hd==null) best.hd=hd;
     W.dirty.objs = true; return best;
   }
+  if (extra?.only) return null;
   const ob = {id:W.nextId++, o, e, n, pw, w:w||0, h:h||0, c: manual?99:wgt, t:now, manual:!!manual, hd: hd??null, img, imgSize, label: extra?.label||undefined, info: extra?.info||undefined};
+  if (ray){ ob.rays = [ray]; ob.hdD = ray.d; if (extra.shot) ob.shots = [extra.shot]; place(ob); }
   W.objs.push(ob); W.dirty.objs = true; return ob;
 };
 W.real = () => W.objs.filter(ob => ob.c >= OBJ[ob.o].need);
@@ -109,8 +152,11 @@ W.consolidate = (final) => {
         const hd = (A.hd != null ? A.hd : B.hd != null ? B.hd : 0) - Math.PI, de = B.e - A.e, dn = B.n - A.n;
         const along = Math.abs(de*Math.sin(hd) + dn*Math.cos(hd)), across = Math.abs(de*Math.cos(hd) - dn*Math.sin(hd));
         const k = final ? 1.3 : 1;
-        if (along > C.along*k || across > C.across*k || !sameWords(A, B)) continue;
-        const wa = A.pw || 1e-3, wb = B.pw || 1e-3; A.e = (A.e*wa + B.e*wb)/(wa+wb); A.n = (A.n*wa + B.n*wb)/(wa+wb); A.pw = Math.min(50, wa+wb);
+        if (A.shots && B.shots && A.shots.some(q => B.shots.includes(q))) continue;   // seen side by side in one photo: two things
+        const sure = A.rays && B.rays && A.err < 1 && B.err < 1 ? 0.45 : 1;           // both well placed: they have to be really close
+        if (along > C.along*k*sure || across > C.across*k*sure || !sameWords(A, B)) continue;
+        if (A.rays && B.rays){ A.rays = A.rays.concat(B.rays).slice(0, 20); A.shots = (A.shots||[]).concat(B.shots||[]).slice(-16); place(A); }
+        else { const wa = A.pw || 1e-3, wb = B.pw || 1e-3; A.e = (A.e*wa + B.e*wb)/(wa+wb); A.n = (A.n*wa + B.n*wb)/(wa+wb); A.pw = Math.min(50, wa+wb); }
         A.c += B.c; A.t = Math.max(A.t, B.t);
         if ((B.textSize||0) > (A.textSize||0) && B.text){ A.text = B.text; A.textSize = B.textSize; A.textConf = B.textConf; if (B.label) A.label = B.label; }
         else if (!A.label || (/^(Sign|Highway sign|Warning sign|Info sign)$/.test(A.label) && B.label && !/^(Sign|Highway sign|Warning sign|Info sign)$/.test(B.label))) A.label = B.label;

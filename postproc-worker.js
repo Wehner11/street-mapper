@@ -524,7 +524,7 @@ function splitNull(L){ const out = []; let cur = {...L, pts: [], paint: []};
 // Disagreements only mark stretches whose keyframes deserve a closer look.
 async function osmLaneCheck(ctx, poses, origin, stats){
   if (!origin || !ctx.laneCount.length || !(ctx.vMed > 22)) return;   // no position (video) or not highway speeds
-  const toLL = (e, n) => { const k = Math.cos(origin.lat*Math.PI/180); return {lat: origin.lat + n/110540, lon: origin.lon + e/(111320*k)}; };
+  const toLL = (e, n) => ({lat: origin.lat + n/(origin.mN || 110540), lon: origin.lon + e/(origin.mE || 111320*Math.cos(origin.lat*Math.PI/180))});   // same numbers as world.js
   let la0 = 90, la1 = -90, lo0 = 180, lo1 = -180;
   for (const p of poses){ const q = toLL(p.e, p.n); la0 = Math.min(la0, q.lat); la1 = Math.max(la1, q.lat); lo0 = Math.min(lo0, q.lon); lo1 = Math.max(lo1, q.lon); }
   const pad = 0.0015, bb = [la0-pad, lo0-pad, la1+pad, lo1+pad].map(x => x.toFixed(4)).join(',');

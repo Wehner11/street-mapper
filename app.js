@@ -144,6 +144,19 @@ function onOrient(ev){
     hd = Math.atan2(-Math.sin(gm)*Math.cos(a) - Math.cos(gm)*Math.sin(b)*Math.sin(a), -Math.sin(gm)*Math.sin(a) + Math.cos(gm)*Math.sin(b)*Math.cos(a));
   }
   if (hd!=null) S.compass = S.compass==null ? hd : S.compass + angDiff(hd,S.compass)*0.15;
+  if (ev.alpha!=null && !(S.att && ev.absolute && !S.att.abs)){ S.att = {a:ev.alpha, b:ev.beta, g:ev.gamma||0, t:performance.now(), abs:!!ev.absolute}; NAV.turn(S.att.t, NAV.look(S.att.a, S.att.b, S.att.g), NAV.up(S.att.b, S.att.g)); }   // every turn, at once (one kind of event only: their zeros differ)
+}
+addEventListener('devicemotion', ev => { const t = performance.now(); if (S.source!=='live' || !S.att || t - S.att.t > 100) return;   // speeding up, braking, tilting, at once
+  const G = ev.accelerationIncludingGravity, r = ev.rotationRate, a = ev.acceleration;
+  if (G && G.x!=null && r && r.alpha!=null){ NAV.sense(t, [G.x, G.y, G.z], [r.alpha, r.beta, r.gamma], S.att.b, S.att.g); leanNote(t); }
+  else if (a && a.x!=null) NAV.push(t, a.x, a.y, a.z, S.att.a, S.att.b, S.att.g); });
+// The mount leans the phone sideways by the same amount all drive long, while the road under the car slopes this way and
+// that: so the lean against the road is the long average, plus the quick part (bumps).
+function leanNote(t){
+  const q = NAV.tilt(t); if (!q) return; const L = S.leanS || (S.leanS = {t, slow: q.roll, avg: q.roll, w: 0}), dt = Math.min(0.2, (t - L.t)/1000); L.t = t; if (!(dt > 0)) return;
+  if (Math.abs(angDiff(q.roll, L.avg)) > 0.3){ L.slow = L.avg = q.roll; L.w = 0; }                               // the phone was turned in its mount
+  L.slow += (q.roll - L.slow)*Math.min(1, dt/2.5); const v = S.speed||0; if (v > 3 && Math.abs(NAV.rate()*v) < 0.8 || L.w < 1){ L.w = Math.min(90, L.w + dt); L.avg += (q.roll - L.avg)*Math.min(1, dt/Math.max(0.5, L.w)); }
+  L.now = L.avg + (q.roll - L.slow);
 }
 addEventListener('deviceorientationabsolute', onOrient);
 addEventListener('deviceorientation', onOrient);
@@ -154,22 +167,26 @@ function onFix(p){
   const L = W.toLocal(c.latitude, c.longitude);
   W.ensureDEM(c.latitude, c.longitude);
   const now = performance.now();
-  const moving = c.speed!=null && c.speed > (set.mode==='walk'?0.7:1.5) && c.heading!=null && !isNaN(c.heading);
-  if (!S.fix){ S.pos.e=L.e; S.pos.n=L.n; }
-  else {
-    const pred = predict(now), k = set.mode==='walk' ? Math.min(0.6, Math.max(0.2, 6/c.accuracy)) : 0.7;
-    const pe=pred.e, pn=pred.n;
-    // a position far from this fix is stale (an earlier map's origin, a long pause): jump to the fix, never slide
-    // across from it (that once drew a 7 km "walk" at the start of a recording)
-    if (Math.hypot(L.e-pe, L.n-pn) > Math.max(40, c.accuracy*3)){ S.pos.e = L.e; S.pos.n = L.n; S.vel = {e:0, n:0}; }
-    else { S.pos.e = pe + (L.e-pe)*k; S.pos.n = pn + (L.n-pn)*k;
-      if (S.running) S.walked += Math.hypot(S.pos.e-S.last.e, S.pos.n-S.last.n); }
+  if (set.mode!=='walk'){   // driving: GPS + motion sensors (nav.js)
+    const lag = Date.now() - p.timestamp; NAV.fix(now - (lag >= 0 && lag < 5000 ? lag : 500), now, L.e, L.n, c.accuracy, c.speed, c.heading!=null && c.heading>=0 ? c.heading*D2R : null);
+    const q = NAV.at(now); if (S.fix && S.running) S.walked += Math.min(200, Math.hypot(q.e-S.pos.e, q.n-S.pos.n));
+    S.pos.e = q.e; S.pos.n = q.n; S.speed = q.v; const h = NAV.heading(now); if (h != null){ S.travel = h; S.travelOk = true; }
+  } else {
+    if (!S.fix){ S.pos.e=L.e; S.pos.n=L.n; }
+    else {
+      const pred = predict(now), k = Math.min(0.6, Math.max(0.2, 6/c.accuracy)), pe=pred.e, pn=pred.n;
+      // a position far from this fix is stale (an earlier map's origin, a long pause): jump to the fix, never slide
+      // across from it (that once drew a 7 km "walk" at the start of a recording)
+      if (Math.hypot(L.e-pe, L.n-pn) > Math.max(40, c.accuracy*3)){ S.pos.e = L.e; S.pos.n = L.n; S.vel = {e:0, n:0}; }
+      else { S.pos.e = pe + (L.e-pe)*k; S.pos.n = pn + (L.n-pn)*k;
+        if (S.running) S.walked += Math.hypot(S.pos.e-S.last.e, S.pos.n-S.last.n); }
+    }
+    S.last = {e:S.pos.e, n:S.pos.n};
+    S.speed = c.speed!=null && !isNaN(c.speed) ? c.speed : (S.lastFix ? Math.hypot(L.e-S.lastFix.e, L.n-S.lastFix.n)/Math.max(0.5,(now-S.lastFix.t)/1000) : 0);
+    S.lastFix = {e:L.e, n:L.n, t:now};
+    if (c.speed!=null && c.speed > 0.7 && c.heading!=null && !isNaN(c.heading)){ const h=c.heading*D2R; S.vel = {e:Math.sin(h)*c.speed, n:Math.cos(h)*c.speed}; S.travel = S.travelOk ? S.travel + angDiff(h,S.travel)*0.6 : h; S.travelOk = true; }
+    else S.vel = {e:0,n:0};
   }
-  S.last = {e:S.pos.e, n:S.pos.n};
-  S.speed = c.speed!=null && !isNaN(c.speed) ? c.speed : (S.lastFix ? Math.hypot(L.e-S.lastFix.e, L.n-S.lastFix.n)/Math.max(0.5,(now-S.lastFix.t)/1000) : 0);
-  S.lastFix = {e:L.e, n:L.n, t:now};
-  if (moving){ const h=c.heading*D2R; S.vel = {e:Math.sin(h)*c.speed, n:Math.cos(h)*c.speed}; S.travel = S.travelOk ? S.travel + angDiff(h,S.travel)*0.6 : h; S.travelOk = true; }
-  else S.vel = {e:0,n:0};
   S.fixT = now;
   if (c.altitude!=null) S.pos.alt = S.pos.alt==null ? c.altitude : S.pos.alt + (c.altitude-S.pos.alt)*0.2;
   S.fix = {acc:c.accuracy, t:Date.now()};
@@ -177,16 +194,18 @@ function onFix(p){
   if (S.running) W.addPath(S.pos.e, S.pos.n, c.altitude!=null && (c.altitudeAccuracy??99) < 25 ? S.pos.alt : null);
   status();
 }
-// Dead reckoning between GPS fixes (they come about once a second; a car moves 25 m in that time).
-function predict(now){ const dt = Math.min(2, (now - S.fixT)/1000); return {e:S.pos.e + S.vel.e*dt, n:S.pos.n + S.vel.n*dt}; }
+// Where are we between GPS fixes? They come about once a second; a car moves 25 m in that time.
+const driving = () => S.source==='live' && set.mode!=='walk' && NAV.ok();
+function predict(now){ if (driving()) return NAV.at(now); const dt = Math.min(2, (now - S.fixT)/1000); return {e:S.pos.e + S.vel.e*dt, n:S.pos.n + S.vel.n*dt}; }
 // Direction the camera looks, in radians clockwise from north.
 function camHeading(){
   if (S.source==='video') return 0;
   if (set.mode==='walk'){ if (S.compass!=null) return S.compass; return S.travelOk ? S.travel : 0; }
+  if (driving()){ const h = NAV.heading(performance.now()); if (h != null) return h + yaw(); }
   if (S.travelOk) return S.travel + yaw();
   return S.compass ?? 0;
 }
-function travelHeading(){ return set.mode==='walk' ? camHeading() : (S.travelOk ? S.travel : camHeading()-yaw()); }
+function travelHeading(t = performance.now()){ if (driving()){ const h = NAV.heading(t); if (h != null) return h; } return set.mode==='walk' ? camHeading() : (S.travelOk ? S.travel : camHeading()-yaw()); }
 
 // ---------- start / stop ----------
 async function startLive(){
@@ -195,7 +214,7 @@ async function startLive(){
   try { stream = await navigator.mediaDevices.getUserMedia({audio:false, video:{facingMode:{ideal:'environment'}, width:{ideal:1920}, height:{ideal:1080}, frameRate:{ideal:60}}}); }
   catch(e){ say(e?.name==='NotAllowedError' ? 'The camera is blocked. Allow it in Settings, Apps, Safari, Camera, then reload this page.' : 'No camera available here. You can tap Use a video instead.', 6500); return false; }
   await swapMap('walk');
-  S.source='live'; video.srcObject = stream; await video.play().catch(()=>{});
+  NAV.reset(); S.att = null; S.source='live'; video.srcObject = stream; await video.play().catch(()=>{});
   S.track = stream.getVideoTracks()[0];
   const caps = S.track.getCapabilities?.() || {};
   $('torch').hidden = !caps.torch;
@@ -211,7 +230,7 @@ async function startLive(){
 }
 $('torch').onclick = async () => { S.torch = !S.torch; try { await S.track.applyConstraints({advanced:[{torch:S.torch}]}); $('torch').setAttribute('aria-pressed', S.torch); } catch(e){ say('The light can’t be turned on here'); } };
 function stopAll(){
-  S.running=false; DP.stop().then(() => { if (DP.log) $('dpNote').textContent = 'The drive is saved on this phone. Sharing it sends two files, the video and its sensor file.'; });
+  S.running=false; Engine.setRunning(false); DP.note({engine: Engine.report(), speed: speeds()}); DP.stop().then(() => { if (DP.log) $('dpNote').textContent = 'The drive is saved on this phone. Sharing it sends two files, the video and its sensor file.'; });
   if (video.srcObject){ video.srcObject.getTracks().forEach(t=>t.stop()); video.srcObject=null; }
   if (S.mic){ S.mic.getTracks().forEach(t=>t.stop()); S.mic = null; }
   if (S.source==='video') video.pause();
@@ -226,10 +245,10 @@ $('go').onclick = async () => {
   if (ok) begin();
 };
 function begin(){
-  S.running=true; W.walking = set.mode==='walk'; S.iter=0; S.sizeSet = false; S.vpH = []; S.vpUs = []; S.vpOut = []; S.egoVs = []; S.egoVT = 0; S.vpYaw = null; V.vpU = null; S.calHs = []; S.calH = null; S.calT = null; S.vpPitch = null; $('intro').hidden=true; V.resetLanes(); V.resetGlare(); S.dashA = 0; V.dashV = 0; V.dashProf = null; S.dashP = null; S.dashG = null;
+  S.running=true; Engine.setRunning(true); S.gapMax = 0; S.speedT = performance.now(); W.walking = set.mode==='walk'; S.iter=0; S.sizeSet = false; S.level = null; S.leanS = null; S.levelT = null; S.vpH = []; S.vpUs = []; S.vpOut = []; S.egoVs = []; S.egoVT = 0; S.vpYaw = null; V.vpU = null; S.calHs = []; S.calH = null; S.calT = null; S.vpPitch = null; $('intro').hidden=true; V.resetLanes(); V.resetGlare(); S.dashA = 0; V.dashV = 0; V.dashProf = null; S.dashP = null; S.dashG = null;
   V.resetLaneAI?.(); $('goTxt').textContent='Stop'; $('go').classList.add('on'); showTab(false); status();
-  Post.begin(S.source, S.source==='video' ? S.start : {e:S.pos.e, n:S.pos.n}, S.source==='video' ? 0 : travelHeading(), yaw());
-  loop(); laneLoop(); laneAILoop(); egoLoop(); opLoop(); slLoop();
+  Post.turned = NAV.turned; Post.begin(S.source, S.source==='video' ? S.start : {e:S.pos.e, n:S.pos.n}, S.source==='video' ? 0 : travelHeading(), yaw());
+  loop(); laneLoop(); laneAILoop(); egoLoop(); opLoop(); if (S.source==='live') SignWatch.start({S, V, get set(){ return set; }, video, camModel, poseNow, baseNow, freeze, integrateSL});
 }
 $('vid').onclick = () => $('file').click();
 $('file').onchange = async () => {
@@ -379,13 +398,17 @@ function lensNote(lanes, cam, tNow){
   const k = bc < c0*0.75 && best <= 0.35 ? best : 0;   // only when it clearly straightens the lines
   S.k1 = S.k1 == null ? k : S.k1*0.6 + k*0.4; S.lensCost = [+c0.toFixed(4), +bc.toFixed(4), +best.toFixed(2)];
 }
-function poseNow(){
-  // car: the road's horizon point sets the tilt once it's known (the gravity sensor leans 2-6 degrees whenever you speed up or brake)
-  const pitch = set.mode==='car' && S.vpPitch != null && (S.vpH||[]).length >= 8 ? CALIB.tilt(S.vpPitch, S.tiltOk ? S.pitch : null, S.tiltOk ? S.pitchSlow : null, S.vpYaw != null ? 0.012 : 0.035) : S.pitch;
+function poseNow(t = performance.now()){
+  const car = set.mode==='car', T = S.source==='live' && set.mode!=='walk' ? NAV.tilt(t) : null, L = S.level && S.level.ok() ? S.level : null;
+  const roll = T && S.leanS && S.leanS.now != null ? S.leanS.now : S.roll;
+  // car, once your lane's two lines have been seen: the road's own horizon, carried from look to look by the sensors
+  if (car && L){ const p = L.pitch(T ? T.pitch : null), y = L.yaw() ?? S.vpYaw ?? 0; return {h: L.height() || S.calH || set.hs.car, pitch: p, roll, yaw: Math.max(-0.4, Math.min(0.4, y))}; }
+  // before that: the older horizon finder, or how the phone is held (the browser's own tilt leans 2-6 degrees whenever you speed up or brake)
+  const pitch = car && S.vpPitch != null && (S.vpH||[]).length >= 8 ? CALIB.tilt(S.vpPitch, S.tiltOk ? S.pitch : null, S.tiltOk ? S.pitchSlow : null, S.vpYaw != null ? 0.012 : 0.035) : T ? T.pitch : S.pitch;
   // aim: the road's vanishing point left/right of the picture's centre (car mode, once settled)
-  let yaw = 0; if (set.mode==='car' && S.vpYaw != null) yaw = Math.max(-0.4, Math.min(0.4, S.vpYaw));
-  else if (set.mode==='car' && V.vpU != null && (S.vpUs||[]).length >= 8 && video.videoWidth){ const cm = camModel(); yaw = Math.max(-0.12, Math.min(0.12, Math.atan((V.vpU - cm.vw/2)/cm.f))); }
-  return {h: (set.mode==='car' && S.calH) ? S.calH : set.hs[set.mode], pitch, roll:S.roll, yaw}; }
+  let yaw = 0; if (car && S.vpYaw != null) yaw = Math.max(-0.4, Math.min(0.4, S.vpYaw));
+  else if (car && V.vpU != null && (S.vpUs||[]).length >= 8 && video.videoWidth){ const cm = camModel(); yaw = Math.max(-0.12, Math.min(0.12, Math.atan((V.vpU - cm.vw/2)/cm.f))); }
+  return {h: (car && S.calH) ? S.calH : set.hs[set.mode], pitch, roll, yaw}; }
 
 // ---------- self-calibration from lane lines (car mode) ----------
 // Lane lines are parallel on the road, so in the picture they meet at the horizon point: that gives the
@@ -436,8 +459,18 @@ function laneHorizon(cam){
   const h = median(q.map(x => x.h))*Math.cos(a.pitch); if (h > 0.6 && h < 3.5) S.calH = h;
   return true;
 }
+// Every look of the lane model at the two lines of your lane gives one reading of tilt, aim and height (CALIB.pair).
+function levelLook(cam){
+  const E = V.egoAI; if (!E || E.t === S.levelT) return !!(S.level && S.level.ok()); S.levelT = E.t; if (!S.level) S.level = CALIB.level();
+  const live = S.source==='live', T = live ? NAV.tilt(E.t) : null, t = live ? E.t : (E.vt||0)*1000, q = CALIB.pair(E.maps, E.crop, cam, T && S.leanS && S.leanS.now != null ? S.leanS.now : S.roll, cam.k1 ? (u, v) => V.undist(u, v, cam) : null); E.pair = q;
+  if (q) S.level.see(q, t, T ? T.pitch : null, live ? Math.abs(NAV.rate()) < 0.02 && (S.speed||0) > 3 : Math.abs(q.bend||0) < cam.f*0.01);
+  if (!S.level.ok()) return false;
+  const p = poseNow(), hz = CALIB.toPicture(p.pitch, p.yaw, p.roll, cam); V.vpU = hz.u; S.vpPitch = p.pitch; S.vpYaw = p.yaw; S.calH = p.h; if (!S.tiltOk) S.pitch = p.pitch;
+  S.vpH = S.vpH || []; S.vpH.push(hz.v); if (S.vpH.length > 60) S.vpH.shift(); while (S.vpH.length < 8) S.vpH.push(hz.v); return true;
+}
 function calibrate(lanes, cam, now){
   if (set.mode!=='car' || !cam) return;
+  if (levelLook(cam)) return;
   if (laneHorizon(cam)) return;
   // The lane model hasn't shown both lines of your lane yet: find straight lines among the raw paint points right in the picture (no road geometry needed yet)
   // skip points on the hood/dash zone and the bottom of the picture (hood edges, gauges, reflections)
@@ -503,44 +536,66 @@ function baseNow(){
   if (S.source==='video' && S.track){ const p = trackAt(video.currentTime); S.pos.e = p.e; S.pos.n = p.n; S.speed = p.sp; S.travel = p.hd; S.travelOk = true; W.addPath(p.e, p.n, null); return {e:p.e, n:p.n, hd:p.hd + yaw()}; }
   // car: motion read off the lane lines (Post), instead of a straight line / between GPS fixes
   const pp = set.mode==='car' && Post.on ? (S.source==='video' ? Post.poseAt(video.currentTime, vidSpeed()) : (Post.pose && Post.pose.t!=null && performance.now()/1000 - Post.pose.t < 1 ? Post.poseAt(performance.now()/1000, S.speed||0) : null)) : null;
+  if (pp && driving()){ const now = performance.now(); S.speed = NAV.speed(now); if (NAV.gyro(now)) pp.hd = NAV.heading(now); }
   if (pp){ if (S.source==='video'){ S.pos.e = pp.e; S.pos.n = pp.n; W.addPath(pp.e, pp.n, null); } return {e:pp.e, n:pp.n, hd:pp.hd + yaw()}; }
   if (S.source==='video'){ const t = video.currentTime, dt = S.vT != null && t >= S.vT ? Math.min(1, t - S.vT) : t; S.vT = t; S.vDist = (S.vDist || 0) + dt*vidSpeed();
     S.pos.e = S.start.e; S.pos.n = S.start.n + S.vDist; W.addPath(S.pos.e, S.pos.n, null); return {e:S.pos.e, n:S.pos.n, hd:yaw()}; }
   const p = predict(performance.now()); return {e:p.e, n:p.n, hd:camHeading()};
 }
 function toWorld(gp, base){ const s=Math.sin(base.hd), c=Math.cos(base.hd); return {e: base.e + gp.fwd*s + gp.right*c, n: base.n + gp.fwd*c - gp.right*s}; }
+// Live, a box around a sign is drawn where the sign is now, not where it was in the AI's photo: anchor() remembers its
+// place in the world, boxNow() looks at that place from where the car is at this moment (null once it is passed).
+// the line of sight to something seen in a photo (world.js crosses these to find where it stands). rough: how far off its distance guess may be, as a share
+const sightLine = (gp, base, pose, cam, wpx, rough, blur=1) => ({e: base.e, n: base.n, az: base.hd + Math.atan2(gp.right, gp.fwd), d: gp.dist, sd: Math.max(1.5, gp.dist*rough), sb: (0.2 + gp.dist*0.008)*blur, aw: wpx ? wpx/cam.f : 0, te: (gp.up - pose.h)/gp.dist, ch: pose.h, sz: wpx});
+const anchor = (gp, base, cam, w, h) => gp.up == null ? null : {...toWorld(gp, base), up: gp.up, w: w*gp.dist/cam.f, h: h*gp.dist/cam.f};
+function boxNow(at, base, cam, pose){
+  const de = at.e - base.e, dn = at.n - base.n, s = Math.sin(base.hd), c = Math.cos(base.hd), fwd = de*s + dn*c, right = de*c - dn*s; if (fwd < 2) return null;
+  const p = V.project(fwd, right, cam, pose, at.up); if (!p) return null; const k = cam.f/Math.hypot(fwd, right), w = at.w*k, h = at.h*k; return {x: p.u - w/2, y: p.v - h/2, w, h};
+}
 const rgb = c => [c[0]/255, c[1]/255, c[2]/255];
 
+// how fast everything runs on this phone right now (drive export)
+const speeds = () => ({screen_fps: S.fps ? Math.round(S.fps) : null, longest_gap_ms: Math.round(S.gapMax||0), camera_fps: S.camFps ? Math.round(S.camFps) : null, lane_step_ms: S.laneMs ? +S.laneMs.toFixed(1) : null,
+  scene_ms: Math.round(S.segMs), scene_size: V.size(), objects_ms: Math.round(S.detMs), lanes_ms: S.egoMs ? Math.round(S.egoMs) : null, signs_ms: S.slMs ? Math.round(S.slMs) : null, openpilot_ms: S.opMs ? Math.round(S.opMs) : null});
+// Live, the camera moves on while an AI thinks (up to a second or two). Whatever is measured once its answer is back
+// (colour, lamps, lettering, the picture of the road) has to come from the photo the AI was shown, not from the scene
+// of a second later. Two canvases per user, in turn, so a photo stays put while the next one is taken.
+const photos = {};
+function freeze(who){
+  if (S.source !== 'live') return video;
+  const F = photos[who] || (photos[who] = {i: 0, c: [0, 1].map(() => document.createElement('canvas'))}), c = F.c[F.i ^= 1], w = video.videoWidth, h = video.videoHeight;
+  if (c.width !== w || c.height !== h){ c.width = w; c.height = h; } c.getContext('2d').drawImage(video, 0, 0, w, h); return c;
+}
 async function loop(){
   if (!S.running) return;
   if (video.readyState < 2 || !V.segOk){ setTimeout(loop, 150); return; }
-  const cam = camModel(), pose = poseNow(), base = baseNow(), canMap = !!S.fix;
+  const cam = camModel(), pose = poseNow(), base = baseNow(), canMap = !!S.fix, pic = freeze('scene'), tPic = performance.now(); base.t = tPic;
   const doDet = set.useDet && V.detOk && (S.iter++ % mode().det === 0);
   try {
     const detP = doDet ? (async()=>{ const t0=performance.now(); const hv = V.horizonV(cam, pose), dash = V.dashV > 0 ? V.dashV : cam.vh;
       // the road band finds far cars ~2.6x as often (Dec 18 frames); every third pass still looks at the whole picture
       const band = set.mode === 'car' && (S.detN = (S.detN || 0) + 1) % 3 ? {y0: hv - cam.vh*0.12, y1: Math.min(cam.vh, dash + cam.vh*0.04)} : null;
-      const d = await V.detect(video, band); S.detMs=performance.now()-t0; return d; })() : null;
+      const d = await V.detect(pic, band); S.detMs=performance.now()-t0; return d; })() : null;
     // glare map: blown-out patches always; stuck windshield reflections only behind glass while moving
     const moving = set.mode!=='walk' && (S.source==='video' || (S.speed||0) > 2);
-    V.findGlare(video, cam, pose, moving);
+    V.findGlare(pic, cam, pose, moving);
     if (S.source==='video') noteStop(video.currentTime, !!V.glare.stopped);
     // never send the dashboard to the AI: cut the picture where the dash covers the whole width
     let cutV = video.videoHeight;
     if (set.mode!=='walk' && V.dashProf){ let deep = 0; V.dashProf.forEach((v,i)=>{ if (!(V.pillars && V.pillars[i]) && v < cam.vh) deep = Math.max(deep, v); }); if (deep) cutV = Math.min(cam.vh, deep + cam.vh*0.02); }
     // recorded videos are stepped frame by frame, so they always get full quality; live picks a fast size and tunes it
-    if (!S.sizeSet){ S.sizeSet = true; V.setSize(S.source==='video' ? 512 : set.mode==='walk' ? 448 : (V.backend==='gpu' ? 384 : 352)); }
-    // lane AI: for recorded video it runs on this exact frame alongside the scene AI; live it has its own loop
-    const laneP = (S.source==='video' && V.laneAIok && set.mode!=='walk') ? V.runLaneAI(video, cam, pose).catch(e => { console.warn(e); return null; }) : null;
+    if (!S.sizeSet){ S.sizeSet = true; V.setSize(S.source==='video' ? 512 : set.mode==='walk' ? 448 : 384); }
+    // recorded video: every model looks at this exact frame; live each has its own loop
+    const laneP = (S.source==='video' && V.laneAIok && !V.egoOk && set.mode!=='walk') ? V.runLaneAI(video, cam, pose).catch(e => { console.warn(e); return null; }) : null;
     const egoP = (S.source==='video' && V.egoOk && set.mode!=='walk') ? V.runEgo(video, cam, pose).catch(e => { console.warn(e); return null; }) : null;
     const opP = (S.source==='video' && V.opOk && set.mode==='car') ? V.runOp(video, cam, pose).catch(e => { console.warn(e); return null; }) : null;
     const slP = (S.source==='video' && V.slOk) ? V.runSL(video, cam, pose).catch(e => { console.warn(e); return null; }) : null;
-    const r = await V.segment(video, set.mode==='walk', cutV, set.mode==='walk');
+    const r = await V.segment(pic, set.mode==='walk', cutV, set.mode==='walk'); r.t = tPic;
     if (laneP) await laneP;
     if (egoP) await egoP;
     if (opP) await opP;
-    if (slP){ const q = await slP; if (q){ S.slMs = q.ms; V.slAI.at = {cam, pose, base}; } }
-    if (S.source!=='video') V.tune(r.ms, set.mode==='walk' ? 200 : 110, set.mode==='walk' ? 384 : 288);   // aim: about 9 scene updates a second in the car, 5 walking
+    if (slP){ const q = await slP; if (q){ S.slMs = q.ms; V.slAI = q; S.slMarks = integrateSL(pic, q.dets, cam, pose, base, canMap); } }   // live, signwatch.js does this
+    if (S.source!=='video') V.tune(r.run, set.mode==='walk' ? 240 : 170, set.mode==='walk' ? 384 : 320);   // the biggest picture this phone can look at in that many ms
     S.segMs = r.ms; S.frames++;
     // walking: the concrete you stand on is sidewalk, not road (the scene AI can't tell from up close)
     if (set.mode==='walk' && !r.night && typeof WALK !== 'undefined') WALK.surface(r);
@@ -553,11 +608,10 @@ async function loop(){
     if (set.mode==='car'){ let vc=0, n=0; const L = r.lab; for (let i=0;i<L.length;i+=3){ if (L[i]===255) continue; n++; const k=V.CLASSES[L[i]]; if (k && k.kind==='veh') vc++; }
       S.vehShare = (S.vehShare ?? 0)*0.7 + (n ? vc/n : 0)*0.3; V.vehFlood = S.vehShare > (V.vehFlood ? 0.3 : 0.4); } else V.vehFlood = false;
     findDash(r, cam);
-    S.marks = integrate(r, cam, pose, base, canMap);
-    if (V.slAI && V.slAI.at && V.slAI.t !== S.slUsed){ S.slUsed = V.slAI.t; const A = V.slAI.at; S.slMarks = integrateSL(V.slAI.dets, A.cam, A.pose, A.base, canMap); }
-    if (S.slMarks && V.slAI && performance.now() - V.slAI.t < 1500) S.marks = S.marks.concat(S.slMarks);
-    if (set.mode==='car' && canMap){ Post.capture(video, r, cam, pose, base, S.source==='video' ? video.currentTime : performance.now()/1000, S.source==='video' ? 0 : 0.25); Post.tick(performance.now()); }
-    if (detP) S.dets = integrateDet(await detP, cam, pose, base, canMap);
+    S.marks = integrate(pic, r, cam, pose, base, canMap);
+    if (S.slMarks && V.slAI && performance.now() - V.slAI.done < (S.source==='live' ? 4000 : 1500)) S.marks = S.marks.concat(S.slMarks);
+    if (set.mode==='car' && canMap){ Post.capture(pic, r, cam, pose, base, S.source==='video' ? video.currentTime : tPic/1000, S.source==='video' ? 0 : 0.25); Post.tick(performance.now()); }
+    if (detP) S.dets = integrateDet(pic, await detP, cam, pose, base, canMap);
     else if (!set.useDet) S.dets = [];
   } catch(e){ console.error(e); say('AI error: '+e.message); }
   REC.frame(cam, pose, base);
@@ -565,6 +619,7 @@ async function loop(){
     lanes:(S.lanes||[]).map(L=>[+L.a.toFixed(2), +L.b.toFixed(3), +L.c.toFixed(4), +L.f0.toFixed(1), +L.f1.toFixed(1), L.yellow?1:0, L.dashed?1:0, L.dbl ? L.dblKind : 0]),
     dets:(S.dets||[]).map(d=>[d.text, Math.round(d.x), Math.round(d.y), Math.round(d.w), Math.round(d.h)]), signs:(S.marks||[]).filter(m=>/sign|stop|tlight/.test(m.o)).map(m=>[m.o, m.text])});
   if (S.frames % 20 === 0) W.save();
+  if (DP.on && performance.now() - S.speedT > 20000){ S.speedT = performance.now(); DP.note({engine: Engine.report(), speed: speeds()}); }
   status();
   if (S.source==='video'){
     // recorded video: step through it frame by frame so nothing is skipped, however slow the phone
@@ -574,16 +629,16 @@ async function loop(){
   }
   setTimeout(loop, 10);
 }
-// Live: the lane AI runs as often as the phone allows, on its own loop (recorded video runs it per frame in loop()).
+// Live: the stand-in lane AI, only when the main one could not load.
 async function laneAILoop(){
   if (!S.running) return;
-  if (S.source==='video' || !V.laneAIok || set.mode==='walk' || video.readyState < 2){ setTimeout(laneAILoop, 500); return; }
+  if (S.source==='video' || !V.laneAIok || V.egoOk || set.mode==='walk' || video.readyState < 2){ setTimeout(laneAILoop, 500); return; }
   const t0 = performance.now();
   try { await V.runLaneAI(video, camModel(), poseNow()); } catch(e){ console.warn(e); }
   S.laneAIms = performance.now() - t0;
   setTimeout(laneAILoop, Math.max(15, S.laneAIms*0.3));
 }
-// Live: EgoLanes (the main lane-line model) runs on its own loop too; it is slower, so it never holds up the rest.
+// Live: the main lane-line model runs as often as the phone allows, on its own loop (recorded video runs it per frame in loop()).
 async function egoLoop(){
   if (!S.running) return;
   if (S.source==='video' || !V.egoOk || set.mode==='walk' || video.readyState < 2){ setTimeout(egoLoop, 500); return; }
@@ -591,15 +646,6 @@ async function egoLoop(){
   try { await V.runEgo(video, camModel(), poseNow()); } catch(e){ console.warn(e); }
   S.egoMs = performance.now() - t0;
   setTimeout(egoLoop, Math.max(15, S.egoMs*0.2));
-}
-// Live: the sign and traffic-light finder, on its own loop (recorded video runs it per frame in loop()).
-async function slLoop(){
-  if (!S.running) return;
-  if (S.source==='video' || !V.slOk || video.readyState < 2){ setTimeout(slLoop, 500); return; }
-  const t0 = performance.now(), cam = camModel(), pose = poseNow(), base = baseNow();
-  try { const q = await V.runSL(video, cam, pose); if (q) q.at = {cam, pose, base}; } catch(e){ console.warn(e); }
-  S.slMs = performance.now() - t0;
-  setTimeout(slLoop, Math.max(40, S.slMs*0.5));
 }
 const opAt = (P, f, k=1) => { let i = 1; while (i < P.length-1 && P[i][0] < f) i++; const a = P[i-1], b = P[i], t = (f-a[0])/Math.max(1e-6, b[0]-a[0]); return a[k] + (b[k]-a[k])*t; };
 // Live: openpilot, the second opinion (curbs, real-metre lines), also on its own loop.
@@ -632,7 +678,7 @@ function curbScan(lanes, cam, pose, tNow){
   const sg = S.seg; if (!sg) return;
   const aiFresh = V.laneFresh();
   const cls = (f, r) => { const p = V.project(f, r, cam, pose); if (!p || p.u < 0 || p.v < 0 || p.u >= cam.vw || p.v >= cam.vh || p.v >= V.dashAt(p.u, cam)) return null;
-    return sg.lab[Math.floor(p.v/cam.vh*sg.H)*sg.W + Math.floor(p.u/cam.vw*sg.W)]; };
+    return sg.lab[V.cell(sg, cam, p.u, p.v)]; };
   for (const L of lanes){ if (L.seen !== tNow) continue;
     let one = 0, both = 0, paint = 0, pn = 0;
     for (let f=Math.max(4.5, L.f0); f<=Math.min(18, L.f1); f+=1.5){ const r = V.laneAt(L, f);
@@ -673,18 +719,19 @@ function walkApply(lines){
 function laneStep(){
   if (mode().lanes && video.readyState>=2 && S.seg){
     // night signal lamps from coloured blobs: only a fallback for when the trained sign/light finder isn't loaded
-    const cam = camModel(), pose = poseNow(), base = baseNow();
+    const cam = camModel(), pose = poseNow(), base = baseNow(), now = performance.now();   // now = the moment of this picture
+    if (S.source==='live'){ const sh = A => { if (!A) return; const m = NAV.moved(A.t, now); A.sh = m ? [m[0], m[1], cam.f, cam.vw/2, cam.vh/2] : null; }; sh(V.egoAI); sh(S.seg); }   // both AIs looked at an earlier picture
     V.lampScan = set.mode==='car' && !V.slOk; V.laneStrict = set.mode==='walk'; V.calScan = set.mode==='car' && (!S.vpH || S.vpH.length < 30 || (S.iter & 3) === 0);
     // on foot, a joint in the sidewalk looks just like a painted line: only paint on the road counts
-    const onRoad = d => { if (set.mode!=='walk') return true; const q = S.seg, c = V.CLASSES[q.lab[Math.min(q.H-1, Math.floor(d.v/cam.vh*q.H))*q.W + Math.min(q.W-1, Math.floor(d.u/cam.vw*q.W))]]; return !!c && c.g==='road'; };
+    const onRoad = d => { if (set.mode!=='walk') return true; const c = V.CLASSES[S.seg.lab[V.cell(S.seg, cam, d.u, d.v)]]; return !!c && c.g==='road'; };
     const dots = V.lanes(video, S.seg, cam, pose, set.mode==='walk' ? 25 : (V.night.on ? 28 : 36)).filter(onRoad), pts = [];
-    V.motion = set.mode==='car' ? {v: S.source==='video' ? vidSpeed() : (S.speed||0), hd: travelHeading(), t: S.source==='video' ? video.currentTime : performance.now()/1000} : null;
+    V.motion = set.mode==='car' ? {v: S.source==='video' ? vidSpeed() : driving() ? NAV.speed(now) : S.speed||0, hd: travelHeading(now), t: S.source==='video' ? video.currentTime : now/1000} : null;
     const tNow = performance.now(), lanes = V.fitLanes(dots, tNow, cam, pose), inLane = new Set();
     calibrate(lanes, cam, tNow);
     curbScan(lanes, cam, pose, tNow);
     if (S.source==='video') lensNote(lanes, cam, tNow);
     if (set.mode==='car'){ if (S.source==='video') Post.lanes(video.currentTime, lanes, tNow, vidSpeed());
-      else if (S.fix){ const g = predict(performance.now()); Post.live(performance.now()/1000, {e:g.e, n:g.n, hd:travelHeading(), v:S.speed||0}, lanes, tNow); } }
+      else if (S.fix){ const g = predict(now), nav = driving(); if (nav) S.speed = NAV.speed(now); Post.live(now/1000, {e:g.e, n:g.n, hd:travelHeading(now), v: S.speed||0, gyro: nav && NAV.gyro(now)}, lanes, tNow); } }
     for (const L of lanes) if (L.pts && L.seen === lanes[0]?.seen) for (const d of L.pts) inLane.add(d);
     // at speed each spot is seen only a few times, so each sighting counts more
     const rate = Math.min(1, Math.max(0.1, (Math.max(12, S.laneMs*2) || 140)/140));   // runs more often now: each pass counts a bit less
@@ -747,7 +794,7 @@ function vidSpeed(){
   return VCRUISE()*Math.max(0.15, Math.min(1, since/4));
 }
 // Scene mask -> ground votes, object sightings and point-cloud points.
-function integrate(r, cam, pose, base, canMap){
+function integrate(pic, r, cam, pose, base, canMap){
   const {lab, W:MW, H:MH} = r, sx = cam.vw/MW, sy = cam.vh/MH, marks = [], pts = [];
   const night = r.night, wN = night ? 0.45 : 1, maxG = night ? Math.min(mode().maxG, 11) : mode().maxG;
   // sidewalks are worth reaching for far out (across a wide road, down a side street): in daylight only the
@@ -785,7 +832,7 @@ function integrate(r, cam, pose, base, canMap){
     if (b.o==='sign'){
       const hpx = (b.y1-b.y0+1)*sy, cx = ((b.x0+b.x1+1)/2), cy = ((b.y0+b.y1+1)/2);
       if (V.nearVeh(lab, MW, MH, Math.min(MW-1,cx|0), Math.min(MH-1,cy|0), 1)) continue;           // on/next to a car: tail light, plate, bumper sticker
-      const P = V.patch(video, b.x0*sx, b.y0*sy, wpx, hpx);
+      const P = V.patch(pic, b.x0*sx, b.y0*sy, wpx, hpx);
       if (P.lum < (night ? 28 : 40)) continue;                     // dark patch: nothing a sign would show
       if (P.clip > 0.3 && P.green < 0.2 && P.blue < 0.2) continue; // a lamp, headlight or streetlight, not a sign
       if (night && P.red > 0.3 && P.white < 0.06) continue;         // glowing red with no white letters = tail light
@@ -802,7 +849,7 @@ function integrate(r, cam, pose, base, canMap){
       gp = V.atDistance(cx*sx, cy*sy, d, cam, pose); label = K.label;
       if (gp.up < 0.3) continue;                                    // signs stand up off the road; this is on the road surface
       hd = base.hd + Math.PI;                                       // the sign faces you
-      if (wpx >= 26) img = V.snap(video, b.x0*sx, b.y0*sy, wpx, hpx);
+      if (wpx >= 26) img = V.snap(pic, b.x0*sx, b.y0*sy, wpx, hpx);
       extra = {r: Math.max(2, d*0.15), label: K.label};
       w = K.w; signBox = {x:b.x0*sx, y:b.y0*sy, w:wpx, h:hpx, cat:K.kind, up:gp.up};
     } else if (b.o==='tlight'){
@@ -814,9 +861,9 @@ function integrate(r, cam, pose, base, canMap){
       if (V.isFrozen(b.x0*sx, b.y0*sy, b.x0*sx+wpx, b.y0*sy+hpx, cam)) continue;   // stays put while driving: it's in the car
       const d = cam.f*0.35/Math.max(4, Math.min(wpx, hpx)); if (d < 4 || d > 70) continue;
       gp = V.atDistance(cx, cy, d, cam, pose); if (gp.up < 2.5) continue;
-      const tl = V.lightInfo(video, b.x0*sx, b.y0*sy, wpx, hpx, gp);
+      const tl = V.lightInfo(pic, b.x0*sx, b.y0*sy, wpx, hpx, gp);
       if (!V.night.on && !tl.housing) continue;   // no dark housing: a sign, a lamp post or a window, not a signal head
-      if (wpx >= 26) img = V.snap(video, b.x0*sx, b.y0*sy, wpx, hpx);
+      if (wpx >= 26) img = V.snap(pic, b.x0*sx, b.y0*sy, wpx, hpx);
       hd = base.hd + Math.PI; w = 0.35; label = 'Traffic light';
       extra = {r: Math.max(2, d*0.12), info: tl};
     } else {
@@ -849,10 +896,12 @@ function integrate(r, cam, pose, base, canMap){
     }
     if (canMap){
       const fast = set.mode!=='walk' ? Math.min(3, Math.max(1, (S.speed||0)/8)) : 1;   // at speed, each thing is seen only a couple of times
+      // the trained sign finder is far better at signs and signals: once it runs, the scene AI only confirms what it found
+      if (extra && /sign|tlight/.test(b.o)){ extra.ray = sightLine(gp, base, pose, cam, 0, 0.35, 2.5); extra.shot = 'm' + r.t; extra.only = V.slOk; }
       const wp = toWorld(gp, base), ob = W.sight(b.o, wp.e, wp.n, w, h, false, hd, wN*fast, img, wpx, extra);
-      if (ob && signBox){ if (!ob.cat) ob.cat = signBox.cat; ob.up = ob.up ? ob.up*0.8 + signBox.up*0.2 : signBox.up;
-        SR.offer(ob, video, signBox.x, signBox.y, signBox.w, signBox.h, signRead); }
-      if (ob && b.o==='tlight'){ ob.up = ob.up ? ob.up*0.8 + gp.up*0.2 : gp.up; if (extra.info?.lit){ ob.lit = extra.info.lit; ob.litT = Date.now(); } }
+      if (ob && signBox){ if (!ob.cat) ob.cat = signBox.cat;
+        SR.offer(ob, pic, signBox.x, signBox.y, signBox.w, signBox.h, signRead); }
+      if (ob && b.o==='tlight'){ if (extra.info?.lit){ ob.lit = extra.info.lit; ob.litT = Date.now(); } }
       // vertical point columns for the point cloud
       const col = rgb((V.CLASSES[{tree:8,shrub:8,box:5,house:2,pole:5,light:5,sign:7,fence:4,tlight:6}[b.o]] || {col:[200,200,200]}).col);
       const n = b.o==='house' ? 40 : 14;
@@ -863,15 +912,15 @@ function integrate(r, cam, pose, base, canMap){
         pts.push([wq.e, wq.n, Math.max(0, q.up), col[0], col[1], col[2]]);
       }
     }
-    marks.push({u, v: b.o==='sign' ? (b.y1+1)*sy : v, x0:b.x0*sx, y0:b.y0*sy, x1:(b.x1+1)*sx, y1:(b.y1+1)*sy, text:`${label} · ${gp.dist.toFixed(1)} m`, o:b.o});
+    marks.push({u, v: b.o==='sign' ? (b.y1+1)*sy : v, x0:b.x0*sx, y0:b.y0*sy, x1:(b.x1+1)*sx, y1:(b.y1+1)*sy, text:`${label} · ${gp.dist.toFixed(1)} m`, o:b.o, at: anchor(gp, base, cam, wpx, (b.y1-b.y0+1)*sy)});
   }
   if (pts.length) M3.addPoints(pts);
   return marks;
 }
 // Signs and traffic lights boxed by the sign/light finder. Same checks as the scene AI's sign and signal blobs
 // (not in the car, not on the dash, standing up off the road), then sighted, photographed and read.
-function integrateSL(dets, cam, pose, base, canMap){
-  const marks = [], night = V.night.on, hv = V.horizonV(cam, pose);
+function integrateSL(pic, dets, cam, pose, base, canMap){
+  const marks = [], night = base.night ?? V.night.on, hv = V.horizonV(cam, pose);
   for (const b of dets){
     const cx = b.x + b.w/2, cy = b.y + b.h/2; let gp, w, hd = base.hd + Math.PI, img = null, extra, label, signBox = null;
     if (b.w < 4 || b.h < 4) continue;
@@ -880,13 +929,13 @@ function integrateSL(dets, cam, pose, base, canMap){
     if (set.mode!=='walk' && b.y + b.h > V.dashAt(cx, cam) - 0.04*cam.vh) continue;                 // on the dash edge
     if (b.o === 'sign'){
       if (b.s < (night ? 0.4 : 0.33)) continue;
-      const P = V.patch(video, b.x, b.y, b.w, b.h);
+      const P = V.patch(pic, b.x, b.y, b.w, b.h);
       if (P.lum < (night ? 28 : 40)) continue;
       if (night && P.red > 0.3 && P.white < 0.06) continue;                                         // glowing red, no letters: a tail light
       const K = V.signKind(P), d = cam.f*K.w/b.w; if (d < 3 || d > (night ? Math.min(K.max, 60) : K.max)) continue;
       if (d < 8 && cy > hv + 0.04*cam.vh) continue;                                                  // close and low: in the car
       gp = V.atDistance(cx, cy, d, cam, pose); if (gp.up < 0.8) continue;                           // signs stand up off the road
-      if (b.w >= 20) img = V.snap(video, b.x, b.y, b.w, b.h);
+      if (b.w >= 20) img = V.snap(pic, b.x, b.y, b.w, b.h);
       label = K.label; extra = {r: Math.max(2, d*0.15), label}; w = K.w;
       signBox = {cat: K.kind, up: gp.up};
     } else {
@@ -897,27 +946,28 @@ function integrateSL(dets, cam, pose, base, canMap){
       const ang = Math.atan((hv - cy)/cam.f), dS = cam.f*0.35/Math.max(4, Math.min(b.w, b.h));
       const dH = ang > 0.025 ? (5.5 - pose.h)/Math.tan(ang) : null, d = dH ? Math.min(dH, 85) : dS; if (d < 4 || d > 85) continue;
       gp = V.atDistance(cx, cy, d, cam, pose); if (gp.up < 2.5) continue;
-      const tl = V.lightInfo(video, b.x, b.y, b.w, b.h, gp);
+      const tl = V.lightInfo(pic, b.x, b.y, b.w, b.h, gp);
       // the lamp's colour isn't mapped, but a working signal always shows one lit lamp; streetlight heads
       // (flat, white or sodium-orange) and lit windows don't. By day a signal has its dark housing.
       const signalLit = tl.lit === 'red' || tl.lit === 'green' || tl.lit === 'yellow';
       if (night ? !signalLit : !(tl.housing || signalLit)) continue;
       if (b.w > 2.6*b.h && tl.lit !== 'red' && tl.lit !== 'green') continue;
-      if (b.w >= 20) img = V.snap(video, b.x, b.y, b.w, b.h);
+      if (b.w >= 20) img = V.snap(pic, b.x, b.y, b.w, b.h);
       w = 0.35; label = 'Traffic light'; extra = {r: Math.max(2, d*0.12), info: tl};
     }
     if (canMap){
-      const fast = set.mode!=='walk' ? Math.min(3, Math.max(1, (S.speed||0)/8)) : 1, wp = toWorld(gp, base);
+      const fast = set.mode!=='walk' ? Math.min(3, Math.max(1, (base.v ?? S.speed ?? 0)/8)) : 1, wp = toWorld(gp, base);
+      extra.ray = sightLine(gp, base, pose, cam, b.w, b.o === 'tlight' ? 0.25 : 0.35); extra.shot = 's' + (base.t || 0);
       const ob = W.sight(b.o, wp.e, wp.n, w, 0, false, hd, (night ? 0.45 : 1)*fast*Math.min(1.5, b.s*2), img, Math.round(b.w), extra);
-      if (ob && signBox){ if (!ob.cat) ob.cat = signBox.cat; ob.up = ob.up ? ob.up*0.8 + signBox.up*0.2 : signBox.up; ob.byModel = true;
-        SR.offer(ob, video, b.x, b.y, b.w, b.h, signRead); }
-      if (ob && b.o === 'tlight'){ ob.up = ob.up ? ob.up*0.8 + gp.up*0.2 : gp.up; ob.byModel = true; }
+      if (ob && signBox){ if (!ob.cat) ob.cat = signBox.cat; ob.byModel = true;
+        SR.offer(ob, pic, b.x, b.y, b.w, b.h, signRead); }
+      if (ob && b.o === 'tlight') ob.byModel = true;
     }
-    marks.push({u: cx, v: b.y + b.h, x0: b.x, y0: b.y, x1: b.x+b.w, y1: b.y+b.h, text: `${label} · ${gp.dist.toFixed(1)} m`, o: b.o});
+    marks.push({u: cx, v: b.y + b.h, x0: b.x, y0: b.y, x1: b.x+b.w, y1: b.y+b.h, text: `${label} · ${gp.dist.toFixed(1)} m`, o: b.o, at: anchor(gp, base, cam, b.w, b.h)});
   }
   return marks;
 }
-function integrateDet(dets, cam, pose, base, canMap){
+function integrateDet(pic, dets, cam, pose, base, canMap){
   const out = [], agents = [];
   for (const d of dets){
     const spec = V.DET[d.class], [x,y,w,h] = d.bbox; let gp = null;
@@ -936,7 +986,7 @@ function integrateDet(dets, cam, pose, base, canMap){
     else if (spec.o==='tlight' && (y+h/2 > V.horizonV(cam, pose) - 0.01*cam.vh || V.isFrozen(x, y, x+w, y+h, cam))) continue;   // below the horizon or riding along with us: not a signal
     else { const side = spec.o==='tlight' ? Math.min(w, h) : w, dist = cam.f*spec.w/side;   // a light's housing is ~0.35 m across whichever way it's hung
       if (dist>1 && dist<(spec.o==='tlight' ? 70 : 40)) gp = V.atDistance(x+w/2, y+h/2, dist, cam, pose); }
-    out.push({x,y,w,h, text: spec.label + (gp?` · ${gp.dist.toFixed(1)} m`:''), kind: spec.agent ? 'agent' : spec.o==='stop' ? 'stop' : 'obj'});
+    out.push({x,y,w,h, at: gp && gp.up != null ? anchor(gp, base, cam, w, h) : null, text: spec.label + (gp?` · ${gp.dist.toFixed(1)} m`:''), kind: spec.agent ? 'agent' : spec.o==='stop' ? 'stop' : 'obj'});
     if (!gp || !canMap) continue;
     const wp = toWorld(gp, base);
     if (spec.agent){
@@ -946,13 +996,13 @@ function integrateDet(dets, cam, pose, base, canMap){
       const depth = {car:2.2,truck:3.5,bus:5,person:0.3,bike:0.9}[spec.agent]||1, a = base.hd + Math.atan2(gp.right, gp.fwd), s=Math.sin(a), c=Math.cos(a);
       agents.push({kind:spec.agent, e:wp.e+s*depth, n:wp.n+c*depth, hd: set.mode==='side' ? base.hd - yaw() : base.hd});
     } else {
-      const img = (spec.o==='stop'||spec.o==='tlight') && w>=26 ? V.snap(video, x, y, w, h) : null;
-      const tl = spec.o==='tlight' ? V.lightInfo(video, x, y, w, h, gp) : null;
+      const img = (spec.o==='stop'||spec.o==='tlight') && w>=26 ? V.snap(pic, x, y, w, h) : null;
+      const tl = spec.o==='tlight' ? V.lightInfo(pic, x, y, w, h, gp) : null;
       if (tl && !V.night.on && !tl.housing) continue;
-      const ob = W.sight(spec.o, wp.e, wp.n, 0, 0, false, base.hd+Math.PI, V.night.on?0.6:1, img, w, tl ? {info: tl, r: Math.max(2, gp.dist*0.12)} : null);
-      if (ob && spec.o==='stop') SR.offer(ob, video, x, y, w, h, signRead);
+      const ob = W.sight(spec.o, wp.e, wp.n, 0, 0, false, base.hd+Math.PI, V.night.on?0.6:1, img, w, {...(tl ? {info: tl, r: Math.max(2, gp.dist*0.12)} : {}), ...(gp.up != null && /stop|tlight/.test(spec.o) ? {ray: sightLine(gp, base, pose, cam, w, 0.25), shot: 'd' + (base.t || 0), only: spec.o === 'tlight' && V.slOk} : {})});
+      if (ob && spec.o==='stop') SR.offer(ob, pic, x, y, w, h, signRead);
       if (tl){ const o2 = out[out.length-1]; o2.text = 'Traffic light · ' + [tl.lit, tl.heads>1 ? tl.heads+' lamps '+tl.orient : null, tl.mount].filter(Boolean).join(' · ') + ` · ${gp.dist.toFixed(0)} m`; o2.lit = tl.lit; }
-      if (ob && tl){ ob.up = ob.up ? ob.up*0.8 + gp.up*0.2 : gp.up; ob.lit = tl.lit; ob.litT = Date.now(); }
+      if (ob && tl){ ob.lit = tl.lit; ob.litT = Date.now(); }
     }
   }
   if (agents.length) M3.setAgents(agents);
@@ -966,6 +1016,8 @@ let dpr = 1;
 const lastCv = document.createElement('canvas'), lastG = lastCv.getContext('2d'); lastCv.width = 1;
 function draw(t){
   requestAnimationFrame(draw);
+  // how smooth is the screen? (goes into the drive export)
+  if (S.drawT){ const gap = t - S.drawT; if (gap < 2000){ S.fps = S.fps ? 1/(0.95/S.fps + 0.05*Math.max(1, gap)/1000) : 1000/Math.max(1, gap); S.gapMax = Math.max((S.gapMax||0)*0.998, gap); } } S.drawT = t;
   if ($('camSec').hidden) return;
   dpr = Math.min(devicePixelRatio||1, 2);
   const cw = Math.round(cv.clientWidth*dpr), ch = Math.round(cv.clientHeight*dpr);
@@ -1013,12 +1065,13 @@ function draw(t){
   if (dashPath && set.debugOv){ g.fillStyle='rgba(8,12,16,.55)'; g.fill(dashPath);
     g.strokeStyle='rgba(255,180,74,.9)'; g.lineWidth=2*dpr; g.setLineDash([10*dpr,6*dpr]); g.stroke(dashPath); g.setLineDash([]);
     const mid = V.dashAt(cam.vw*0.15, cam); if (mid < cam.vh-10) label('Dashboard · ignored', X(cam.vw*0.05), Y(mid)+18*dpr, 'rgba(5,13,9,.8)', '#ffb44a'); }
+  const here = S.source==='live' && S.running && S.fix ? baseNow() : null;
   for (const m of S.marks){
     if (!set.debugOv && !/sign|stop|tlight/.test(m.o)) continue;   // clean feed: only signs and signals
-    const c = COL[m.o]||'#fff';
-    g.strokeStyle=c; g.lineWidth=2*dpr; corners(X(m.x0), Y(m.y0), (m.x1-m.x0)*R.s, (m.y1-m.y0)*R.s);
-    g.fillStyle=c; g.beginPath(); g.arc(X(m.u), Y(m.v), 5*dpr, 0, 7); g.fill();
-    label(m.text, X(m.x0)+2*dpr, Y(m.y0)-5*dpr, c, '#05100a');
+    const c = COL[m.o]||'#fff', q = here && m.at ? boxNow(m.at, here, cam, pose) : {x: m.x0, y: m.y0, w: m.x1-m.x0, h: m.y1-m.y0}; if (!q) continue;
+    g.strokeStyle=c; g.lineWidth=2*dpr; corners(X(q.x), Y(q.y), q.w*R.s, q.h*R.s);
+    g.fillStyle=c; g.beginPath(); g.arc(X(here && m.at ? q.x + q.w/2 : m.u), Y(here && m.at ? q.y + q.h : m.v), 5*dpr, 0, 7); g.fill();
+    label(m.text, X(q.x)+2*dpr, Y(q.y)-5*dpr, c, '#05100a');
   }
   for (const L of (S.lamps || [])){ const c = L.col==='red' ? '#ff3b4a' : L.col==='green' ? '#2ee88a' : '#ffd23c';
     g.strokeStyle = c; g.lineWidth = 2*dpr; g.beginPath(); g.arc(X(L.u), Y(L.v), 9*dpr, 0, 7); g.stroke();
@@ -1026,18 +1079,19 @@ function draw(t){
   for (const d of S.dets){
     if (!set.debugOv && d.kind==='agent') continue;                  // clean feed: no boxes on cars and people
     const c = d.lit==='red' ? '#ff3b4a' : d.lit==='yellow' ? '#ffd23c' : d.lit==='green' ? '#2ee88a' : d.kind==='stop' ? '#ff3b4a' : d.kind==='agent' ? '#b18cff' : '#ffffff';
-    g.strokeStyle=c; g.lineWidth=2.5*dpr; corners(X(d.x), Y(d.y), d.w*R.s, d.h*R.s);
-    label(d.text, X(d.x), Y(d.y)-6*dpr, c, d.kind==='stop'?'#fff':'#05100a');
+    const q = here && d.at ? boxNow(d.at, here, cam, pose) : d; if (!q) continue;
+    g.strokeStyle=c; g.lineWidth=2.5*dpr; corners(X(q.x), Y(q.y), q.w*R.s, q.h*R.s);
+    label(d.text, X(q.x), Y(q.y)-6*dpr, c, d.kind==='stop'?'#fff':'#05100a');
   }
   // signs just read: their words, briefly, under the tabs
   if (S.readLog){ let yy = 64*dpr; for (const r of S.readLog){ const age = performance.now() - r.t; if (age > 5000 || !r.text) continue;
     g.globalAlpha = Math.min(1, (5000-age)/800); label('Sign reads: ' + r.text, 14*dpr, yy, 'rgba(5,13,9,.8)', '#fff'); yy += 26*dpr; } g.globalAlpha = 1; }
   const cal = set.mode==='car' && S.calH ? ` <span>· cam</span> <b>${S.calH.toFixed(1)} m</b>` : '';
   const lr = S.running && mode().lanes && S.laneMs ? ` <span>· lanes</span> <b>${Math.round(Math.min(S.camFps||60, 1000/Math.max(set.mode==='walk'?60:12, S.laneMs*2)))}/s</b>` : '';
-  const sg = V.slOk ? ` <span>· signs AI</span> <b>${S.slMs ? (1000/S.slMs).toFixed(1)+'/s' : 'ready'}</b>` : V.slBytes ? ` <span>· signs AI</span> <b>loading</b>` : '';
-  const eg = set.mode!=='walk' && (V.egoOk || V.egoBytes) ? (V.egoOk ? ` <span>· lines AI</span> <b>${S.egoMs ? (1000/S.egoMs).toFixed(1)+'/s' : 'ready'}</b>` : ` <span>· lines AI</span> <b>loading ${Math.round(V.egoBytes/(V.egoSlim ? 1.05e5 : 1.04e6))}%</b>`) : '';
+  const rate = (kind, what, ms) => ` <span>· ${what}${Engine.on(kind) === 'gpu' ? '*' : ''}</span> <b>${Engine.ready(kind) ? (ms ? (1000/ms).toFixed(1)+'/s' : 'ready') : 'loading'}</b>`;   // * = on the graphics chip
+  const sg = Engine.skipSigns ? '' : rate('signs', 'signs AI', S.slMs), eg = set.mode==='walk' ? '' : rate('ego', 'lines AI', S.egoMs);
   const gl = V.glare.frac > 0.03 ? ` <span>· glare</span> <b style="color:#ffb44a">${Math.round(V.glare.frac*100)}%</b>` : '';
-  const eng = V.backend==='gpu' ? 'GPU' : 'CPU', fps = S.segMs ? Math.min(99, 1000/S.segMs) : 0;
+  const eng = Engine.on('seg')==='gpu' ? 'GPU' : 'CPU', fps = S.segMs ? Math.min(99, 1000/S.segMs) : 0;
   $('camhud').innerHTML = S.running || S.frames ? `<span>scene AI (${eng}, ${V.size()})</span> <b>${fps.toFixed(fps<10?1:0)}/s</b> <span>· objects</span> <b>${Math.round(S.detMs)} ms</b> <span>· tilt</span> <b>${Math.round(pose.pitch/D2R)}°</b> <span>· heading</span> <b>${Math.round(((camHeading()/D2R)%360+360)%360)}°</b>${cal}${lr}${eg}${sg}${gl}` : '';
   $('nightBanner').hidden = !set.debugOv || !V.night.on || !S.running; $('nightChip').hidden = !set.debugOv || !V.night.on;
 }
@@ -1066,7 +1120,7 @@ function drawLanes(X, Y, cam, pose){
   const aiFresh = V.laneFresh();
   const HC = {dash:0, ai:0, veh:0, shown:0};
   const sg = S.seg, hidden0 = (u, v) => { if (v >= V.dashAt(u, cam)){ HC.dash++; return true; }
-    /* the lane AI sees neither road nor paint here (dash, hood, pillar) */ if (aiFresh){ const lp = V.lanePaint(u, v, 4), rd = V.roadAI(u, v); if (lp < 40 && rd < 40){ HC.ai++; return true; } if (lp >= 140) return false; } if (!sg || u<0 || v<0 || u>=cam.vw || v>=cam.vh) return false; const c = V.CLASSES[sg.lab[Math.floor(v/cam.vh*sg.H)*sg.W + Math.floor(u/cam.vw*sg.W)]]; const vh = !!c && c.kind==='veh' && !V.vehFlood; if (vh) HC.veh++; return vh; };
+    /* no paint for the lane AI and no road for the scene AI (dash, hood, pillar) */ if (aiFresh){ const lp = V.lanePaint(u, v, 4); if (lp < 40 && !V.roadSeen(sg, cam, u, v)){ HC.ai++; return true; } if (lp >= 140) return false; } if (!sg || u<0 || v<0 || u>=cam.vw || v>=cam.vh) return false; const c = V.CLASSES[sg.lab[V.cell(sg, cam, u, v)]]; const vh = !!c && c.kind==='veh' && !V.vehFlood; if (vh) HC.veh++; return vh; };
   const hidden = (u, v) => { const h = hidden0(u, v); if (!h) HC.shown++; return h; };
   const now = performance.now(), segs = (L, off=0) => { const out=[]; let cur=[]; const f0=Math.max(1.2, Math.min(L.f0, 7)), f1=L.f1;   // only where the road was seen, not down over the dash
     for (let f=f0; f<=f1+0.01; f+=Math.max(0.4,(f1-f0)/40)){ const p = V.project(f, V.laneAt(L,f) + off, cam, pose);
@@ -1238,7 +1292,7 @@ function status(){
     const signs = W.real().filter(o => o.o==='sign' || o.o==='stop').length;
     if (S.source==='video') t = `Reading the video, ${Math.round(100*(video.currentTime||0)/(video.duration||1))}%`;
     else if (!fresh) t = 'Waiting for GPS. Mapping starts when it finds you.';
-    else if (set.mode!=='walk' && !V.egoOk && V.egoBytes) t = 'Mapping. The lane AI is still loading.';
+    else if (set.mode!=='walk' && !V.egoOk && !V.laneAIok) t = 'Mapping. The lane AI is still loading.';
     else t = `${dist(pathLen())} mapped` + (signs ? ` · ${many(signs, 'sign')}` : '');
   }
   $('line').textContent = t;
@@ -1284,7 +1338,7 @@ $('dpDel').onclick = async () => {
 };
 setInterval(() => { if (DP.on) $('dpNote').textContent = DP.status(); }, 2000);
 // ---------- recording for Claude: snapshots + numbers, exported as one file to upload in chat ----------
-window.App = {S, get set(){ return set; }, vt: () => video.currentTime, walkApply};   // test hook
+window.App = {S, get set(){ return set; }, vt: () => video.currentTime, walkApply, baseNow, poseNow, camModel};   // test hook
 const REC = (() => {
   // On by default: always keeps the latest snapshots, saved on the phone so a page reload doesn't lose them.
   const R = {on:true, frames:[], fixes:[], errors:[], t0:Date.now(), last:0};
@@ -1308,7 +1362,8 @@ const REC = (() => {
         yaw_deg: V.vpU != null && cam ? +(Math.atan((V.vpU - cam.vw/2)/cam.f)/D2R).toFixed(1) : null},
       pos:{e:+base.e.toFixed(2), n:+base.n.toFixed(2), heading_deg:Math.round(((base.hd/D2R)%360+360)%360), lat:ll&&+ll.lat.toFixed(7), lon:ll&&+ll.lon.toFixed(7), gpsAcc:S.fix?.acc??null, speed:S.speed},
       night:{on:V.night.on, lum:Math.round(V.night.lum), gain:+V.night.gain.toFixed(2)},
-      timing:{scene_ms:Math.round(S.segMs), objects_ms:Math.round(S.detMs), backend:V.backend||'?', lane_model: V.egoOk ? (V.egoSlim ? 'slim v2' : 'EgoLanes') : 'TwinLiteNet', ego_ms: S.egoMs ? Math.round(S.egoMs) : null, ego_backend: V.egoBackend||null, op_ms: S.opMs ? Math.round(S.opMs) : null, op_backend: V.opBackend||null, signs_ms: S.slMs ? Math.round(S.slMs) : null, signs_backend: V.slBackend||null, signs_found: (V.slAI?.dets||[]).map(d=>[d.o, +d.s.toFixed(2), Math.round(d.x), Math.round(d.y), Math.round(d.w), Math.round(d.h)])},
+      timing: speeds(),
+      signs_found: (V.slAI?.dets||[]).map(d=>[d.o, +d.s.toFixed(2), Math.round(d.x), Math.round(d.y), Math.round(d.w), Math.round(d.h)]),
       openpilot: V.opAI && performance.now() - V.opAI.t < 1500 ? {lanes: V.opAI.lanes.map(L => ({p:+L.p.toFixed(2), right_m:[5,10,20,40].map(f => +opAt(L.pts, f).toFixed(2))})), edges: V.opAI.edges.map(E => ({right_m:[5,10,20,40].map(f => +opAt(E.pts, f).toFixed(2)), down_m:+opAt(E.pts, 10, 2).toFixed(2)}))} : null,
       mask:{w:r.W, h:r.H, rle:enc(r.lab)},
       marks:S.marks.map(m=>({kind:m.o, text:m.text, box:[m.x0,m.y0,m.x1,m.y1].map(Math.round)})),
@@ -1320,7 +1375,7 @@ const REC = (() => {
   };
   R.start = () => { R.on = true; R.frames=[]; R.fixes=[]; R.t0 = Date.now(); R.last = 0; W.kvPut('rec', null); };
   R.file = () => ({ kind:'street-mapper-debug', version:3, exported:new Date().toString(),
-    device:{ua:navigator.userAgent, screen:[screen.width, screen.height], dpr:devicePixelRatio, webgpu:!!navigator.gpu, cores:navigator.hardwareConcurrency||null, memoryGB:navigator.deviceMemory||null},
+    device:{ua:navigator.userAgent, screen:[screen.width, screen.height], dpr:devicePixelRatio, webgpu:!!navigator.gpu, cores:navigator.hardwareConcurrency||null, memoryGB:navigator.deviceMemory||null}, engine: Engine.report(),
     settings:set, classes:Object.fromEntries(Object.entries(V.CLASSES).map(([k,c])=>[k,c.name])), maskFormat:'rle = comma list of classId.runLength (base 36), row by row',
     frames:R.frames, gps:R.fixes, errors:R.errors,
     summary:{objects:Object.fromEntries(Object.keys(W.OBJ).map(k=>[k, W.real().filter(o=>o.o===k).length]).filter(([,n])=>n)), cells:W.cells.size, lanes:W.lanes.size, path:W.path.length},
@@ -1347,35 +1402,21 @@ requestAnimationFrame(draw);
   if (W.path.length){ const l=W.path[W.path.length-1]; S.pos.e=l[0]; S.pos.n=l[1]; }
   status(); renderCounts(true);
   window.claude?.use?.('sample').then(async s => { if (s && (await s.limits?.())?.images) { sample = s; } status(); }).catch(()=>{});
-  // Faster start: everything loads at once, and mapping can start as soon as the scene AI is ready. The object
-  // finder, the lane models (TwinLiteNet first, then EgoLanes, the big one) join in the background when ready.
-  const base = new URL('.', location.href).href; let booted = false;
-  // Memory: a phone's browser tab is killed (the page "crashes" and reloads) when it holds too much. The big
-  // models are loaded one at a time, and the app remembers which was in memory when the tab last died: that one
-  // is skipped next time (the smaller lane model and the scene AI still run). Skips are forgotten after 3 days.
+  // Start needs the scene AI only; the rest joins in the background, most important first. Everything starts on the
+  // processor, then moves to the graphics chip where that is right and faster (engine.js).
+  Engine.onprogress = (kind, n) => { if (kind === 'seg') $('loadBar').style.width = Math.round(Math.min(1, n/4.4e6)*70) + '%'; };
+  $('load').textContent = 'Getting ready…';
+  const ok = await Engine.load('seg');
+  $('loadBar').style.width = '100%'; $('loadBarBox').classList.add('done');
+  $('load').textContent = ok ? 'Ready.' : 'The AI could not load: ' + (Engine.report().models.seg?.last_error || 'unknown error') + '. Reload the page to try again.';
+  $('go').disabled = !ok;
+  if (Engine.skipSigns) say('The phone closed the page twice today, so the sign finder is off until tomorrow to save memory.', 7000);
+  const full = /[?&]full\b/.test(location.search);     // ?full: the old 104 MB EgoLanes, to compare
+  if (!await Engine.load('ego', {full})) await Engine.load('lane');
   const phone = /iPhone|iPad|Android/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
-  let G = {}; try { G = JSON.parse(localStorage.getItem('sm-guard') || '{}'); } catch(e){}
-  if (G.v !== 2){ G.v = 2; G.skip = (G.skip || []).filter(k => k !== 'ego'); G.live = []; }   // new lane model: earlier crashes don't count against it
-  if (!G.skip || Date.now() - (G.skipT || 0) > 3*864e5) G.skip = [];
-  if (G.live && G.live.length){   // last visit ended without the page closing normally: the newest big model was too much
-    const culprit = G.live[G.live.length-1]; if (!G.skip.includes(culprit)){ G.skip.push(culprit); G.skipT = Date.now(); }
-    say(`The page closed by itself last time, so ${({ego:'the main lane AI', sl:'the sign finder', op:'openpilot'})[culprit] || culprit} is off for now.`, 7000); }
-  G.live = []; const saveG = () => { try { localStorage.setItem('sm-guard', JSON.stringify(G)); } catch(e){} }; saveG();
-  addEventListener('pagehide', () => { G.live = []; saveG(); });            // closed normally: nothing crashed
-  addEventListener('pageshow', () => { G.live = (V.egoOk ? ['ego'] : []).concat(V.slOk ? ['sl'] : []).concat(V.opOk ? ['op'] : []); saveG(); });
-  const want = k => !G.skip.includes(k) && !(k === 'op' && phone);         // openpilot: only on computers (the post-processing server)
-  const load = async (k, f) => { if (!want(k)) return false; G.live.push(k); saveG(); return f(base); };
-  await V.load((t, f) => { if (booted) return; $('load').textContent = f!=null ? 'Getting ready…' : t; if (f!=null) $('loadBar').style.width = Math.round(f*100)+'%'; });
-  booted = true;
-  $('loadBar').style.width = '100%';
-  $('loadBarBox').classList.add('done');
-  $('load').textContent = V.segOk ? 'Ready.' : 'The AI could not load on this phone: ' + (V.segErr||'unknown error') + '. Reload the page to try again.';
-  $('go').disabled = !V.segOk;
-  await V.loadLane(base);        // after the scene AI: they share one engine, and Start needs the scene AI first
-  V.egoSlim = !/[?&]full\b/.test(location.search);   // our own lane model; ?full loads the old 104 MB EgoLanes to compare
-  await load('ego', V.loadEgo);  // lane lines
-  await load('sl', V.loadSL);    // signs and traffic lights (24 MB file, ~250 MB in use)
-  await load('op', V.loadOp);    // openpilot (~500 MB in use)
+  await Promise.all([Engine.load('cars'), Engine.skipSigns || Engine.load('signs')]);
+  if (!phone) await Engine.load('op');                 // openpilot (~500 MB in use): only on computers
   V.allLoaded = true;
+  Engine.upgrade();
 })();
 }

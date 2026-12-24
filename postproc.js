@@ -71,74 +71,82 @@ const FR = 9;   // reference distance ahead where lines are compared (well seen,
 const med = a => { const s = a.slice().sort((x,y)=>x-y), n = s.length; return n%2 ? s[n>>1] : (s[n/2-1]+s[n/2])/2; };
 // Motion between two frames' line sets, the car having moved ds forward. A line r = a + b·f + c·f² seen before,
 // after moving ds forward, turning dθ right and sliding dx right, shows up at r'(f) ≈ r(f+ds) − dx − f·dθ.
-function motion(prev, cur, ds){
+// turned: the turn, when the motion sensors measured it; then the lines only tell the sideways drift.
+function motion(prev, cur, ds, turned){
   const th = [], dx = [], used = new Set();
   for (const L of cur){
     let best = null, bd = 1.0;
     for (const Q of prev){ if (used.has(Q)) continue;
       const d = Math.abs(at(Q, FR+ds) - at(L, FR)); if (d < bd){ bd = d; best = Q; } }
     if (!best) continue; used.add(best);
-    const t = slope(best, FR+ds) - slope(L, FR);
+    const t = turned != null ? turned : slope(best, FR+ds) - slope(L, FR);
     th.push(t); dx.push(at(best, FR+ds) - FR*t - at(L, FR));
   }
   return th.length ? {th: med(th), dx: med(dx), n: th.length} : null;
 }
 
-// Called on every lane pass. t = frame time (video seconds, or clock seconds live). Only lines found in this pass.
-P.lanes = (t, lanes, tNow, fallbackSpeed) => {
-  if (!P.on || !P.pose) return;
-  const t0 = performance.now(), fresh = [];
+// the lines found in this very pass, slimmed down for the worker
+function usable(lanes, tNow){
+  const fresh = [];
   for (const L of lanes){ if (L.seen !== tNow || (L.hits||1) < 2 || !(L.f1 - L.f0 > 3)) continue;
     fresh.push({a:L.a, b:L.b, c:L.c, f0:L.f0, f1:L.f1, d:L.dashed && !L.curb?1:0, y:L.yellow?1:0, k:L.curb?1:0, q:L.dbl ? ({'dashed-left':2, 'dashed-right':3}[L.dblKind] || 1) : 0, n:L.n,
       paint: L.paint ? L.paint.map(p=>[Math.round(p[0]*100)/100, Math.round(p[1]*100)/100]) : null}); }
-  if (P.cur && P.source !== 'video' && t - P.cur.t < 0.1) t = P.cur.t;   // live: about ten motion steps a second
+  return fresh;
+}
+// Recorded video: called on every lane pass. t = the frame's time in the video. Only lines found in this pass.
+P.lanes = (t, lanes, tNow, fallbackSpeed) => {
+  if (!P.on || !P.pose) return;
+  const t0 = performance.now(), fresh = usable(lanes, tNow);
   if (!P.cur || P.cur.t !== t){ if (P.cur) finish(P.cur, fallbackSpeed); P.cur = {t, lines: fresh}; }
   else P.cur.lines = fresh;
   const ms = performance.now() - t0; P.stats.ms = P.stats.ms*0.95 + ms*0.05; P.stats.msMax = Math.max(P.stats.msMax*0.999, ms);
 };
-// A frame is done (the next one started): how did the car move since the last finished frame?
+// How did the car move between the last finished frame and this one? turned: measured by the motion sensors, or null.
+function step(F, ds, dt, turned){
+  const m = P.prev && P.prev.lines.length && F.lines.length ? motion(P.prev.lines, F.lines, ds, turned) : null; let th, dx;
+  if (m){
+    // physical limits: no more than ~0.35 rad/s of turning at speed, ~2 m/s sideways
+    th = turned != null ? turned : Math.max(-0.35*dt, Math.min(0.35*dt, m.th)); dx = Math.max(-2*dt, Math.min(2*dt, m.dx));
+    P.stats.matched++;
+    P.rate.yaw = turned != null ? turned/dt : P.rate.yaw*0.5 + (th/dt)*0.5; P.rate.lat = P.rate.lat*0.5 + (dx/dt)*0.5;
+  } else { P.rate.yaw = turned != null ? turned/dt : P.rate.yaw*0.6; P.rate.lat *= 0.5; th = P.rate.yaw*dt; dx = 0; }
+  return {th, dx, n: m ? m.n : 0};
+}
+// Recorded video: a frame is done (the next one started).
 function finish(F, fallbackSpeed){
   const p = P.pose;
   if (p.t == null || !(F.t - p.t > 0) || F.t - p.t > 3){ p.t = F.t; P.prev = F; send(F, 0, 0, 0); return; }
-  const dt = F.t - p.t, v = P.speed(fallbackSpeed), ds = v*dt;
-  let th, dx;
-  const m = P.prev && P.prev.lines.length && F.lines.length ? motion(P.prev.lines, F.lines, ds) : null;
-  if (m){
-    // physical limits: no more than ~0.35 rad/s of turning at speed, ~2 m/s sideways
-    th = Math.max(-0.35*dt, Math.min(0.35*dt, m.th)); dx = Math.max(-2*dt, Math.min(2*dt, m.dx));
-    P.stats.matched++;
-    P.rate.yaw = P.rate.yaw*0.5 + (th/dt)*0.5; P.rate.lat = P.rate.lat*0.5 + (dx/dt)*0.5;
-  } else { P.rate.yaw *= 0.6; P.rate.lat *= 0.5; th = P.rate.yaw*dt; dx = 0; }
-  if (P.source === 'video'){
-    const hm = p.hd + th/2;
-    p.e += Math.sin(hm)*ds + Math.cos(p.hd)*dx; p.n += Math.cos(hm)*ds - Math.sin(p.hd)*dx; p.hd += th;
-  }
+  const dt = F.t - p.t, ds = P.speed(fallbackSpeed)*dt, m = step(F, ds, dt, null), hm = p.hd + m.th/2;
+  p.e += Math.sin(hm)*ds + Math.cos(p.hd)*m.dx; p.n += Math.cos(hm)*ds - Math.sin(p.hd)*m.dx; p.hd += m.th;
   p.s += ds; p.t = F.t; P.stats.frames++;
-  P.prev = F; send(F, ds, th, dx, m ? m.n : 0);
+  P.prev = F; send(F, ds, m.th, m.dx, m.n);
 }
 function send(F, ds, th, dx, nm){
   const p = P.pose;
   P.post({type:'frame', t:F.t, pose:{e:p.e, n:p.n, hd:p.hd, s:p.s}, odo:{ds, th, dx, n:nm||0}, lines:F.lines}); P.stats.sent++;
 }
 
-// Live use: GPS says where you are; the lines say how you moved in the last fraction of a second.
-// Run the lane motion between fixes and pull gently toward the GPS so it never drifts off.
+// Live, about ten times a second: gps is where GPS and the motion sensors (nav.js) say the car was at time t, the moment
+// the picture was taken; the lines tell how it drifted sideways since the last step, far finer than GPS can. The lines
+// go to the worker with the pose of that same moment: a pose a fifth of a second old bends every line in a curve.
 P.live = (t, gps, lanes, tNow) => {
   if (!P.on || !P.pose) return gps;
-  if (P.pose.t == null){ Object.assign(P.pose, {t, e:gps.e, n:gps.n, hd:gps.hd}); }
-  const p = P.pose, t0 = p.t, e0 = p.e, n0 = p.n, h0 = p.hd;
-  P.lanes(t, lanes, tNow, gps.v || 0);
+  const p = P.pose, first = p.t == null || t - p.t > 3 || t < p.t; if (!first && t - p.t < 0.095) return p;
+  const F = {t, lines: usable(lanes, tNow)}, c0 = performance.now();
+  if (first){ Object.assign(p, {t, e:gps.e, n:gps.n, hd:gps.hd}); P.prev = F; send(F, 0, 0, 0); return p; }
   if (gps.v > 1 && P.gpsV.length < 5000) P.gpsV.push(gps.v);
-  if (p.t !== t0){
-    // lane motion for this step (finish() only advanced s live): apply it, then blend toward GPS
-    const dt = p.t - t0, th = P.rate.yaw*dt, ds = (gps.v||0)*dt, dl = P.rate.lat*dt, hm = h0 + th/2;
-    p.e = e0 + Math.sin(hm)*ds + Math.cos(h0)*dl; p.n = n0 + Math.cos(hm)*ds - Math.sin(h0)*dl; p.hd = h0 + th;
-    const kp = 1 - Math.exp(-dt/2), kh = 1 - Math.exp(-dt/1.5);
-    p.e += (gps.e - p.e)*kp; p.n += (gps.n - p.n)*kp;
-    const dh = Math.atan2(Math.sin(gps.hd - p.hd), Math.cos(gps.hd - p.hd)); p.hd += dh*kh;
-    if (Math.hypot(gps.e - p.e, gps.n - p.n) > 25){ p.e = gps.e; p.n = gps.n; p.hd = gps.hd; }   // GPS jumped: follow it
-  }
-  return {e:p.e, n:p.n, hd:p.hd};
+  const dt = t - p.t, ds = (gps.v||0)*dt, wrap = a => Math.atan2(Math.sin(a), Math.cos(a)), dh = wrap(gps.hd - p.hd);
+  const m = step(F, ds, dt, gps.gyro && P.turned ? P.turned(p.t*1000, t*1000) : null), dl = P.rate.lat*dt;
+  const hm = p.hd + (gps.gyro ? dh : m.th)/2, sn = Math.sin(hm), cs = Math.cos(hm);
+  p.e += sn*ds + cs*dl; p.n += cs*ds - sn*dl; p.hd = gps.gyro ? gps.hd : p.hd + m.th;
+  // pull gently toward the GPS: quickly along the road, where the lines say nothing; slowly across it, where they know better
+  const de = gps.e - p.e, dn = gps.n - p.n, al = de*sn + dn*cs, ac = de*cs - dn*sn;
+  if (Math.hypot(de, dn) > 25){ p.e = gps.e; p.n = gps.n; p.hd = gps.hd; }   // GPS jumped: follow it
+  else { const ka = 1 - Math.exp(-dt/(gps.gyro ? 1 : 2)), kc = 1 - Math.exp(-dt/(gps.gyro && m.n >= 2 ? 6 : 2));
+    p.e += sn*al*ka + cs*ac*kc; p.n += cs*al*ka - sn*ac*kc; if (!gps.gyro) p.hd += wrap(gps.hd - p.hd)*(1 - Math.exp(-dt/1.5)); }
+  p.s += ds; p.t = t; P.stats.frames++; P.prev = F; send(F, ds, m.th, dl, m.n);
+  const ms = performance.now() - c0; P.stats.ms = P.stats.ms*0.95 + ms*0.05; P.stats.msMax = Math.max(P.stats.msMax*0.999, ms);
+  return p;
 };
 
 // Road photo + keyframes: hand the worker the current picture as a GPU bitmap (no pixel copying on this thread).
@@ -186,6 +194,7 @@ P.improve = async () => {
   if (P.improving || !worker) return null;
   P.improving = true; const t0 = performance.now();
   try {
+    if (P.source !== 'video' && typeof SignWatch !== 'undefined') await SignWatch.finish((f, n) => progress(f, `Looking at the last sign photos: ${n} left`));
     progress(0, 'Improving map: looking at the drive again');
     // optional heavier perception on every stored keyframe (models can be swapped in through Post.analyzer)
     const an = P.analyzer || V.analyzeKeyframe || null;
@@ -207,7 +216,7 @@ P.improve = async () => {
       const out = [], toRead = r.marks.filter(k => k.crop), night = !!(window.Vision && Vision.night && Vision.night.on);
       for (let i=0;i<r.marks.length;i++){ const k = r.marks[i];
         if (k.crop){ progress(0.97 + 0.03*(toRead.indexOf(k)+1)/toRead.length, 'Improving map: reading words on the road');
-          let L = null; try { L = window.SR && SR.readPixels ? await SR.readPixels(k.crop.px, k.crop.W, k.crop.H) : null; } catch(e){}
+          let L = null; try { L = typeof SR !== 'undefined' ? await SR.readPixels(k.crop.px, k.crop.W, k.crop.H) : null; } catch(e){}
           const text = L && L.length ? L.map(l => l.text).join(' ') : '', mean = text ? Marks.meaning(text, {kind: k.kind, blue: k.kind==='shield' ? 0.3 : 0, red: 0}) : null;
           delete k.crop;
           if (mean){ k.kind = mean.kind; k.text = mean.text; k.raw = text.slice(0, 40); }
