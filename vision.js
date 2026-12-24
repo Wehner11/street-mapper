@@ -94,13 +94,14 @@ V.runLaneAI = async (src, cam, pose) => {
 // ---------- The main lane-line model: "slim v2", our own, trained from EgoLanes (Autoware VisionPilot) ----------
 // It sees the wide 16:9 view, squeezed to 640x320 (EgoLanes was trained on whole frames squeezed to 2:1).
 const ecv = document.createElement('canvas'); ecv.width = 640; ecv.height = 320; const ecx = ecv.getContext('2d', {willReadFrequently:true});
-V.egoAI = null;
+V.egoAI = null; const ering = [0,1,2].map(() => new Uint8ClampedArray(640*320*4)); let ern = 0;
 V.runEgo = async (src, cam, pose) => {
   if (!V.egoOk) return null;
   const c = viewCrop(VIEWS[0], cam, pose), vt = V.vidT(), t = performance.now();
   ecx.drawImage(src, c.x, c.y, c.w, c.h, 0, 0, 640, 320);
-  const px = ecx.getImageData(0, 0, 640, 320).data.buffer, r = await Engine.run('ego', {px}, [px]);
-  V.egoAI = {maps: r.maps, crop: c, t, done: performance.now(), vt, ms: r.ms};
+  const im = ecx.getImageData(0, 0, 640, 320).data, keep = ering[ern = (ern+1) % 3]; keep.set(im);   // the tracker (road.js) reads paint, dashes and colour off this same picture
+  const px = im.buffer, r = await Engine.run('ego', {px}, [px]);
+  V.egoAI = {maps: r.maps, crop: c, t, done: performance.now(), vt, ms: r.ms, px: keep, stride: 4};
   return V.egoAI;
 };
 // ---------- Signs and traffic lights (tinylens D-FINE base): boxes every sign and signal head above the road ----------
@@ -689,7 +690,7 @@ function dblVote(P, L, k){
   return {dv, sep, dl, dr, dbl, dblKind: !dbl ? null : dl > 0.6 ? 'dashed-left' : dr > 0.6 ? 'dashed-right' : 'solid'};
 }
 V.resetLanes = () => { prevLanes = []; prevT = 0; prevHd = null; prevMt = null; };
-V.laneAt = (L, f) => L.a + L.b*f + L.c*f*f;
+V.laneAt = (L, f) => L.at ? L.at(f) : L.a + L.b*f + L.c*f*f;
 function lsq(xs, ys, deg){
   const n = deg+1, A = Array.from({length:n}, ()=>new Float64Array(n+1));
   for (let i=0;i<xs.length;i++){ const p=[1, xs[i], xs[i]*xs[i]]; for (let r=0;r<n;r++){ for (let c=0;c<n;c++) A[r][c]+=p[r]*p[c]; A[r][n]+=p[r]*ys[i]; } }

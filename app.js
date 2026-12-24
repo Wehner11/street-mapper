@@ -245,7 +245,7 @@ $('go').onclick = async () => {
   if (ok) begin();
 };
 function begin(){
-  S.running=true; Engine.setRunning(true); S.gapMax = 0; S.speedT = performance.now(); W.walking = set.mode==='walk'; S.iter=0; S.sizeSet = false; S.level = null; S.leanS = null; S.levelT = null; S.vpH = []; S.vpUs = []; S.vpOut = []; S.egoVs = []; S.egoVT = 0; S.vpYaw = null; V.vpU = null; S.calHs = []; S.calH = null; S.calT = null; S.vpPitch = null; $('intro').hidden=true; V.resetLanes(); V.resetGlare(); S.dashA = 0; V.dashV = 0; V.dashProf = null; S.dashP = null; S.dashG = null;
+  S.running=true; Engine.setRunning(true); S.gapMax = 0; S.speedT = performance.now(); W.walking = set.mode==='walk'; S.iter=0; S.sizeSet = false; S.level = null; S.leanS = null; S.levelT = null; S.road = null; S.roadT = null; S.roadE = null; S.roadNew = false; S.vpH = []; S.vpUs = []; S.vpOut = []; S.egoVs = []; S.egoVT = 0; S.vpYaw = null; V.vpU = null; S.calHs = []; S.calH = null; S.calT = null; S.vpPitch = null; $('intro').hidden=true; V.resetLanes(); V.resetGlare(); S.dashA = 0; V.dashV = 0; V.dashProf = null; S.dashP = null; S.dashG = null;
   V.resetLaneAI?.(); $('goTxt').textContent='Stop'; $('go').classList.add('on'); showTab(false); status();
   Post.turned = NAV.turned; Post.begin(S.source, S.source==='video' ? S.start : {e:S.pos.e, n:S.pos.n}, S.source==='video' ? 0 : travelHeading(), yaw());
   loop(); laneLoop(); laneAILoop(); egoLoop(); opLoop(); if (S.source==='live') SignWatch.start({S, V, get set(){ return set; }, video, camModel, poseNow, baseNow, freeze, integrateSL});
@@ -398,7 +398,9 @@ function lensNote(lanes, cam, tNow){
   const k = bc < c0*0.75 && best <= 0.35 ? best : 0;   // only when it clearly straightens the lines
   S.k1 = S.k1 == null ? k : S.k1*0.6 + k*0.4; S.lensCost = [+c0.toFixed(4), +bc.toFixed(4), +best.toFixed(2)];
 }
-function poseNow(t = performance.now()){
+// The camera's tilt, aim and height at time t. Once the ends of the dashes have told the true height (road.js), that is used.
+function poseNow(t = performance.now()){ const p = rawPose(t); return set.mode==='car' && S.road ? S.road.better(p) : p; }
+function rawPose(t = performance.now()){
   const car = set.mode==='car', T = S.source==='live' && set.mode!=='walk' ? NAV.tilt(t) : null, L = S.level && S.level.ok() ? S.level : null;
   const roll = T && S.leanS && S.leanS.now != null ? S.leanS.now : S.roll;
   // car, once your lane's two lines have been seen: the road's own horizon, carried from look to look by the sensors
@@ -467,6 +469,20 @@ function levelLook(cam){
   if (!S.level.ok()) return false;
   const p = poseNow(), hz = CALIB.toPicture(p.pitch, p.yaw, p.roll, cam); V.vpU = hz.u; S.vpPitch = p.pitch; S.vpYaw = p.yaw; S.calH = p.h; if (!S.tiltOk) S.pitch = p.pitch;
   S.vpH = S.vpH || []; S.vpH.push(hz.v); if (S.vpH.length > 60) S.vpH.shift(); while (S.vpH.length < 8) S.vpH.push(hz.v); return true;
+}
+// Car: the whole road at once (road.js). Every look of the lane model moves the road under the car and refines it; from
+// look to look the lines are carried on by speed and gyroscope, so they lie still on the road in every camera picture.
+// Returns the lines as they are at this moment, or null while the road is not known yet (no lines seen, model not loaded).
+function roadStep(cam, now){
+  const E = V.egoAI; if (typeof ROAD === 'undefined' || !E || !E.px || !V.laneFresh()) return null;
+  const live = S.source==='live', t = live ? E.t : (E.vt||0)*1000, R = S.road || (S.road = ROAD.make());
+  if (E.t !== S.roadE){ S.roadE = E.t; const ok = levelLook(cam), dt = S.roadT == null ? 0 : (t - S.roadT)/1000;
+    if (dt < 0 || dt > 4) R.reset(); else if (dt > 0){ const m = live ? NAV.moved(S.roadT, t) : null; R.move((live ? NAV.speed((t + S.roadT)/2) : vidSpeed())*dt, m ? m[0] : null, dt); }
+    S.roadT = t; if (!ok) return null; const t0 = performance.now(); const sg = V.vehFlood ? null : S.seg, hide = sg ? (u, v) => { const c = u < 0 || v < 0 || u >= cam.vw || v >= cam.vh ? null : V.CLASSES[sg.lab[V.cell(sg, cam, u, v)]]; return !!c && c.kind==='veh'; } : null;
+    S.roadHit = !!R.look(E, cam, rawPose(E.t), {t: E.t, hide}); S.roadMs = (S.roadMs||0)*0.9 + (performance.now() - t0)*0.1; S.roadNew = true; }
+  if (S.roadT == null || !R.lines.some(L => L.ok)) return null;
+  const nowT = live ? now : video.currentTime*1000, d = Math.max(-1, Math.min(2, (nowT - S.roadT)/1000)), m = live && d ? NAV.moved(S.roadT, nowT) : null;
+  return R.lanes((live ? NAV.speed(now) : vidSpeed())*d, m ? m[0] : d ? 0 : null);
 }
 function calibrate(lanes, cam, now){
   if (set.mode!=='car' || !cam) return;
@@ -724,13 +740,15 @@ function laneStep(){
     V.lampScan = set.mode==='car' && !V.slOk; V.laneStrict = set.mode==='walk'; V.calScan = set.mode==='car' && (!S.vpH || S.vpH.length < 30 || (S.iter & 3) === 0);
     // on foot, a joint in the sidewalk looks just like a painted line: only paint on the road counts
     const onRoad = d => { if (set.mode!=='walk') return true; const c = V.CLASSES[S.seg.lab[V.cell(S.seg, cam, d.u, d.v)]]; return !!c && c.g==='road'; };
-    const dots = V.lanes(video, S.seg, cam, pose, set.mode==='walk' ? 25 : (V.night.on ? 28 : 36)).filter(onRoad), pts = [];
+    const road = set.mode==='car' ? roadStep(cam, now) : null;
+    const dots = road ? [] : V.lanes(video, S.seg, cam, pose, set.mode==='walk' ? 25 : (V.night.on ? 28 : 36)).filter(onRoad), pts = [];
     V.motion = set.mode==='car' ? {v: S.source==='video' ? vidSpeed() : driving() ? NAV.speed(now) : S.speed||0, hd: travelHeading(now), t: S.source==='video' ? video.currentTime : now/1000} : null;
-    const tNow = performance.now(), lanes = V.fitLanes(dots, tNow, cam, pose), inLane = new Set();
-    calibrate(lanes, cam, tNow);
-    curbScan(lanes, cam, pose, tNow);
-    if (S.source==='video') lensNote(lanes, cam, tNow);
-    if (set.mode==='car'){ if (S.source==='video') Post.lanes(video.currentTime, lanes, tNow, vidSpeed());
+    const tNow = performance.now(), lanes = road || V.fitLanes(dots, tNow, cam, pose), inLane = new Set();
+    if (!road){ calibrate(lanes, cam, tNow); curbScan(lanes, cam, pose, tNow); if (S.source==='video') lensNote(lanes, cam, tNow); }
+    if (road){ if (S.roadNew){ S.roadNew = false; const R = S.road, E = V.egoAI, L0 = S.roadHit ? R.lanes(0, null) : [];   // the lines and the car, both at the moment of that look
+        if (S.source==='video') Post.look(E.vt, L0, E.t, R.heading, vidSpeed());
+        else if (S.fix){ const g = driving() ? NAV.at(E.t) : predict(E.t), v = NAV.speed(E.t); S.speed = NAV.speed(now); Post.live(E.t/1000, {e:g.e, n:g.n, hd: g.hd ?? travelHeading(E.t), v, gyro: driving() && NAV.gyro(now)}, L0, E.t, true); } } }
+    else if (set.mode==='car'){ if (S.source==='video') Post.lanes(video.currentTime, lanes, tNow, vidSpeed());
       else if (S.fix){ const g = predict(now), nav = driving(); if (nav) S.speed = NAV.speed(now); Post.live(now/1000, {e:g.e, n:g.n, hd:travelHeading(now), v: S.speed||0, gyro: nav && NAV.gyro(now)}, lanes, tNow); } }
     for (const L of lanes) if (L.pts && L.seen === lanes[0]?.seen) for (const d of L.pts) inLane.add(d);
     // at speed each spot is seen only a few times, so each sighting counts more
@@ -741,7 +759,7 @@ function laneStep(){
       if (set.mode==='car' && spd > 3) for (let f=0.5; f<=4; f+=0.5) for (let r=-1; r<=1; r+=0.5){ const p = toWorld({fwd:f, right:r}, base); W.voteGround(p.e, p.n, 'road', 0.5); }
       // between two lane lines one lane apart is road, whatever the scene AI thinks (at night it often can't tell)
       if (set.mode!=='walk' && ((S.laneFill = (S.laneFill||0) + 1) % 4 === 0)){
-        const cur = lanes.filter(L => L.seen === tNow && L.hits >= 2).sort((a,b) => a.a - b.a);
+        const cur = lanes.filter(L => (road ? tNow - L.seen < 900 : L.seen === tNow) && L.hits >= 2).sort((a,b) => a.a - b.a);
         for (let i=0;i+1<cur.length;i++){ const A = cur[i], B = cur[i+1];
           const f0 = Math.max(4.5, Math.max(A.f0, B.f0)), f1 = Math.min(28, Math.min(A.f1, B.f1));
           for (let f=f0; f<=f1; f+=0.5){ const ra = V.laneAt(A, f), rb = V.laneAt(B, f), gap = rb - ra;
@@ -1123,7 +1141,7 @@ function drawLanes(X, Y, cam, pose){
     /* no paint for the lane AI and no road for the scene AI (dash, hood, pillar) */ if (aiFresh){ const lp = V.lanePaint(u, v, 4); if (lp < 40 && !V.roadSeen(sg, cam, u, v)){ HC.ai++; return true; } if (lp >= 140) return false; } if (!sg || u<0 || v<0 || u>=cam.vw || v>=cam.vh) return false; const c = V.CLASSES[sg.lab[V.cell(sg, cam, u, v)]]; const vh = !!c && c.kind==='veh' && !V.vehFlood; if (vh) HC.veh++; return vh; };
   const hidden = (u, v) => { const h = hidden0(u, v); if (!h) HC.shown++; return h; };
   const now = performance.now(), segs = (L, off=0) => { const out=[]; let cur=[]; const f0=Math.max(1.2, Math.min(L.f0, 7)), f1=L.f1;   // only where the road was seen, not down over the dash
-    for (let f=f0; f<=f1+0.01; f+=Math.max(0.4,(f1-f0)/40)){ const p = V.project(f, V.laneAt(L,f) + off, cam, pose);
+    for (let f=f0; f<=f1+0.01; f+=Math.max(0.4,(f1-f0)/40)){ const p = L.bare && L.bare.some(([a, b]) => f > a && f < b) ? null : V.project(f, V.laneAt(L,f) + off, cam, pose);
       if (!p || hidden(p.u, p.v)){ if (cur.length>1) out.push(cur); cur=[]; continue; } const q = V.project(f, V.laneAt(L,f) + off + 0.06, cam, pose);
       cur.push([X(p.u), Y(p.v), q ? Math.max(1.1*dpr, Math.min(6*dpr, Math.abs(X(q.u)-X(p.u)))) : 1.1*dpr]); }
     if (cur.length>1) out.push(cur); return out; };
@@ -1164,7 +1182,7 @@ function drawLanes(X, Y, cam, pose){
       g.setLineDash([]);
     } else if (L.dashed && L.paint){
       // draw the real dashes where the paint is, slid back by how far we've driven since they were seen
-      const moved = (S.speed||0)*(now - L.seen)/1000;
+      const moved = L.at ? 0 : (S.speed||0)*(now - L.seen)/1000;   // road.js already moved them
       g.strokeStyle = col; g.lineWidth = 1.2*dpr; g.globalAlpha = 0.45;
       g.beginPath(); for (const P of SG) P.forEach(([x,y],i)=> i? g.lineTo(x,y) : g.moveTo(x,y)); g.stroke(); g.globalAlpha = 1;
       g.lineWidth = 4.5*dpr; g.beginPath();

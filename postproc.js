@@ -48,7 +48,7 @@ const ask = (msg) => new Promise(res => { if (!worker) return res(null); const i
 // A new mapping run begins. start = where the route begins, hd = vehicle heading (radians clockwise from north).
 P.begin = (source, start, hd, yaw) => {
   startWorker();
-  P.source = source; P.yaw = yaw || 0; P.v = null; P.cur = P.prev = null; busyImg = 0; lastImgT = -1e9;
+  P.source = source; P.yaw = yaw || 0; P.v = null; P.cur = P.prev = null; P.lookH = null; busyImg = 0; lastImgT = -1e9;
   P.pose = {t: null, e: start.e, n: start.n, hd: hd || 0, s: 0};
   P.rate = {lat:0, yaw:0}; P.improved = null; P.oncoming = 0; P.gpsV = []; P.stats = {frames:0, matched:0, ms:0, msMax:0, sent:0, imgs:0, capMs:0};
   W.freezeLines();
@@ -88,8 +88,11 @@ function motion(prev, cur, ds, turned){
 // the lines found in this very pass, slimmed down for the worker
 function usable(lanes, tNow){
   const fresh = [];
-  for (const L of lanes){ if (L.seen !== tNow || (L.hits||1) < 2 || !(L.f1 - L.f0 > 3)) continue;
-    fresh.push({a:L.a, b:L.b, c:L.c, f0:L.f0, f1:L.f1, d:L.dashed && !L.curb?1:0, y:L.yellow?1:0, k:L.curb?1:0, q:L.dbl ? ({'dashed-left':2, 'dashed-right':3}[L.dblKind] || 1) : 0, n:L.n,
+  const r2 = A => A ? A.map(p => p.map(x => Math.round(x*100)/100)) : null;
+  for (const L of lanes){ if (L.at ? !L.now && !L.known : L.seen !== tNow || (L.hits||1) < 2 || !(L.f1 - L.f0 > 3)) continue;
+    // a line of the road tracker: numbered, and with what is known about its paint metre by metre
+    const more = L.at ? {now: L.now ? 1 : 0, bare: r2(L.bare), blind: r2(L.blind), known: L.known ? r2([L.known])[0] : null} : null;
+    fresh.push({...more, id: L.id, a:L.a, b:L.b, c:L.c, f0:L.f0, f1:L.f1, d:L.dashed && !L.curb?1:0, y:L.yellow?1:0, k:L.curb?1:0, q:L.dbl ? ({'dashed-left':2, 'dashed-right':3}[L.dblKind] || 1) : 0, n:L.n,
       paint: L.paint ? L.paint.map(p=>[Math.round(p[0]*100)/100, Math.round(p[1]*100)/100]) : null}); }
   return fresh;
 }
@@ -126,13 +129,21 @@ function send(F, ds, th, dx, nm){
   P.post({type:'frame', t:F.t, pose:{e:p.e, n:p.n, hd:p.hd, s:p.s}, odo:{ds, th, dx, n:nm||0}, lines:F.lines}); P.stats.sent++;
 }
 
+// Recorded video, one look of the road tracker (road.js): it knows the road's bends and the car's place on it, so it also
+// tells how far the car turned since the last look.
+P.look = (t, lanes, tag, heading, fallbackSpeed) => {
+  if (!P.on || !P.pose) return; const p = P.pose, F = {t, lines: usable(lanes, tag)}, h0 = P.lookH; P.lookH = heading; P.cur = null;
+  if (p.t == null || !(t - p.t > 0) || t - p.t > 3 || h0 == null){ p.t = t; P.prev = F; send(F, 0, 0, 0); return; }
+  const dt = t - p.t, ds = P.speed(fallbackSpeed)*dt, th = Math.max(-0.5*dt, Math.min(0.5*dt, Math.atan2(Math.sin(heading - h0), Math.cos(heading - h0)))), hm = p.hd + th/2;
+  p.e += Math.sin(hm)*ds; p.n += Math.cos(hm)*ds; p.hd += th; p.s += ds; p.t = t; P.rate.yaw = P.rate.yaw*0.5 + th/dt*0.5; P.rate.lat = 0; P.stats.frames++; P.stats.matched++; P.prev = F; send(F, ds, th, 0, F.lines.length);
+};
 // Live, about ten times a second: gps is where GPS and the motion sensors (nav.js) say the car was at time t, the moment
 // the picture was taken; the lines tell how it drifted sideways since the last step, far finer than GPS can. The lines
 // go to the worker with the pose of that same moment: a pose a fifth of a second old bends every line in a curve.
-P.live = (t, gps, lanes, tNow) => {
+P.live = (t, gps, lanes, tNow, tracked) => {
   if (!P.on || !P.pose) return gps;
-  const p = P.pose, first = p.t == null || t - p.t > 3 || t < p.t; if (!first && t - p.t < 0.095) return p;
-  const F = {t, lines: usable(lanes, tNow)}, c0 = performance.now();
+  const p = P.pose, first = p.t == null || t - p.t > 3 || t < p.t; if (!first && t - p.t < (tracked ? 0.02 : 0.095)) return p;
+  const F = {t, lines: usable(lanes, tNow)}, c0 = performance.now(); if (tracked && gps.gyro) P.prev = null;   // the tracker already holds the lines still; gyroscope and speed carry the car
   if (first){ Object.assign(p, {t, e:gps.e, n:gps.n, hd:gps.hd}); P.prev = F; send(F, 0, 0, 0); return p; }
   if (gps.v > 1 && P.gpsV.length < 5000) P.gpsV.push(gps.v);
   const dt = t - p.t, ds = (gps.v||0)*dt, wrap = a => Math.atan2(Math.sin(a), Math.cos(a)), dh = wrap(gps.hd - p.hd);
@@ -161,7 +172,7 @@ P.capture = (video, r, cam, pose, base, t, minGap) => {
   const nk = Object.keys(V.CLASSES).length;
   if (!kinds || kindsN !== nk){ kindsN = nk; kinds = new Uint8Array(256);
     for (const k in V.CLASSES){ const c = V.CLASSES[k]; if (c && c.kind==='veh') kinds[k] = 1; else if (c && c.kind==='ground') kinds[k] = 2; } }
-  const G = V.glare, msg = {type:'img', t, sc, cam:{vw:cam.vw, vh:cam.vh, f:cam.f, k1:cam.k1||0}, pose:{h:pose.h, pitch:pose.pitch, roll:pose.roll||0},
+  const G = V.glare, msg = {type:'img', t, sc, cam:{vw:cam.vw, vh:cam.vh, f:cam.f, k1:cam.k1||0}, pose:{h:pose.h, pitch:pose.pitch, roll:pose.roll||0, yaw:pose.yaw||0},
     base:{e:base.e, n:base.n, hd:base.hd}, yaw: P.yaw, dash: V.dashProf ? Float32Array.from(V.dashProf) : null, dashV: V.dashV||0,
     pillars: V.pillars ? V.pillars.map(x=>x?1:0) : null, glare: G && G.m ? {m: G.m.slice(), W: G.W, H: G.H} : null,
     lab: r && r.lab && !V.vehFlood ? r.lab.slice() : null,   // when the AI calls the whole view "car" its labels mean nothing
