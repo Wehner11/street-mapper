@@ -243,8 +243,8 @@ function stopAll(){
   if (S.source==='video') video.pause();
   if (S.watch!=null) navigator.geolocation.clearWatch(S.watch); S.watch=null;
   try{ S.wake?.release(); }catch(e){} S.wake=null; $('torch').hidden = true;
-  for (const f of [() => { if (S.ground){ S.ground.later(S.curbs && roadThen, true); W.walkSeen = W.walkSeen.concat(S.ground.walks()); } }, () => { if (S.feet) S.feet.later(S.curbs && roadThen, true); }, () => { if (S.curbs) Post.late(S.curbs.give(true)); }]) try { f(); } catch(e){ console.warn('last looks', e); }   // (whatever goes wrong here, the map is saved)
-  S.ground = S.feet = S.curbs = null;
+  for (const f of [() => { if (S.ground){ S.ground.later(S.curbs && roadThen, true); W.walkSeen = W.walkSeen.concat(S.ground.walks()); } }, () => { if (S.feet) S.feet.later(S.curbs && roadThen, true); }, () => { if (S.curbs) Post.late(S.curbs.give(true)); }, () => { if (S.carpet && S.curbs) Post.carpet(S.carpet.give(roadThen, true, 1e9)); }]) try { f(); } catch(e){ console.warn('last looks', e); }   // (whatever goes wrong here, the map is saved)
+  S.ground = S.feet = S.curbs = S.carpet = null;
   saveDash(); if (set.mode==='walk') walkRefresh(true); const saved = W.save(); if (set.mode==='car') Post.end(); $('goTxt').textContent='Start'; $('go').classList.remove('on');
   $('intro').hidden = false; showTab(true); status(); return saved;   // the result is the map: go straight to it
 }
@@ -254,7 +254,7 @@ $('go').onclick = async () => {
   if (ok) begin();
 };
 function begin(){
-  S.running=true; S.shown = S.limit = null; $('seen').replaceChildren(); S.dTiltT = null; S.ground = S.feet = V.whole = null; S.segN = 0; Engine.setRunning(true); S.gapMax = 0; S.speedT = performance.now(); W.walking = set.mode==='walk'; S.iter=0; S.sizeSet = false; S.level = S.mnt = S.curbs = S.plane = S.know = null; S.aimed = false; S.aimY = null; S.aim0 = null; Post.early = false; S.leanS = null; S.levelT = null; S.road = null; S.roadT = null; S.roadE = null; S.roadNew = false; S.vpH = []; S.vpUs = []; S.vpOut = []; S.egoVs = []; S.egoVT = 0; S.vpYaw = null; V.vpU = null; S.calHs = []; S.calH = null; S.calT = null; S.vpPitch = null; $('intro').hidden=true; V.resetLanes(); V.resetGlare(); S.dashA = 0; V.dashV = 0; V.dashProf = null; S.dashP = null; S.dashG = null;
+  S.running=true; S.shown = S.limit = null; $('seen').replaceChildren(); S.dTiltT = null; S.ground = S.feet = V.whole = null; S.segN = 0; Engine.setRunning(true); S.gapMax = 0; S.speedT = performance.now(); W.walking = set.mode==='walk'; S.iter=0; S.sizeSet = false; S.level = S.mnt = S.curbs = S.carpet = S.plane = S.know = null; S.aimed = false; S.aimY = null; S.aim0 = null; Post.early = false; S.leanS = null; S.levelT = null; S.road = null; S.roadT = null; S.roadE = null; S.roadNew = false; S.vpH = []; S.vpUs = []; S.vpOut = []; S.egoVs = []; S.egoVT = 0; S.vpYaw = null; V.vpU = null; S.calHs = []; S.calH = null; S.calT = null; S.vpPitch = null; $('intro').hidden=true; V.resetLanes(); V.resetGlare(); S.dashA = 0; V.dashV = 0; V.dashProf = null; S.dashP = null; S.dashG = null;
   SHOT.bad = 0; SHOT.d.length = 0; S.mountH = set.mode==='car' && S.source==='live' ? loadMount() : null; if (S.mountH) S.calH = S.mountH;
   V.resetLaneAI?.(); $('goTxt').textContent='Stop'; $('go').classList.add('on'); showTab(false); status();
   Post.turned = NAV.turned; Post.path = S.source==='live' && set.mode==='car' ? NAV.at : null; Post.begin(S.source, S.source==='video' ? S.start : {e:S.pos.e, n:S.pos.n}, S.source==='video' ? 0 : travelHeading(), yaw());
@@ -530,7 +530,8 @@ function levelLook(cam){
 function curbLook(E, cam, ds, dth){
   const T = S.source==='live' && typeof CURBS !== 'undefined' ? NAV.tilt(E.t) : null, R = S.road, L = S.level; if (!S.curbs){ if (!T || !NAV.gyro(E.t) || E.maps.length < 7*12800) return; S.curbs = CURBS.make(); Post.early = true; }
   const h = R && R.used ? R.used.h : L && L.height() || S.calH || set.hs.car; S.curbs.guess = () => { const G = mountNow(), g = S.mnt && S.mnt.get(); return G || g && {pitch: g.pitch, yaw: (L ? L.yaw() : null) ?? g.yaw, sdYaw: g.sdYaw, h}; };
-  const H = heldNow(E.t), p = H || (L && L.ok() && !L.guessed ? rawPose(E.t) : null); S.curbs.look(E.t, ds, dth || 0, T ? T.pitch : null, E, cam, H ? H.roll : S.leanS && S.leanS.now != null ? S.leanS.now : S.roll, H || p && {pitch: p.pitch, yaw: p.yaw, h}, T ? NAV.nod(E.t) : 0); S.curbs.need = () => { const a = S.ground && S.ground.since, b = S.feet && S.feet.since; return a == null ? b : b == null ? a : Math.min(a, b); }; if (S.ground) S.ground.later(roadThen); if (S.feet) S.feet.later(roadThen);
+  const H = heldNow(E.t), p = H || (L && L.ok() && !L.guessed ? rawPose(E.t) : null); S.curbs.look(E.t, ds, dth || 0, T ? T.pitch : null, E, cam, H ? H.roll : S.leanS && S.leanS.now != null ? S.leanS.now : S.roll, H || p && {pitch: p.pitch, yaw: p.yaw, h}, T ? NAV.nod(E.t) : 0); S.curbs.need = () => { let n = null; for (const w of [S.ground, S.feet, S.carpet]){ const a = w ? w.since : null; if (a != null && (n == null || a < n)) n = a; } return n; }; if (S.ground) S.ground.later(roadThen); if (S.feet) S.feet.later(roadThen);
+  if (typeof CARPET !== 'undefined'){ const C = S.carpet = S.carpet || CARPET.keeper(); C.add(E.t, E, cam, NAV.speed(E.t)); Post.carpet(C.give(roadThen)); }   // (the road laid out flat, for the finished map)
 }
 // What stands on the ground in one picture (feet.js): onto the map when the car has been there and knows how the road went on, without motion sensors at once
 const later = t => set.mode === 'car' && !!(S.curbs || S.source==='live' && typeof CURBS !== 'undefined' && NAV.tilt(t) && NAV.gyro(t)), blind = () => set.mode === 'car' && !(S.level && S.level.ok() || mountNow()), sure = () => !!(S.road && S.road.painted());

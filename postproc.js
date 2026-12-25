@@ -203,6 +203,8 @@ P.live = (t, gps, lanes, tNow, tracked) => {
 P.early = false;
 // lines the road tracker took back: what it showed for a moment was no paint after all
 P.gone = ids => { if (P.on && ids && ids.length) P.post({type: 'gone', ids}); };
+// answers of the lane model, once the car has driven through what they showed (carpet.js): the worker lays them out flat, for the finished map
+P.carpet = L => { for (const q of L || []) P.post({type: 'carpet', ...q}, [q.m.buffer, q.y.buffer, q.w.buffer]); };
 P.late = looks => { if (P.on && looks && looks.length) P.post({type: 'late', looks: looks.map(q => ({...q, t: q.t/1000}))}); };
 
 // Road photo + keyframes: hand the worker the current picture as a GPU bitmap (no pixel copying on this thread).

@@ -3,7 +3,8 @@
 // itself has only the phone's sensors, must decide at once, and see far ahead.
 //   node tests/live/paint.js real_town [picture.png]     builds .wt/live/real_town/paint.json (once; map.js uses it by itself)
 const fs = require('fs'), path = require('path'); if (require.main === module) process.env.ROAD = process.argv[2]; const T = require('./track.js'), D = Math.PI/180;
-// how the camera leans against the road (plane.js; the drives' own data only know its lean against gravity), degrees
+// how the camera leans against the road, degrees. The drives' own data only know its lean against gravity (p.roll), and that is mostly the road's own fall to the side: taking it in put lines 3 m away 40 cm off.
+// Checked by where near looks (5 to 9.5 m) and far ones (12 to 24 m) put the same dash: with these the two agree
 const LEAN = {real_town: 1.45, real_fwy: 0.31, real_night: 0.45};
 const DS = 0.2, DX = 0.05, XM = 12, NX = Math.round(2*XM/DX) + 1;
 
@@ -11,7 +12,7 @@ function build(drive){
   const dir = path.join(__dirname, '../../.wt/live', drive, 'looks'), J = JSON.parse(fs.readFileSync(path.join(dir, 'looks.json'))), fm = fs.openSync(path.join(dir, 'maps.bin')), fp = fs.openSync(path.join(dir, 'px.bin')), ML = J.mapsLen, m = Buffer.alloc(ML), px = Buffer.alloc(614400), cam = J.cam;
   const S1 = Math.ceil(T.len) + 24, NS = Math.ceil(S1/DS), W = new Float32Array(NS*NX), V = [new Float32Array(NS*NX), new Float32Array(NS*NX)], Y = new Float32Array(NS*NX), NL = new Uint8Array(NS*NX), lean = (LEAN[drive] || 0)*D;
   for (const L of J.L){ if (!L) continue; const p = T.pose(L.t), c = T.car(L.t); if (c.v < 0.5) continue; fs.readSync(fm, m, 0, ML, L.n*ML); fs.readSync(fp, px, 0, 614400, L.n*614400);
-    const g0 = T.grade(c.s), tilt = p.down + Math.atan(g0), roll = p.roll + lean, yaw = -T.cam.aim, h = T.cam.h, hw = p.hd + yaw, sh = Math.sin(hw), ch = Math.cos(hw), cp = Math.cos(tilt), sp = Math.sin(tilt), cy = Math.cos(yaw), sy = Math.sin(yaw), cr = Math.cos(roll), sr = Math.sin(roll), k1 = cam.k1 || 0, z0 = T.z(c.s);
+    const g0 = T.grade(c.s), tilt = p.down + Math.atan(g0), roll = lean, yaw = -T.cam.aim, h = T.cam.h, hw = p.hd + yaw, sh = Math.sin(hw), ch = Math.cos(hw), cp = Math.cos(tilt), sp = Math.sin(tilt), cy = Math.cos(yaw), sy = Math.sin(yaw), cr = Math.cos(roll), sr = Math.sin(roll), k1 = cam.k1 || 0, z0 = T.z(c.s);
     for (let i=Math.ceil((c.s + 4)/DS); i<Math.min(NS, (c.s + 26)/DS); i++){ const s = i*DS, r0 = T.road(s), sn = Math.sin(r0.h), cs = Math.cos(r0.h), up = T.z(s) - z0 - g0*(s - c.s);   // (how much higher the road is there than the plane the car stands on)
       for (let j=0;j<NX;j++){ const x = j*DX - XM, de = r0.e + cs*x - p.e, dn = r0.n - sn*x - p.n, f = de*sh + dn*ch, r = de*ch - dn*sh; if (f < 5 || f > 24) continue;
         const F = f*cy - r*sy, R = r*cy + f*sy, hz = h - up, zc = F*cp + hz*sp, yc = -F*sp + hz*cp; let a = R/zc, b = yc/zc; let u = a*cr + b*sr, v = -a*sr + b*cr; if (k1){ const a0 = u, b0 = v; for (let k=0;k<3;k++){ const q = 1 + k1*(u*u + v*v); u = a0/q; v = b0/q; } }

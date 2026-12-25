@@ -12,10 +12,10 @@ const CARPET = (() => {
 
   // ---- main thread: looks wait here until the road they showed has been driven ----
   function keeper(){
-    let W = []; const K = {get since(){ return W.length ? W[0].t : null; }, get waiting(){ return W.length; }};
-    K.reset = () => { W = []; };
+    let W = [], tLast = null; const K = {get since(){ return W.length ? W[0].t : null; }, get waiting(){ return W.length; }};
+    K.reset = () => { W = []; tLast = null; };
     // E: {maps, crop, px, pw, ph, stride}: the lane model's answer; v: speed, m/s
-    K.add = (t, E, cam, v) => { if (!E || !E.maps || E.maps.length < 7*NC || !E.px) return; const last = W[W.length-1]; if (last && t <= last.t) return;
+    K.add = (t, E, cam, v) => { if (!E || !E.maps || E.maps.length < 7*NC || !E.px) return; if (tLast != null && (t <= tLast || v != null && v*(t - tLast) < 300)) return; tLast = t;   // (30 cm on at least: standing still the same picture says nothing new)
       const m = new Uint8Array(3*NC), M = E.maps; m.set(M.subarray(2*NC, 4*NC)); for (let i=0;i<NC;i++) m[2*NC+i] = Math.max(M[5*NC+i], M[6*NC+i]);   // paint, the road's edge, what stands in the way (vehicles, the own car)
       // how yellow the picture is there: only the difference to the road beside it is used, so night lamps do not matter
       const pw = E.pw || 640, st = E.stride || 4, y = new Uint8Array(YW*YH), px = E.px; for (let j=0;j<YH;j++) for (let i=0;i<YW;i++){ const a = (j*2*pw + i*2)*st, b = a + pw*st; const q = (px[a] + px[a+st] + px[b] + px[b+st] + px[a+1] + px[a+st+1] + px[b+1] + px[b+st+1])/8 - (px[a+2] + px[a+st+2] + px[b+2] + px[b+st+2])/4 + 128; y[j*YW+i] = q < 0 ? 0 : q > 255 ? 255 : q; }
@@ -24,7 +24,7 @@ const CARPET = (() => {
     let sLast = -1e9;
     K.give = (hillOf, force, most = 3) => { const out = []; while (W.length && out.length < most){ const L = W[0], h = hillOf(L.t); if (h === false){ W.shift(); continue; } if (!h || !h.pose){ if (force){ W.shift(); continue; } break; }
         const half = (L.cam.vw/2)/L.cam.f, reach = Math.min(REACH, Math.max(FAR, XM/half + 8)); if (h.on < reach + 0.5 && !force) break; W.shift();
-        if (Math.abs(h.s - sLast) < 0.3) continue; sLast = h.s;   // (standing still the same picture says nothing new)
+        if (Math.abs(h.s - sLast) < 0.25) continue; sLast = h.s;
         const r0 = Math.ceil((h.s + NEAR)/DS), n = Math.floor((h.s + reach)/DS) - r0 + 1, w = new Float32Array(n*4), q = {}; for (let i=0;i<n;i++){ h.to((r0 + i)*DS - h.s, q); w[i*4] = q.f; w[i*4+1] = q.r; w[i*4+2] = q.a; w[i*4+3] = h.rise(q.f); }
         out.push({t: L.t, s: h.s, r0, n, w, m: L.m, y: L.y, crop: L.crop, cam: L.cam, pose: {h: h.pose.h, pitch: h.pose.pitch, roll: h.pose.roll || 0, yaw: h.pose.yaw || 0}, half}); }
       return out; };
