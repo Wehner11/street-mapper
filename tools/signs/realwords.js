@@ -1,0 +1,7 @@
+// The list REAL in signdb.js: which real words lie so near to a word on traffic signs that the reader would take them for it.
+//   node tools/signs/realwords.js <words.json> [write]     words.json: the most used English words, [[word, rank], ...] (we took wordfreq's English list, words above 5 in 10 million)
+const fs = require('fs'), path = require('path'), file = path.join(__dirname, '../../signdb.js'), src = fs.readFileSync(file, 'utf8'), at = /const REAL = new Set\('[^']*'\.split\(' '\)\);/; if (!at.test(src)) throw new Error('no REAL list');
+const m = {exports: {}}; new Function('module', src.replace(at, "const REAL = new Set([]);").replace('return {match,', 'return {word, spell1, WORDS, GUIDE, NAMES, match,'))(m); const DB = m.exports, out = [];
+const extra = 'SOOPERS STOR KOHLS BELK ALDI COORS SPEER BUTLER MACYS'.split(' ');   // names the list may miss
+for (const w0 of JSON.parse(fs.readFileSync(process.argv[2])).filter(q => q[1] <= 630).map(q => q[0]).concat(extra)){ const w = w0.toUpperCase(); if (!/^[A-Z]{3,}$/.test(w) || DB.WORDS.includes(w) || DB.GUIDE.includes(w)) continue; if (DB.word(w) !== w || DB.spell1(w) !== w && !DB.NAMES.has(w)) out.push(w); }
+const L = [...new Set(out)].sort(); console.log(L.length, 'words'); if (process.argv[3] === 'write') fs.writeFileSync(file, src.replace(at, () => `const REAL = new Set('${L.join(' ')}'.split(' '));`)); else console.log(L.join(' '));

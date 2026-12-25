@@ -140,10 +140,14 @@ function standing(ob, F){
 // where a pole stands, seen from a light: lat = metres to the light's own right (where its mast stands), lon = metres along the road
 const armOf = (L, p) => { const h = L.hd || 0, de = p.e - L.e, dn = p.n - L.n; return {lat: -de*Math.cos(h) + dn*Math.sin(h), lon: de*Math.sin(h) + dn*Math.cos(h)}; };
 // A pole that carries a sign or a light is part of it. The pole beside a light over the road is its mast: it says how long the arm is. A trunk is part of its tree.
-function posts(){
-  const P = W.objs.filter(o => FOOT[o.o] === 'pole' && !o.manual && o.F && !o.gone); if (!P.length) return;
-  const H = W.objs.filter(o => FAM[o.o] && !FOOT[o.o] && o.sure !== false), T = W.objs.filter(o => FOOT[o.o] === 'tree' && o.sure);
-  for (const p of P){ const was = !!p.post; p.post = false;
+// (While driving only round the car, where something can have changed: each pole against each sign and tree of an hour's drive took a tenth of a second, every two seconds.)
+function posts(all){
+  const here = all ? null : W.path[W.path.length-1], by = (o, r) => !here || Math.abs(o.e - here[0]) < r && Math.abs(o.n - here[1]) < r;
+  const P = W.objs.filter(o => FOOT[o.o] === 'pole' && !o.manual && o.F && !o.gone && by(o, 260)); if (!P.length) return;
+  const sq = (i, j) => i*65536 + j, grid = L => { const G = new Map(); for (const o of L){ const k = sq(Math.floor(o.e/16), Math.floor(o.n/16)), q = G.get(k); if (q) q.push(o); else G.set(k, [o]); } return G; };
+  const HG = grid(W.objs.filter(o => FAM[o.o] && !FOOT[o.o] && o.sure !== false && by(o, 280))), TG = grid(W.objs.filter(o => FOOT[o.o] === 'tree' && o.sure && by(o, 280)));
+  const round = (G, p) => { const a = Math.floor(p.e/16), b = Math.floor(p.n/16), L = []; for (let i=a-1;i<=a+1;i++) for (let j=b-1;j<=b+1;j++){ const q = G.get(sq(i, j)); if (q) L.push(...q); } return L; };
+  for (const p of P){ const was = !!p.post, H = round(HG, p), T = round(TG, p); p.post = false;
     for (const s of H){ const d = Math.hypot(s.e - p.e, s.n - p.n); if (d > 16) continue; if (d < Math.min(3.5, 1 + 1.2*((s.err||1) + p.err))){ p.post = true; break; }
       if (s.o === 'tlight' && s.info && s.info.mount === 'mast arm' && s.hd != null){ const q = armOf(s, p); if (q.lat > 2.5 && q.lat < 15 && Math.abs(q.lon) < 3.5){ p.post = true; if (p.hits >= 3 && p.err < 2 && !(s.mast && s.mast.hits > p.hits)){ s.mast = {e: p.e, n: p.n, hits: p.hits}; s.info.arm = +q.lat.toFixed(1); W.dirty.objs = true; } } } }
     if (!p.post) for (const t of T) if (Math.hypot(t.e - p.e, t.n - p.n) < 1.2 + 0.5*(t.err + p.err)){ p.post = true; break; }
@@ -153,6 +157,12 @@ const judge = ob => { const F = ob.F; if (FOOT[ob.o]){ ob.sure = !!ob.manual || 
   const big = ob.rays && ob.rays.some(r => r.px > 42); ob.sure = !!ob.manual || !!ob.kept || !!F && ob.hits >= (big ? 2 : 3) && (ob.ev ?? 9) >= (ob.fit && !ob.lib ? 3 : 2) && F.err < 4.5 && F.chi < 2.4 && ob.hits > (ob.miss||0)*0.5; };
 // The aim of the phone is known better now: looks made before that (r.y: the aim they were made with) are turned by the difference, and what they saw is placed again. last: from now on it stays
 W.reaim = (yaw, last) => { let any = false; for (const ob of W.objs){ if (!ob.rays) continue; let k = 0; for (const r of ob.rays) if (r.y != null){ const d = yaw - r.y; r.az = Math.atan2(Math.sin(r.az - d), Math.cos(r.az - d)); if (last) delete r.y; else r.y = yaw; if (Math.abs(d) > 1e-4) k++; } if (k && ob.F && !ob.kept){ ob.F = null; place(ob); any = true; } } if (any) W.dirty.objs = true; };
+// All looks from one place (the car stands at a light) count together like one, at most like two, shared out between "it is there" and "it is not" as often as each was the case.
+// (A miss used to count in full and a hit a fifth: a minute at a red light took poles off the map that the AI finds in two pictures out of three, even those of earlier drives.)
+function tally(ob, at, hit, w = 1, ev = 0){
+  let p = ob.spot; if (!p || Math.hypot(p.e - at.e, p.n - at.n) > 1.2) p = ob.spot = {e: at.e, n: at.n, k: 0, h: 0, m: 0, v: 0, H: 0, M: 0, V: 0};
+  p.k++; if (hit){ p.h += w; p.v += ev; } else p.m += w; const s = Math.min(2, 0.8 + 0.2*p.k)/p.k, H = p.h*s, M = p.m*s, V = p.v*s;
+  ob.hits = Math.max(0, (ob.hits||0) + H - p.H); ob.miss = Math.max(0, (ob.miss||0) + M - p.M); if (!ob.kept) ob.ev = Math.max(0, (ob.ev||0) + V - p.V); p.H = H; p.M = M; p.V = V; }
 // Everything one photo shows, sorted onto the things already known (each used once) or added as new ones.
 // L: [{o: sign | stop | tlight, look: THINGS.look(...), hd: which way it faces, cat, label, info, px, snap: () => its picture,
 //      veto: it looked like one but is not, ev: how much this look counts (1 = clearly one, 0.4 = maybe)}]; seen(ob, p): should this photo show the thing p says is there?
@@ -167,9 +177,9 @@ W.sightAll = (L, shot, cam, seen, ground = false) => {
   const m = THINGS.match(L.map(l => l.look), near.map(ob => ob.F), (i, j) => FAM[L[i].o] === FAM[near[j].o] && !(near[j].shots && near[j].shots.includes(shot)));
   const out = L.map((l, i) => {
     let ob = near[m[i]];
-    if (l.veto){ if (ob){ ob.miss = (ob.miss||0) + 1; judge(ob); (ob.shots = ob.shots || []).push(shot); } return null; }
+    if (l.veto){ if (ob){ tally(ob, cam, false); judge(ob); (ob.shots = ob.shots || []).push(shot); } return null; }
     if (!ob){ ob = {id: W.nextId++, o: l.o, e: 0, n: 0, w: 0, h: 0, c: 0, t: now, manual: false, hd: l.hd, hdD: 1e9, img: null, imgSize: 0, rays: [], hits: 0, miss: 0, shots: []}; W.objs.push(ob); }
-    const last = ob.at, k = !last || Math.hypot(last[0] - l.look.e, last[1] - l.look.n) > 1.2 ? 1 : 0.2; ob.hits = (ob.hits||0) + k; if (!ob.kept) ob.ev = (ob.ev||0) + k*(l.ev ?? 1); ob.at = [l.look.e, l.look.n];   // standing still, the same look again says little
+    const last = ob.at, k = !last || Math.hypot(last[0] - l.look.e, last[1] - l.look.n) > 1.2 ? 1 : 0.2; tally(ob, l.look, true, 1, l.ev ?? 1); ob.at = [l.look.e, l.look.n];   // standing still, the same look again says little
     (ob.shots = ob.shots || []).push(shot); if (ob.shots.length > 16) ob.shots.shift(); ob.c = (ob.c||0) + 1; ob.t = now;
     if (l.o === 'stop' && ob.o === 'sign' && !noStop(ob) && (ob.stops = (ob.stops||0) + 1) >= 2){ ob.o = 'stop'; ob.cat = 'regulatory'; ob.label = 'Stop'; ob.mutcd = 'R1-1'; }
     if (l.cat && !ob.mutcd){ const v = ob.votes = ob.votes || {}; v[l.cat] = (v[l.cat]||0) + l.px; ob.cat = Object.keys(v).reduce((a, b) => v[b] > v[a] ? b : a); }
@@ -183,7 +193,7 @@ W.sightAll = (L, shot, cam, seen, ground = false) => {
     if (l.hd != null && (ob.hd == null || d < (ob.hdD ?? 1e9))){ ob.hd = l.hd; ob.hdD = d || 1e9; }          // it faces the road as it was close by, not 60 m before a bend
     return ob; });
   // what this photo should have shown and did not
-  if (seen) near.forEach((ob, j) => { if (m.includes(j) || !ob.rays.length || ob.shots && ob.shots.includes(shot)) return; const k = seen(ob, THINGS.predict(ob.F, cam)); if (k){ ob.miss = (ob.miss||0) + k; judge(ob); } });
+  if (seen) near.forEach((ob, j) => { if (m.includes(j) || !ob.rays.length || ob.shots && ob.shots.includes(shot)) return; const k = seen(ob, THINGS.predict(ob.F, cam)); if (k){ tally(ob, cam, false, k); judge(ob); } });
   W.dirty.objs = true; return out;
 };
 // Everything else (trees, poles, hydrants, ...): merge into the nearest one of the same kind.
@@ -230,7 +240,7 @@ W.consolidate = (final) => {
         const k = final ? 1.3 : 1, both = A.F && B.F && !A.kept && !B.kept;
         if (A.shots && B.shots && A.shots.some(q => B.shots.includes(q))) continue;   // seen side by side in one photo: two things
         if (both ? Math.hypot(de, dn) > Math.min(3.5*k, 0.6 + 1.2*(A.err + B.err)) || Math.abs((A.up||0) - (B.up||0)) > 0.9 : along > C.along*k || across > C.across*k) continue; if (!sameWords(A, B)) continue;
-        if (both){ for (const r of B.rays) THINGS.keep(A.rays, r); A.hits += B.hits; A.miss = Math.min(A.miss||0, B.miss||0); A.shots = (A.shots||[]).concat(B.shots||[]).slice(-16); place(A); }
+        if (both){ for (const r of B.rays) THINGS.keep(A.rays, r); A.hits += B.hits; A.miss = Math.min(A.miss||0, B.miss||0); A.spot = null; A.shots = (A.shots||[]).concat(B.shots||[]).slice(-16); place(A); }
         else { const wa = A.pw || 1e-3, wb = B.pw || 1e-3; A.e = (A.e*wa + B.e*wb)/(wa+wb); A.n = (A.n*wa + B.n*wb)/(wa+wb); A.pw = Math.min(50, wa+wb); }
         A.c += B.c; A.t = Math.max(A.t, B.t); if (B.fit){ if (A.fit && A.fit.length === B.fit.length){ for (let i=0;i<A.fit.length;i++) A.fit[i] += B.fit[i]; A.fitW += B.fitW; } else { A.fit = B.fit; A.fitW = B.fitW; } if (!A.said){ A.said = B.said; A.saidKey = B.saidKey; } if (B.heard){ if (!A.heard) A.heard = B.heard; else for (const [k, v] of B.heard){ const a = A.heard.get(k); if (a){ a.n += v.n; a.w += v.w; a.best = Math.max(a.best, v.best); } else A.heard.set(k, v); } } }
         if ((B.textSize||0) > (A.textSize||0) && B.text){ A.text = B.text; A.textSize = B.textSize; A.textConf = B.textConf; if (B.label) A.label = B.label; }
@@ -240,7 +250,7 @@ W.consolidate = (final) => {
         if (!A.cat && B.cat) A.cat = B.cat; if (B.up && !A.up) A.up = B.up; if (B.lit && (B.litT||0) > (A.litT||0)){ A.lit = B.lit; A.litT = B.litT; }
         if (A.fit) SIGNLIB.decide(A); B.gone = true; B.into = A; merged++; } } }
   if (merged){ W.objs = W.objs.filter(o => !o.gone); W.dirty.objs = true; }
-  posts(); if (final){ const n = W.objs.length; W.objs = W.objs.filter(o => o.sure !== false); if (W.objs.length !== n) W.dirty.objs = true; }
+  posts(final); if (final){ const n = W.objs.length; W.objs = W.objs.filter(o => o.sure !== false); if (W.objs.length !== n) W.dirty.objs = true; }
   return merged;
 };
 

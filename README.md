@@ -31,7 +31,7 @@ Plain JavaScript, no build step; every push to `main` publishes the site.
 | Page, camera, drawing over the video | `index.html`, `app.js`, `vision.js`, `walk.js`, `calib.js` |
 | AI engine: workers, processor and graphics chip, checks | `engine.js`, `ai/`, `lib/` |
 | Where the car is (GPS + motion sensors) | `nav.js` |
-| Lines from picture to map while driving | `road.js`, `postproc-worker.js`, `postproc.js` |
+| Lines from picture to map while driving | `road.js`, `curbs.js`, `postproc-worker.js`, `postproc.js` |
 | Signs and lights: find, recognise, read, place | `signwatch.js`, `signlib.js`, `signread.js`, `signdb.js`, `things.js`, `signs/` |
 | The map: ground, objects, saving | `world.js`, `store.js`, `intersections.js`, `markings.js` |
 | The map in 3D | `map3d.js` |
@@ -57,5 +57,5 @@ Sign drawings: FHWA, Manual on Uniform Traffic Control Devices, 11th edition (pu
 ## Tests
 
 - `node tests/live/render.js day` draws a made-up drive whose true map is known; `node tests/live/run.js day` drives the whole app through it and marks the map.
-- `node tests/<name>.js` for the parts: `things`, `nav`, `way`, `height`, `twice`, `oncoming`, `map_edges`, `road_surface`, `saving`, `restart`, `signmatch` and more; each file says on top what it checks.
+- `node tests/<name>.js` for the parts: `things`, `nav`, `way`, `height`, `twice`, `oncoming`, `map_edges`, `road_surface`, `saving`, `restart`, `signmatch`, `signwords`, `standing`, `aim_start` and more; each file says on top what it checks.
 - `tests/grade.js` marks the app against pictures labelled by hand on the label page.

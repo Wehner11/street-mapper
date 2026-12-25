@@ -243,7 +243,7 @@ function stopAll(){
   if (S.source==='video') video.pause();
   if (S.watch!=null) navigator.geolocation.clearWatch(S.watch); S.watch=null;
   try{ S.wake?.release(); }catch(e){} S.wake=null; $('torch').hidden = true;
-  if (S.curbs){ Post.late(S.curbs.give(true)); S.curbs = null; }
+  if (S.curbs) try { Post.late(S.curbs.give(true)); } catch(e){ console.warn('last curbs', e); } S.curbs = null;   /* (whatever goes wrong here, the map is saved) */
   saveDash(); if (set.mode==='walk') walkRefresh(true); const saved = W.save(); if (set.mode==='car') Post.end(); $('goTxt').textContent='Start'; $('go').classList.remove('on');
   $('intro').hidden = false; showTab(true); status(); return saved;   // the result is the map: go straight to it
 }
@@ -254,7 +254,7 @@ $('go').onclick = async () => {
 };
 function begin(){
   S.running=true; S.shown = S.limit = null; $('seen').replaceChildren(); S.dTiltT = null; S.groundAt = V.whole = null; S.segN = 0; Engine.setRunning(true); S.gapMax = 0; S.speedT = performance.now(); W.walking = set.mode==='walk'; S.iter=0; S.sizeSet = false; S.level = S.mnt = S.curbs = null; S.aimed = false; S.aimY = null; S.aim0 = null; Post.early = false; S.leanS = null; S.levelT = null; S.road = null; S.roadT = null; S.roadE = null; S.roadNew = false; S.vpH = []; S.vpUs = []; S.vpOut = []; S.egoVs = []; S.egoVT = 0; S.vpYaw = null; V.vpU = null; S.calHs = []; S.calH = null; S.calT = null; S.vpPitch = null; $('intro').hidden=true; V.resetLanes(); V.resetGlare(); S.dashA = 0; V.dashV = 0; V.dashProf = null; S.dashP = null; S.dashG = null;
-  S.mountH = set.mode==='car' && S.source==='live' ? loadMount() : null; if (S.mountH) S.calH = S.mountH;
+  SHOT.bad = 0; SHOT.d.length = 0; S.mountH = set.mode==='car' && S.source==='live' ? loadMount() : null; if (S.mountH) S.calH = S.mountH;
   V.resetLaneAI?.(); $('goTxt').textContent='Stop'; $('go').classList.add('on'); showTab(false); status();
   Post.turned = NAV.turned; Post.begin(S.source, S.source==='video' ? S.start : {e:S.pos.e, n:S.pos.n}, S.source==='video' ? 0 : travelHeading(), yaw());
   loop(); laneLoop(); laneAILoop(); egoLoop(); opLoop(); if (S.source==='live') SignWatch.start({S, V, get set(){ return set; }, video, camModel, poseNow, baseNow, freeze, integrateSL});
@@ -315,7 +315,7 @@ const DASHN = 64;
 function loadDash(){ try { const a = JSON.parse(localStorage.getItem('sm-dash-'+set.mode)||'null'); if (Array.isArray(a) && a.length===DASHN) return Float32Array.from(a); } catch(e){} return new Float32Array(DASHN); }
 // The camera's height as the dashes on the road told it (road.js), for the start of the next drive. Changed by hand in Settings: forgotten.
 function loadMount(){ S.aim0 = null; try { const a = localStorage.getItem('sm-aim'); if (a != null && Math.abs(+a) < 0.35) S.aim0 = +a; NAV.lag = Math.max(0, Math.min(250, +localStorage.getItem('sm-lag') || 0)); const m = JSON.parse(localStorage.getItem('sm-mount')||'null'); return m && m.set === set.hs.car && m.h > 0.6 && m.h < 3.5 ? m.h : null; } catch(e){ return null; } }
-function saveMount(){ if (S.source==='live' && NAV.lagSure()) try { localStorage.setItem('sm-lag', NAV.lag.toFixed(0)); } catch(e){} if (set.mode==='car' && S.source==='live' && S.aimed) try { localStorage.setItem('sm-aim', rawAim().toFixed(4)); } catch(e){} const H = set.mode==='car' && S.source==='live' && S.road ? S.road.height() : null; if (H && H.k >= 20 && H.sd < H.h*0.01 && H.h > 0.6 && H.h < 3.5) try { localStorage.setItem('sm-mount', JSON.stringify({h: +H.h.toFixed(3), set: set.hs.car})); } catch(e){} }
+function saveMount(){ if (S.source==='live' && NAV.lagSure()) try { localStorage.setItem('sm-lag', NAV.lag.toFixed(0)); } catch(e){} if (set.mode==='car' && S.source==='live' && S.aimed && !askew(0.035)) try { localStorage.setItem('sm-aim', rawAim().toFixed(4)); } catch(e){} const H = set.mode==='car' && S.source==='live' && S.road ? S.road.height() : null; if (H && H.k >= 20 && H.sd < H.h*0.01 && H.h > 0.6 && H.h < 3.5) try { localStorage.setItem('sm-mount', JSON.stringify({h: +H.h.toFixed(3), set: set.hs.car})); } catch(e){} }
 function saveDash(){ saveMount();  if (set.mode==='walk' || !S.dashP) return; try { localStorage.setItem('sm-dash-'+set.mode, JSON.stringify(Array.from(S.dashP, v=>+v.toFixed(3)))); } catch(e){} }
 function findDash(r, cam){
   if (set.mode==='walk'){ V.dashV = 0; V.dashProf = null; return; }
@@ -423,8 +423,11 @@ function poseNow(t = performance.now()){ const p = rawPose(t); if (set.mode!=='c
 // The aim (how far the phone points left or right of the way the car goes) takes the first 50 to 100 metres to find. Until then what it was on the last drive is taken (S.aim0: the holder mostly stays where it is), and
 // every look at a sign or a pole keeps the aim it was made with (pose.un), so it can be put right afterwards (W.reaim).
 const rawAim = () => S.road && S.road.painted() && S.road.aim != null ? S.road.aim : S.level && S.level.yaw() != null ? S.level.yaw() : S.aim0 || 0;
-function aimLook(yaw){ if (S.aimed || S.source !== 'live' || set.mode !== 'car') return; const L = S.level, known = L && L.ok() && L.yaw() != null && (L.held ? L.held.sdYaw < 0.006 : L.n >= 12); if (known) S.aimed = true;
+function aimLook(yaw){ if (S.aimed || S.source !== 'live' || set.mode !== 'car') return; const L = S.level, known = L && L.ok() && L.yaw() != null && (L.held ? L.held.sdYaw < 0.006 : L.n >= 12) && !askew(0.035); if (known) S.aimed = true;
   if (known || S.aimY == null || Math.abs(yaw - S.aimY) > 0.004){ S.aimY = yaw; W.reaim(yaw, known); } }
+// The tracker begins with the aim of the last drive. If the phone sits differently in its holder now, it can lock onto that wrong aim (at highway speed the lines move a metre sideways from look to look),
+// while the two lines of your lane, which meet at the horizon, soon show the right one: then it starts again with that.
+const askew = d => { const y = S.level && S.level.yaw(); return !!(S.road && S.road.aim != null && S.road.painted() && y != null && Math.abs(S.road.aim - y) > d); };
 const aimedPose = pose => pose.un && S.aimed ? {...pose, yaw: S.aimY, un: false} : pose, unaimed = (look, pose) => { if (look && pose.un) look.y = pose.yaw; return look; };
 function rawPose(t = performance.now()){
   const car = set.mode==='car', T = S.source==='live' && set.mode!=='walk' ? NAV.tilt(t) : null, L = S.level && S.level.ok() ? S.level : null;
@@ -525,8 +528,9 @@ function roadStep(cam, now){
   const E = V.egoAI, live = S.source==='live'; if (typeof ROAD === 'undefined' || !E || !E.px || (live ? now - E.t > 2500 : Math.abs(video.currentTime - (E.vt||0)) > 1.2)) return null;
   const t = live ? E.t : (E.vt||0)*1000, fresh = !S.road, R = S.road || (S.road = ROAD.make()); R.metric = live || !!S.track; if (fresh && live) R.first = S.mountH;
   if (E.t !== S.roadE){ S.roadE = E.t; const ok = levelLook(cam), dt = S.roadT == null ? 0 : (t - S.roadT)/1000; let ds = 0, m = null;
-    if (dt < 0 || dt > 4) R.reset(); else if (dt > 0){ m = live ? NAV.moved(S.roadT, t) : null; ds = (live ? NAV.speed((t + S.roadT)/2) : vidSpeed())*dt; R.move(ds, m ? m[0] : null, dt); }
-    S.roadT = t; if (!ok){ curbLook(E, cam, ds, m && m[0]); return null; } const t0 = performance.now(); const sg = V.vehFlood ? null : S.seg, hide = sg ? (u, v) => { const c = u < 0 || v < 0 || u >= cam.vw || v >= cam.vh ? null : V.CLASSES[sg.lab[V.cell(sg, cam, u, v)]]; return !!c && c.kind==='veh'; } : null;
+    if (dt < -1 || dt > 4) R.reset(); else if (dt > 0){ m = live ? NAV.moved(S.roadT, t) : null; ds = (live ? NAV.speed((t + S.roadT)/2) : vidSpeed())*dt; R.move(ds, m ? m[0] : null, dt); }
+    if (!(dt < 0 && dt >= -1)) S.roadT = t; if (!ok){ curbLook(E, cam, ds, m && m[0]); return null; } const t0 = performance.now(); const sg = V.vehFlood ? null : S.seg, hide = sg ? (u, v) => { const c = u < 0 || v < 0 || u >= cam.vw || v >= cam.vh ? null : V.CLASSES[sg.lab[V.cell(sg, cam, u, v)]]; return !!c && c.kind==='veh'; } : null;
+    if (live && !S.aimed && askew(0.06)) R.restart(S.level.yaw());
     const q = R.look(E, cam, rawPose(E.t), {t: E.t, hide, pitchSd: S.level.guessed || !live || !NAV.tilt(E.t) ? 0.005 : undefined, flat: !live || !NAV.tilt(E.t), aimSd: S.level.aimSd}); curbLook(E, cam, ds, m && m[0]); S.roadHit = !!q; if (q){ if (live) NAV.learnLag(E.t, q.pitch); S.dTilt = S.dTiltT == null || Math.abs(t - S.dTiltT) > 1500 ? q.pitch*0.35 : S.dTilt + (q.pitch - S.dTilt)*0.35; S.dTiltT = t; } S.roadMs = (S.roadMs||0)*0.9 + (performance.now() - t0)*0.1; S.roadNew = true; Post.camH = R.used ? R.used.h : null; }
   if (S.roadT == null || !R.lines.some(L => L.ok)) return null;
   const nowT = live ? now : video.currentTime*1000, d = Math.max(-1, Math.min(2, (nowT - S.roadT)/1000)), m = live && d ? NAV.moved(S.roadT, nowT) : null;

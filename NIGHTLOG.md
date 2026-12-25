@@ -387,3 +387,23 @@ Not checked: new lane paint on a real walk video (the upload has stills only).
 - Checked: tests/signmatch.js, signmatch_page.js (18 signs, 16 to 44 pixels, mirrored ones too: all right), saving.js, things.js; whole app in Safari's engine for a minute
   (1.2 GB). README rewritten; licence notes for the scene and car models added (the scene model may not be used commercially).
 - Not tried on a real iPhone yet.
+
+## Streets without paint, signs read right, fewer false lines (Dec 25)
+- Streets with no painted lines: the way the phone points is found from what runs along the road (curbs, gutters) once the car has driven past it, after
+  about 50 m. Curbs are measured from close by along the way driven (curbs.js) instead of guessed from far away. Made-up hilly street: right curb 87% found,
+  18 cm off, left 52%, 24 cm. The left one is only in view from 20 m off with the phone upright.
+- A line that was shown for a moment and turns out to be a seam or a gutter is taken off the map again. On the user's own drives, of the drawn lines 5.6% by day
+  and 9.4% at night have nothing under them (before 7.6% and 19.2%); lines followed 81.5% and 85.7% (before 83.2% and 88.3%, the same within the spread).
+- Hills: the tracker follows the road up and down. The dip of the car's nose when it brakes is learned and no longer taken for a slope.
+- Signs are read from their sharpest pictures and several readings vote. Whole-app test drives: town by day all 6 signs and both lights, at night 8 of 9,
+  highway 7 of 8 with their numbers, street 5 of 5. A red sign is a stop sign only if neither its words nor its looks say otherwise.
+- Words: a misread letter is still put right ("SPEED LMIT 40"), but the 1,100 real words that lie next to a word on traffic signs are left alone (or "COFFEE SHOP"
+  reads as a stop sign and "WOOD ST" as a food sign). "BUS STOP" is no stop sign any more. New: speed hump, "your speed" displays, load, height and time limits, horses.
+- An independent review found four bugs in this version before it went live, all fixed and each with a test now: a minute at a red light could take poles off the map, even those of earlier drives
+  (tests/standing.js); shop names as signs (tests/signwords.js); after the phone was turned in its holder, a start at highway speed kept the old aim and put signs in
+  the wrong place (tests/aim_start.js); the check of poles took a tenth of a second every two seconds after an hour's drive, now 2 ms.
+- Test roads: a highway with traffic, hills and an exit, and a street without paint, besides the town (tests/live).
+- Checked: 17 tests without and 11 with a browser, start-up in Chrome, 70 s in Safari's engine (1.3 GB at most),
+  the whole app through the town by day: lines 96-97% found, 8-10 cm off, 59 pictures a second, all 6 signs and both lights right.
+- Open: poles, boxes and hydrants on hilly streets are mostly missed; the concrete wall and the guardrail of the highway are not drawn; false lines on the highway
+  (about 1,000 ft in a mile). Not tried on a real iPhone yet.

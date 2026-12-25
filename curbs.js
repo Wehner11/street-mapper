@@ -29,9 +29,11 @@ const CURBS = (() => {
     // roll, pose: {pitch: tilt against the road, yaw, h}, or null while nobody knows yet (then guess() is asked when the car gets there)
     // nod: how much of th is the car dipping its nose (NAV.nod)
     C.look = (t, ds, dth, th, E, cam, roll, pose, nod = 0) => {
-      const last = P[P.length-1]; if (last && (t - last.t > 4000 || t <= last.t)){ C.reset(); }
+      const last = P[P.length-1]; if (last && t <= last.t && last.t - t < 1000) return false;   /* (the same picture again, or its time put right by a few ms) */
+      if (last && (t - last.t > 4000 || t <= last.t)){ C.reset(); }
+      if (th == null) nod = 0; const tilt = th ?? (last ? last.th : 0);   // (a gap in the sensors: held as before)
       s += ds; hd += dth; x += Math.sin(hd - dth/2)*ds; y += Math.cos(hd - dth/2)*ds; if (last && t > last.t && ds >= 0){ const v = ds/((t - last.t)/1000); vAvg = vAvg == null ? v : vAvg + (v - vAvg)*Math.min(1, (t - last.t)/8000); }
-      if (done == null) done = Math.floor(s) + U0; const p = {t, s, x, y, hd, th: th ?? 0, sl: (th ?? 0) - nod, lp: (th ?? 0) - nod, z: 0, has: th != null}; P.push(p);
+      if (done == null) done = Math.floor(s) + U0; const p = {t, s, x, y, hd, th: tilt, sl: tilt - nod, lp: tilt - nod, z: 0, has: th != null}; P.push(p);
       // the slow part of the tilt is the slope of the road; what is quick is the car nodding
       for (let i=P.length-1;i>=0 && t - P[i].t < 1300;i--){ let v = 0, w = 0; for (let j=i;j>=0 && P[i].t - P[j].t < 1200;j--){ v += P[j].sl; w++; } for (let j=i+1;j<P.length && P[j].t - P[i].t < 1200;j++){ v += P[j].sl; w++; } P[i].lp = v/w; }
       const old = Math.min(s - KEEP, W.length ? W[0].s : 1e9); while (P.length > 2 && P[1].s < old - 10) P.shift();   // (what the map still waits for is kept)

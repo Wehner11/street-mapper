@@ -52,7 +52,7 @@ var SIGNLIB = (() => {
   let named = null; const words = t => String(t||'').toUpperCase().replace(/\([^)]*\)/g, ' ').replace(/[^A-Z]+/g, ' ').split(' ').filter(w => w.length > 1);
   L.byWords = text => { if (!L.index || typeof SIGNDB === 'undefined') return null; const W = words(text), big = w => w.length > 3; if (W.filter(big).length < 2 || W.length > 9) return null;
     if (!named) named = Object.keys(L.index).filter(id => FIXED.test(id) && !/_/.test(id)).map(id => [id, words(L.index[id][0])]).filter(([, n]) => n.filter(big).length > 1);
-    let best = null; for (const [id, n] of named){ let hit = 0, len = 0; const left = [...n]; for (const w of W){ const i = left.findIndex(v => SIGNDB.same(w, v)); if (i >= 0){ if (big(left[i])){ hit++; } len++; left.splice(i, 1); } } if (hit < 2) continue; const f = 2*len/(W.length + n.length); if (f >= 0.8 && (!best || f > best.f + 1e-9)) best = {f, id}; }
+    let best = null; for (const [id, n] of named){ let hit = 0, len = 0; const left = [...n]; for (const w of W){ const i = left.findIndex(v => SIGNDB.same(w, v)); if (i >= 0){ if (big(left[i])){ hit++; } len++; left.splice(i, 1); } } if (hit < 2) continue; const f = 2*len/(W.length + n.length); if (f > 0.84 && (!best || f > best.f + 1e-9)) best = {f, id}; }   /* (at 0.8 "SPEED LIMIT" was a "Bus speed limit") */
     return best ? {code: L.plain(best.id), id: best.id, name: L.title(best.id), kind: L.kind(best.id)} : null; };
   // how much does it look like this drawing, all looks together? null: not looked at well enough to say
   L.like = (ob, id) => { const i = L.names && ob.fit && ob.fitW >= 0.3 ? L.names.indexOf(id) : -1; return i < 0 ? null : ob.fit[i]/ob.fitW; };

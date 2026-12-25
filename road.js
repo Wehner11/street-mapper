@@ -53,6 +53,8 @@ const ROAD = (() => {
     T.bends = 1; const bendSd = () => T.bends ? Math.max(0.0012, Math.min(0.006, 0.5/Math.max(4, vAvg ?? 14)**2)) : 0.0022;
     T.hills = 1; let flat = false; const hillSd = () => T.hills ? T.hills*(flat ? 0.02 : 1)*Math.min(8e-4, 0.13/Math.max(4, vAvg ?? 14)**2) : 1e-9;
     T.reset = () => { for (const L of lines) takeBack(L, true); if (X) hr += X[1]; X = null; P = null; lines = []; looks = 0; lost = 0; leg++; for (const M of [RIM.l, RIM.r, edges.l, edges.r]) M.clear(); rimNow = []; };
+    // The aim it began with was wrong: once more from the start with this one. Whatever was drawn since then lies askew and is taken back.
+    T.restart = yaw => { const b = lines.filter(L => !L.edge && L.shown).map(L => leg*1000 + L.id); T.reset(); for (const id of b) if (!back.includes(id)) back.push(id); aim = yaw; aimSd = 0.03; };
     function begin(){ N = H; X = new Float64Array(N); P = new Float64Array(N*N); k0 = Math.floor(s/G); P[0] = 0.02**2; P[N+1] = 0.06**2; const bs = bendSd(); let v = (2.7*bs)**2;   // where it starts is zero by definition
       for (let i=0;i<NK;i++) for (let j=0;j<NK;j++) P[(2+i)*N + 2+j] = v + Math.min(i, j)*bs**2; const va = Math.min(0.12, aimSd + 0.01)**2; P[N+1] = 0.035**2 + va; P[IA*N+IA] = va; P[N+IA] = P[IA*N+1] = -va; P[IV*N+IV] = hillSd()**2; lines = []; looks = 0; }
     function resize(keep, add){   // keep: which entries stay; add: variances of new entries at the end
