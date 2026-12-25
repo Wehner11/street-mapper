@@ -102,7 +102,8 @@ const ROAD = (() => {
       learn(pts, dp, h, tilt, cam); strips(E, cam, tilt, dp, opt.hide); kinds(); ends(E, cam, tilt, dp, raw.pitch - tilt.pitch); T.last = res; return res; };
 
     // the camera's height and tilt with what the dashes taught (once that is surer than the guess it came with)
-    T.better = p => { const H = T.height(); return H && H.k >= 10 && H.sd < H.h*0.012 && H.h > 0.6 && H.h < 3.5 ? {...p, h: H.h, pitch: p.pitch - H.tilt} : p; };
+    T.metric = true;   // false: the speed is only a guess (a video without GPS), so nothing measured with it may set the height
+    T.better = p => { const H = T.metric ? T.height() : null; return H && H.k >= 10 && H.sd < H.h*0.012 && H.h > 0.6 && H.h < 3.5 ? {...p, h: H.h, pitch: p.pitch - H.tilt} : p; };
     // every distance so far was measured with another height: put them in the new scale
     function rescale(k){ const m = i => i === 0 || i >= H ? k : i === 1 ? 1 : 1/k; for (let i=0;i<N;i++){ X[i] *= m(i); for (let j=0;j<N;j++) P[i*N+j] *= m(i)*m(j); } for (const [i, L] of lines.entries()){ L.d = X[H+i]; if (L.off) L.off *= k; } }
 
@@ -231,7 +232,7 @@ const ROAD = (() => {
 
     // the lines ds metres and dth radians after the last look: [{L, a, b, c, f0, f1}] as r = a + b f + c f^2 (for drawing and the map)
     T.now = (ds = 0, dth = 0, all = false) => { if (!X) return []; const Y = Float64Array.from(X); let sN = s; if (ds || dth){ step(Y, ds, dth); sN = s + ds; } const S = shape(Y, sN), out = [];
-      for (const L of lines){ if ((!L.ok || L.paint === 0) && !all) continue; const f0 = 4, f1 = L.now ? clamp(Math.max(L.now.f1, 14), 14, 45) : 20, xs = [], ys = []; for (let f=f0; f<=f1; f+=2){ xs.push(f); ys.push(lineAt(S, L.d + (L.off||0), f)[0]); } const q = quad(xs, ys); out.push({L, a: q[0], b: q[1], c: q[2], f0, f1, at: f => lineAt(S, L.d + (L.off||0), f)[0]}); } return out; };
+      for (const L of lines){ if ((!L.ok || L.paint === 0 || L.paint < 1 && lines.some(M => M !== L && M.ok && M.paint === 1 && Math.abs(M.d - L.d) < 2.6)) && !all) continue; /* (faint marks beside a clear line are its own echo) */ const f0 = 4, f1 = L.now ? clamp(Math.max(L.now.f1, 14), 14, 45) : 20, xs = [], ys = []; for (let f=f0; f<=f1; f+=2){ xs.push(f); ys.push(lineAt(S, L.d + (L.off||0), f)[0]); } const q = quad(xs, ys); out.push({L, a: q[0], b: q[1], c: q[2], f0, f1, at: f => lineAt(S, L.d + (L.off||0), f)[0]}); } return out; };
     // the same lines the way the app draws and stores them: r = a + b f + c f^2, or at(f); paint: the painted stretches [from, to] ahead
     T.lanes = (ds, dth) => T.now(ds, dth).map(q => { const L = q.L, sN = s + (ds||0); return {id: leg*1000 + L.id, a: q.a, b: q.b, c: q.c, f0: q.f0, f1: q.f1, at: q.at, yellow: !!L.yellow, dashed: !!L.dash && !L.dbl, dbl: !!(L.dbl && L.yellow), dblKind: L.side < 0 ? 'dashed-left' : L.side > 0 ? 'dashed-right' : 'solid', curb: false, seen: L.lastT, hits: L.seen, n: L.now ? L.now.n : 0,
       now: !!L.now, paint: L.runs ? L.runs.map(r => [r[0] - sN, r[1] - sN]).filter(r => r[1] > -12) : null, bare: L.bare && L.bare.length ? L.bare.map(r => [r[0] - sN, r[1] - sN]).filter(r => r[1] > -12) : null, blind: L.blind && L.blind.length ? L.blind.map(r => [r[0] - sN, r[1] - sN]).filter(r => r[1] > -12) : null, known: L.known ? L.known.map(u => u - sN) : null, sure: Math.min(1, L.seen/8)}; }).sort((a, b) => a.a - b.a);

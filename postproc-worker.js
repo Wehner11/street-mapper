@@ -1,7 +1,7 @@
 // Map post-processing worker: lane-marking fusion, road photo mosaic, forward speed from the road texture,
 // keyframe storage, and the detailed "Improve map" pass with road common sense. Runs off the main thread.
 'use strict';
-try { importScripts('markings.js'); } catch(e){}
+try { importScripts('markings.js' + self.location.search); } catch(e){}
 
 // ---------------- storage (same IndexedDB as the app) ----------------
 const DB = 'street-mapper', ST = 'map';

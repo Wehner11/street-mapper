@@ -28,8 +28,8 @@
   // where does the app think it is, and where is it really? (run.js marks the map against this)
   L.poses = []; setInterval(() => { try { if (L.t0 == null || !App.S.running || !App.S.fix) return; const t = L.time(), b = App.baseNow ? App.baseNow() : null; const w = World.toLatLon(b.e, b.n); L.poses.push([t, b.e, b.n, b.hd, (w.lon - LON)*mE, (w.lat - LAT)*mN]); } catch(e){} }, 100);
   // every look at the lines, with the moment of the picture it was made from (run.js marks these too, before any map is made of them)
-  L.looks = []; const hook = setInterval(() => { if (!window.Post || !Post.live) return; clearInterval(hook); const f = Post.live; let last = -1; Post.live = (t, gps, lanes, tNow) => { if (t - last > 0.09){ last = t; L.looks.push([(t*1000 - L.t0)/1000, L.shownT, lanes.filter(q => q.seen === tNow && (q.hits||1) >= 2).map(q => [q.a, q.b, q.c, q.f0, q.f1, q.yellow ? 1 : 0, q.dashed ? 1 : 0, q.dbl ? 1 : 0, q.curb ? 1 : 0]
-        .map(v => +(+v).toFixed(4))), (q => [q.pitch, q.roll, q.yaw, q.h].map(v => +v.toFixed(5)))(App.poseNow())]); } return f(t, gps, lanes, tNow); }; }, 50);
+  L.looks = []; const hook = setInterval(() => { if (!window.Post || !Post.live) return; clearInterval(hook); const f = Post.live; let last = -1; Post.live = (t, gps, lanes, tNow, tracked) => { if (t - last > 0.09){ last = t; L.looks.push([(t*1000 - L.t0)/1000, L.shownT, lanes.filter(q => q.seen === tNow && (q.hits||1) >= 2).map(q => [q.a, q.b, q.c, q.f0, q.f1, q.yellow ? 1 : 0, q.dashed ? 1 : 0, q.dbl ? 1 : 0, q.curb ? 1 : 0]
+        .map(v => +(+v).toFixed(4))), (q => [q.pitch, q.roll, q.yaw, q.h].map(v => +v.toFixed(5)))(App.poseNow())]); } return f(t, gps, lanes, tNow, tracked); }; }, 50);
   addEventListener('error', e => L.ERRS.push('E ' + e.message + ' ' + String(e.filename).split('/').pop() + ':' + e.lineno)); addEventListener('unhandledrejection', e => L.ERRS.push('P ' + String(e.reason && e.reason.stack || e.reason).slice(0, 300)));
   for (const n of ['error', 'warn']){ const f = console[n]; console[n] = (...a) => { L.ERRS.push(n + ' ' + a.map(x => String(x && x.message || x)).join(' ').slice(0, 200)); f.apply(console, a); }; }
 })();

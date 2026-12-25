@@ -474,8 +474,8 @@ function levelLook(cam){
 // look to look the lines are carried on by speed and gyroscope, so they lie still on the road in every camera picture.
 // Returns the lines as they are at this moment, or null while the road is not known yet (no lines seen, model not loaded).
 function roadStep(cam, now){
-  const E = V.egoAI; if (typeof ROAD === 'undefined' || !E || !E.px || !V.laneFresh()) return null;
-  const live = S.source==='live', t = live ? E.t : (E.vt||0)*1000, R = S.road || (S.road = ROAD.make());
+  const E = V.egoAI, live = S.source==='live'; if (typeof ROAD === 'undefined' || !E || !E.px || (live ? now - E.t > 2500 : Math.abs(video.currentTime - (E.vt||0)) > 1.2)) return null;
+  const t = live ? E.t : (E.vt||0)*1000, R = S.road || (S.road = ROAD.make()); R.metric = live || !!S.track;
   if (E.t !== S.roadE){ S.roadE = E.t; const ok = levelLook(cam), dt = S.roadT == null ? 0 : (t - S.roadT)/1000;
     if (dt < 0 || dt > 4) R.reset(); else if (dt > 0){ const m = live ? NAV.moved(S.roadT, t) : null; R.move((live ? NAV.speed((t + S.roadT)/2) : vidSpeed())*dt, m ? m[0] : null, dt); }
     S.roadT = t; if (!ok) return null; const t0 = performance.now(); const sg = V.vehFlood ? null : S.seg, hide = sg ? (u, v) => { const c = u < 0 || v < 0 || u >= cam.vw || v >= cam.vh ? null : V.CLASSES[sg.lab[V.cell(sg, cam, u, v)]]; return !!c && c.kind==='veh'; } : null;
@@ -717,7 +717,7 @@ function curbScan(lanes, cam, pose, tNow){
 let walkW = null, walkBusy = false, walkT = 0, walkId = 0;
 function walkRefresh(force){
   const now = performance.now(); if (walkBusy || (!force && now - walkT < 6000)) return; walkT = now;
-  if (!walkW){ try { walkW = new Worker('walk-worker.js'); walkW.onmessage = (ev) => { walkBusy = false;
+  if (!walkW){ try { walkW = new Worker('walk-worker.js' + Engine.TAG); walkW.onmessage = (ev) => { walkBusy = false;
       if (ev.data && Array.isArray(ev.data.lines)) walkApply(ev.data.lines); };
       walkW.onerror = () => { walkBusy = false; }; } catch(e){ return; } }
   walkBusy = true;
@@ -740,7 +740,7 @@ function laneStep(){
     V.lampScan = set.mode==='car' && !V.slOk; V.laneStrict = set.mode==='walk'; V.calScan = set.mode==='car' && (!S.vpH || S.vpH.length < 30 || (S.iter & 3) === 0);
     // on foot, a joint in the sidewalk looks just like a painted line: only paint on the road counts
     const onRoad = d => { if (set.mode!=='walk') return true; const c = V.CLASSES[S.seg.lab[V.cell(S.seg, cam, d.u, d.v)]]; return !!c && c.g==='road'; };
-    const road = set.mode==='car' ? roadStep(cam, now) : null;
+    const road = set.mode==='car' ? roadStep(cam, now) || (V.egoOk && S.source==='live' && typeof ROAD !== 'undefined' ? [] : null) : null;   // the older line finder only stands in while there is no lane model
     const dots = road ? [] : V.lanes(video, S.seg, cam, pose, set.mode==='walk' ? 25 : (V.night.on ? 28 : 36)).filter(onRoad), pts = [];
     V.motion = set.mode==='car' ? {v: S.source==='video' ? vidSpeed() : driving() ? NAV.speed(now) : S.speed||0, hd: travelHeading(now), t: S.source==='video' ? video.currentTime : now/1000} : null;
     const tNow = performance.now(), lanes = road || V.fitLanes(dots, tNow, cam, pose), inLane = new Set();

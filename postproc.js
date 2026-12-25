@@ -30,7 +30,7 @@ const waiters = new Map(); let reqId = 1;
 
 function startWorker(){
   if (worker || typeof Worker === 'undefined') return;
-  try { worker = new Worker('postproc-worker.js'); } catch(e){ worker = null; return; }
+  try { worker = new Worker('postproc-worker.js' + (typeof Engine !== 'undefined' ? Engine.TAG : '')); } catch(e){ worker = null; return; }
   worker.onmessage = (ev) => {
     const m = ev.data;
     if (m.type === 'lanes'){ W.setLiveLines(m.changed, m.ids); P.stats.fuseMs = m.ms; P.stats.tracks = m.tracks; }

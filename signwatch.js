@@ -7,7 +7,7 @@ const SignWatch = (() => {
   let S, V, app; const mode = () => app.set.mode;
   let last = null, busy = false, ms = 0, run = 0, work = null, enc, encId = 0, coming = 0; const wait = new Map();
   const squeeze = async (pic, x, y, w, h) => {
-    if (enc === undefined){ enc = null; try { if (self.OffscreenCanvas){ enc = new Worker('photo-worker.js'); enc.onmessage = ({data}) => { const f = wait.get(data.id); wait.delete(data.id); f && f(data.blob || null); }; enc.onerror = () => { enc = null; for (const f of wait.values()) f(null); wait.clear(); }; } } catch(e){ enc = null; } }
+    if (enc === undefined){ enc = null; try { if (self.OffscreenCanvas){ enc = new Worker('photo-worker.js' + (typeof Engine !== 'undefined' ? Engine.TAG : '')); enc.onmessage = ({data}) => { const f = wait.get(data.id); wait.delete(data.id); f && f(data.blob || null); }; enc.onerror = () => { enc = null; for (const f of wait.values()) f(null); wait.clear(); }; } } catch(e){ enc = null; } }
     if (enc){ const bm = await createImageBitmap(pic, x, y, w, h), id = ++encId; const b = await new Promise(ok => { wait.set(id, ok); enc.postMessage({id, bm}, [bm]); }); if (b) return b; }
     const c = document.createElement('canvas'); c.width = w; c.height = h; c.getContext('2d').drawImage(pic, x, y, w, h, 0, 0, w, h); return new Promise(ok => c.toBlob(ok, 'image/jpeg', 0.88));
   };

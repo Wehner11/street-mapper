@@ -300,3 +300,26 @@ Not checked: new lane paint on a real walk video (the upload has stills only).
   older than 1.2 s are thrown away, so live lines mostly ran without the lane model).
 - Fix: only the plain engine build is loaded. Same test: flat at 1.5 GB, ready in 12 s instead of 25 s.
 - Test method kept: WebKitWebDriver + a server that feeds a road video as the camera.
+
+## The AI really on the graphics chip, and one engine for each job (Dec 24)
+- engine.js + ai/: every phone starts on the processor (plain build). Where Safari can run the graphics build without the
+  crash (WebGPU + JSPI), each model moves over once it gave the same answer on a test picture and was faster. If graphics
+  hangs or takes the page down, the app goes back to the processor by itself.
+- Car finder converted to the same engine (338 of 338 boxes the same). The old engine files are gone.
+- Safari's engine, whole app live: 1.05-1.3 GB, models ready in about 6 s.
+
+## Motion sensors, and a live test with a known road
+- nav.js: GPS + gyroscope + accelerometer. Position between fixes, true tilt while braking and turning (within 0.5 degrees;
+  the browser's own tilt is off by up to 5).
+- tests/live: a made-up drive whose every line and sign is known is played to the whole app in real time (camera, late GPS,
+  sensors), and the map is marked against the truth. SLOW=5 slows every clock, so the AI is as fast as on a phone.
+
+## New line tracker (road.js)
+- One road, all lines parallel, one distance per line. It holds in bends and lane changes, knows dashed from solid, single
+  from double, passing zones, and where paint stops. The ends of dashes, seen again and again while the car drives up to them,
+  tell the camera's true height (within 1%), so distances no longer rest on a guessed lane width.
+- Map builder: lines are joined by their number; a line stops where the road was seen bare and is only carried on where a car hid it.
+- Marks on the made-up drive after clean-up, day: double yellow 96% found, dashed 94%, edge line 96%, far dashed 94%, far edge 93%;
+  9-24 cm off; colour and type right every time. Night: 97, 95, 97, 96, 91%. Before: 71, 90, 70, 47, 0% (at real speed, so not quite the same test).
+- Open: curbs are mapped as white edge lines; signs are mostly missed on this drive; signals 3 m off, some doubled.
+- Not tried on a real iPhone yet.
