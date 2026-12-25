@@ -323,3 +323,17 @@ Not checked: new lane paint on a real walk video (the upload has stills only).
   9-24 cm off; colour and type right every time. Night: 97, 95, 97, 96, 91%. Before: 71, 90, 70, 47, 0% (at real speed, so not quite the same test).
 - Open: curbs are mapped as white edge lines; signs are mostly missed on this drive; signals 3 m off, some doubled.
 - Not tried on a real iPhone yet.
+
+## Line tracker on the user's own drives, and signs in the right place (Dec 25)
+- One odd look can no longer bend the whole road: a look that does not match its own strong paint is thrown away, two in a row
+  and the tracker starts looking again. Lines hidden behind cars are kept, lines nobody has seen for 15 m are not drawn.
+- On the user's drives, of the lines beside the car that the lane AI clearly sees: 31% drawn before, 84% now by day; 44% -> 89% at
+  night. This is agreement with the lane AI on separate photos, not a measurement against true lines.
+- Memory in Safari's engine: levels off at about 1.5 GB in 9 minutes, no crash in 15 minutes of runs.
+- Signs and lights: the finder now gets two full-sharpness squares instead of the squeezed picture. On 60 real road pictures
+  it finds 87% of the signs instead of 31%, and 80% of the lights instead of 57% (truth = the same finder on a sharper original).
+- things.js: a sign's or light's place, height and size come from all looks at it together. Made-up drives: 318 of 320 placed,
+  half within 0.6 m. A thing is only shown once looks from different places agree and it was not missing where it should be seen.
+- Whole-app test drive, day: 4 of 6 signs, both lights (0.1 and 0.8 m off), no phantom ones; before: 1 sign, lights 4-11 m off,
+  about 9 phantom lights. Night: both lights (0.7 and 2.3 m), no sign yet. The finder is weak on this drive's drawn signs.
+- Not tried on a real iPhone yet.

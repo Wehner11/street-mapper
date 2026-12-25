@@ -561,8 +561,8 @@ function baseNow(){
 function toWorld(gp, base){ const s=Math.sin(base.hd), c=Math.cos(base.hd); return {e: base.e + gp.fwd*s + gp.right*c, n: base.n + gp.fwd*c - gp.right*s}; }
 // Live, a box around a sign is drawn where the sign is now, not where it was in the AI's photo: anchor() remembers its
 // place in the world, boxNow() looks at that place from where the car is at this moment (null once it is passed).
-// the line of sight to something seen in a photo (world.js crosses these to find where it stands). rough: how far off its distance guess may be, as a share
-const sightLine = (gp, base, pose, cam, wpx, rough, blur=1) => ({e: base.e, n: base.n, az: base.hd + Math.atan2(gp.right, gp.fwd), d: gp.dist, sd: Math.max(1.5, gp.dist*rough), sb: (0.2 + gp.dist*0.008)*blur, aw: wpx ? wpx/cam.f : 0, te: (gp.up - pose.h)/gp.dist, ch: pose.h, sz: wpx});
+// one look at a sign or signal, for things.js: from where, in which direction, how big
+const lookAt = (x, y, w, h, o, base, pose, cam) => { const cx = x + w/2, cy = y + h/2, g = V.atDistance(cx, cy, 1, cam, pose), px = o === 'tlight' ? Math.max(w, h) : w; return THINGS.look({e: base.e, n: base.n, ch: pose.h, az: base.hd + Math.atan2(g.right, g.fwd), te: g.up - pose.h, aw: px/cam.f*Math.cos(Math.atan((cx - cam.vw/2)/cam.f)), px}); };
 const anchor = (gp, base, cam, w, h) => gp.up == null ? null : {...toWorld(gp, base), up: gp.up, w: w*gp.dist/cam.f, h: h*gp.dist/cam.f};
 function boxNow(at, base, cam, pose){
   const de = at.e - base.e, dn = at.n - base.n, s = Math.sin(base.hd), c = Math.cos(base.hd), fwd = de*s + dn*c, right = de*c - dn*s; if (fwd < 2) return null;
@@ -605,7 +605,7 @@ async function loop(){
     const laneP = (S.source==='video' && V.laneAIok && !V.egoOk && set.mode!=='walk') ? V.runLaneAI(video, cam, pose).catch(e => { console.warn(e); return null; }) : null;
     const egoP = (S.source==='video' && V.egoOk && set.mode!=='walk') ? V.runEgo(video, cam, pose).catch(e => { console.warn(e); return null; }) : null;
     const opP = (S.source==='video' && V.opOk && set.mode==='car') ? V.runOp(video, cam, pose).catch(e => { console.warn(e); return null; }) : null;
-    const slP = (S.source==='video' && V.slOk) ? V.runSL(video, cam, pose).catch(e => { console.warn(e); return null; }) : null;
+    V.slWide = set.mode==='walk'; const slP = (S.source==='video' && V.slOk) ? V.runSL(video, cam, pose).catch(e => { console.warn(e); return null; }) : null;
     const r = await V.segment(pic, set.mode==='walk', cutV, set.mode==='walk'); r.t = tPic;
     if (laneP) await laneP;
     if (egoP) await egoP;
@@ -773,7 +773,7 @@ function laneStep(){
     S.laneDots = dots; S.lanes = lanes; S.lanePose = {cam, pose};
     // night signals: assume the usual ~5.5 m lamp height to place them (their size in the picture is all glow)
     S.lamps = [];
-    for (const L of (V.lampDots || [])){
+    for (const L of (V.slOk ? [] : V.lampDots || [])){
       if (V.inGlare(L.u, L.v, cam)) continue;
       if (V.isFrozen(L.u-6, L.v-6, L.u+6, L.v+6, cam)) continue;
       const hv = V.horizonV(cam, pose), ang = Math.atan((hv - L.v)/cam.f);
@@ -782,8 +782,8 @@ function laneStep(){
       const gp = V.atDistance(L.u, L.v, dist, cam, pose);
       S.lamps.push({...L, dist});
       if (S.fix || S.source==='video'){ const wp = toWorld(gp, base);
-        const ob = W.sight('tlight', wp.e, wp.n, 0, 0, false, base.hd+Math.PI, 0.4, null, 0, {r: Math.max(3, dist*0.15), info: {orient:'vertical', heads:3, lit:L.col, mount: Math.abs(gp.right) < 7 ? 'mast arm' : 'pole', arm: Math.max(3, Math.min(12, 7 - gp.right)), up: 5.5, px: 1}});
-        if (ob){ ob.lit = L.col; ob.litT = Date.now(); ob.up = ob.up || 5.5; } } }
+        const look = lookAt(L.u - 6, L.v - 6, 12, 12, 'tlight', base, pose, cam); look.sa = 1.5; const ob = W.sightAll([{o: 'tlight', look, hd: base.hd + Math.PI, px: 12, info: {orient:'vertical', heads:3, lit:L.col, px: 1}}], 'n' + S.frames + ':' + S.lamps.length, {e: base.e, n: base.n, ch: pose.h})[0];
+        if (ob){ ob.lit = L.col; ob.litT = Date.now(); } } }
   } else { S.laneDots = []; S.lanes = []; }
 }
 
@@ -914,11 +914,11 @@ function integrate(pic, r, cam, pose, base, canMap){
     }
     if (canMap){
       const fast = set.mode!=='walk' ? Math.min(3, Math.max(1, (S.speed||0)/8)) : 1;   // at speed, each thing is seen only a couple of times
-      // the trained sign finder is far better at signs and signals: once it runs, the scene AI only confirms what it found
-      if (extra && /sign|tlight/.test(b.o)){ extra.ray = sightLine(gp, base, pose, cam, 0, 0.35, 2.5); extra.shot = 'm' + r.t; extra.only = V.slOk; }
-      const wp = toWorld(gp, base), ob = W.sight(b.o, wp.e, wp.n, w, h, false, hd, wN*fast, img, wpx, extra);
-      if (ob && signBox){ if (!ob.cat) ob.cat = signBox.cat;
-        SR.offer(ob, pic, signBox.x, signBox.y, signBox.w, signBox.h, signRead); }
+      // the trained sign finder is far better at signs and signals: once it runs, the scene AI's coarse patches are not needed
+      const wp = toWorld(gp, base), thing = /sign|tlight/.test(b.o); let ob = null;
+      if (!thing) ob = W.sight(b.o, wp.e, wp.n, w, h, false, hd, wN*fast, img, wpx, extra);
+      else if (!V.slOk){ const look = lookAt(b.x0*sx, b.y0*sy, wpx, (b.y1-b.y0+1)*sy, b.o, base, pose, cam); look.sa = 0.5; ob = W.sightAll([{o: b.o, look, hd, px: wpx, cat: signBox && signBox.cat, label: extra && extra.label, info: extra && extra.info, snap: img ? () => img : null}], 'm' + r.t + ':' + b.x0 + ',' + b.y0, {e: base.e, n: base.n, ch: pose.h})[0]; }
+      if (ob && signBox) SR.offer(ob, pic, signBox.x, signBox.y, signBox.w, signBox.h, signRead);
       if (ob && b.o==='tlight'){ if (extra.info?.lit){ ob.lit = extra.info.lit; ob.litT = Date.now(); } }
       // vertical point columns for the point cloud
       const col = rgb((V.CLASSES[{tree:8,shrub:8,box:5,house:2,pole:5,light:5,sign:7,fence:4,tlight:6}[b.o]] || {col:[200,200,200]}).col);
@@ -935,54 +935,46 @@ function integrate(pic, r, cam, pose, base, canMap){
   if (pts.length) M3.addPoints(pts);
   return marks;
 }
-// Signs and traffic lights boxed by the sign/light finder. Same checks as the scene AI's sign and signal blobs
-// (not in the car, not on the dash, standing up off the road), then sighted, photographed and read.
+// Signs and traffic lights boxed by the sign/light finder. What cannot be one is dropped (in the car, on the dash, down on
+// the road); the rest goes to the map all at once (W.sightAll), and is photographed and read.
 function integrateSL(pic, dets, cam, pose, base, canMap){
-  const marks = [], night = base.night ?? V.night.on, hv = V.horizonV(cam, pose);
+  const marks = [], night = base.night ?? V.night.on, hv = V.horizonV(cam, pose), L = [], tiles = V.slTiles(cam, pose);
   for (const b of dets){
-    const cx = b.x + b.w/2, cy = b.y + b.h/2; let gp, w, hd = base.hd + Math.PI, img = null, extra, label, signBox = null;
-    if (b.w < 4 || b.h < 4) continue;
+    const cx = b.x + b.w/2, cy = b.y + b.h/2; if (b.w < 4 || b.h < 4) continue;
     if (V.pillars && V.pillars[Math.max(0, Math.min(63, Math.floor(cx/cam.vw*64)))]) continue;          // behind a windshield pillar
     if (V.isFrozen(b.x, b.y, b.x+b.w, b.y+b.h, cam)) continue;                                    // stays put while driving: in the car
     if (set.mode!=='walk' && b.y + b.h > V.dashAt(cx, cam) - 0.04*cam.vh) continue;                 // on the dash edge
+    const look = lookAt(b.x, b.y, b.w, b.h, b.o, base, pose, cam), it = {b, o: b.o, look, hd: base.hd + Math.PI, px: b.w, snap: () => V.snap(pic, b.x, b.y, b.w, b.h)};
     if (b.o === 'sign'){
-      if (b.s < (night ? 0.4 : 0.33)) continue;
+      if (b.s < (night ? 0.28 : 0.2) || dets.some(q => q.o === 'tlight' && q.s > b.s*0.8 && Math.max(0, Math.min(q.x+q.w, b.x+b.w) - Math.max(q.x, b.x))*Math.max(0, Math.min(q.y+q.h, b.y+b.h) - Math.max(q.y, b.y)) > 0.5*Math.min(q.w*q.h, b.w*b.h))) continue;   // a signal head is not a sign
+      it.ev = b.s >= (night ? 0.4 : 0.33) ? 1 : 0.4;   // several weak looks that agree on one spot are as good as a clear one
       const P = V.patch(pic, b.x, b.y, b.w, b.h);
       if (P.lum < (night ? 28 : 40)) continue;
       if (night && P.red > 0.3 && P.white < 0.06) continue;                                         // glowing red, no letters: a tail light
-      const K = V.signKind(P), d = cam.f*K.w/b.w; if (d < 3 || d > (night ? Math.min(K.max, 60) : K.max)) continue;
+      const K = V.signKind(P), d = cam.f*K.w/b.w; if (d < 2.5) continue;
       if (d < 8 && cy > hv + 0.04*cam.vh) continue;                                                  // close and low: in the car
-      gp = V.atDistance(cx, cy, d, cam, pose); if (gp.up < 0.8) continue;                           // signs stand up off the road
-      if (b.w >= 20) img = V.snap(pic, b.x, b.y, b.w, b.h);
-      label = K.label; extra = {r: Math.max(2, d*0.15), label}; w = K.w;
-      signBox = {cat: K.kind, up: gp.up};
+      if (pose.h + look.te*d < 0.7 - d*0.012) continue;                                              // signs stand up off the road
+      it.cat = K.kind; it.label = K.label; it.d = d;
     } else {
-      if (b.s < 0.35) continue;
-      if (cy > hv - 0.01*cam.vh) continue;                                                           // signals hang above the horizon
-      // distance: signal heads hang ~5.5 m up, so the angle above the horizon gives it steadily; the box size
-      // (night glow makes it look bigger, so nearer) only counts when the light is near the horizon
-      const ang = Math.atan((hv - cy)/cam.f), dS = cam.f*0.35/Math.max(4, Math.min(b.w, b.h));
-      const dH = ang > 0.025 ? (5.5 - pose.h)/Math.tan(ang) : null, d = dH ? Math.min(dH, 85) : dS; if (d < 4 || d > 85) continue;
-      gp = V.atDistance(cx, cy, d, cam, pose); if (gp.up < 2.5) continue;
-      const tl = V.lightInfo(pic, b.x, b.y, b.w, b.h, gp);
+      if (b.s < 0.35 || cy > hv - 0.01*cam.vh) continue;                                             // signals hang above the horizon
+      const long = Math.max(b.w, b.h), d = cam.f*1.05/long; if (pose.h + look.te*d < 2.3) continue;
+      const tl = V.lightInfo(pic, b.x, b.y, b.w, b.h, null);
       // the lamp's colour isn't mapped, but a working signal always shows one lit lamp; streetlight heads
       // (flat, white or sodium-orange) and lit windows don't. By day a signal has its dark housing.
-      const signalLit = tl.lit === 'red' || tl.lit === 'green' || tl.lit === 'yellow';
-      if (night ? !signalLit : !(tl.housing || signalLit)) continue;
-      if (b.w > 2.6*b.h && tl.lit !== 'red' && tl.lit !== 'green') continue;
-      if (b.w >= 20) img = V.snap(pic, b.x, b.y, b.w, b.h);
-      w = 0.35; label = 'Traffic light'; extra = {r: Math.max(2, d*0.12), info: tl};
+      const lit = tl.lit === 'red' || tl.lit === 'green' || tl.lit === 'yellow';
+      if (long >= 16 && (night ? !lit : !(tl.housing || lit)) || b.w > 2.6*b.h && tl.lit !== 'red' && tl.lit !== 'green') it.veto = true;
+      it.info = tl; it.label = 'Traffic light'; it.d = d;
     }
-    if (canMap){
-      const fast = set.mode!=='walk' ? Math.min(3, Math.max(1, (base.v ?? S.speed ?? 0)/8)) : 1, wp = toWorld(gp, base);
-      extra.ray = sightLine(gp, base, pose, cam, b.w, b.o === 'tlight' ? 0.25 : 0.35); extra.shot = 's' + (base.t || 0);
-      const ob = W.sight(b.o, wp.e, wp.n, w, 0, false, hd, (night ? 0.45 : 1)*fast*Math.min(1.5, b.s*2), img, Math.round(b.w), extra);
-      if (ob && signBox){ if (!ob.cat) ob.cat = signBox.cat; ob.byModel = true;
-        SR.offer(ob, pic, b.x, b.y, b.w, b.h, signRead); }
-      if (ob && b.o === 'tlight') ob.byModel = true;
-    }
-    marks.push({u: cx, v: b.y + b.h, x0: b.x, y0: b.y, x1: b.x+b.w, y1: b.y+b.h, text: `${label} · ${gp.dist.toFixed(1)} m`, o: b.o, at: anchor(gp, base, cam, b.w, b.h)});
+    L.push(it);
   }
+  // what this photo should have shown: in the finder's view, big enough, not behind a car (known only for a fresh photo)
+  const fresh = performance.now() - (base.t || 0) < 1500 && S.seg, seen = !fresh ? null : (ob, p) => { if (p.d < 7 || p.d > 75) return 0; const a = p.az - base.hd, q = V.project(Math.cos(a)*p.d, Math.sin(a)*p.d, cam, pose, ob.up), w = cam.f*ob.w/p.d; if (!q || w < (ob.o === 'tlight' ? 8 : 15)) return 0;
+    const m = w*0.8 + cam.vw*0.02; if (!tiles.some(t => q.u > t.x + m && q.u < t.x + t.w - m && q.v > t.y + m && q.v < t.y + t.h - m)) return 0; const c = V.CLASSES[S.seg.lab[V.cell(S.seg, cam, q.u, q.v)]]; return c && c.kind === 'veh' ? 0 : w < 22 ? 0.5 : 1; };
+  const obs = canMap ? W.sightAll(L, 's' + Math.round(base.t || 0), {e: base.e, n: base.n, ch: pose.h}, seen) : [];
+  L.forEach((it, i) => { const b = it.b, ob = obs[i]; if (it.veto) return; let d = it.d, at;
+    if (ob){ ob.byModel = true; if (b.o === 'sign') SR.offer(ob, pic, b.x, b.y, b.w, b.h, signRead); d = Math.hypot(ob.e - base.e, ob.n - base.n); at = {e: ob.e, n: ob.n, up: ob.up, w: b.w*d/cam.f, h: b.h*d/cam.f}; }
+    else at = anchor(V.atDistance(b.x + b.w/2, b.y + b.h/2, d, cam, pose), base, cam, b.w, b.h);
+    marks.push({u: b.x + b.w/2, v: b.y + b.h, x0: b.x, y0: b.y, x1: b.x+b.w, y1: b.y+b.h, text: `${ob && ob.label || it.label} · ${d.toFixed(0)} m`, o: b.o, at}); });
   return marks;
 }
 function integrateDet(pic, dets, cam, pose, base, canMap){
@@ -1016,8 +1008,9 @@ function integrateDet(pic, dets, cam, pose, base, canMap){
     } else {
       const img = (spec.o==='stop'||spec.o==='tlight') && w>=26 ? V.snap(pic, x, y, w, h) : null;
       const tl = spec.o==='tlight' ? V.lightInfo(pic, x, y, w, h, gp) : null;
-      if (tl && !V.night.on && !tl.housing) continue;
-      const ob = W.sight(spec.o, wp.e, wp.n, 0, 0, false, base.hd+Math.PI, V.night.on?0.6:1, img, w, {...(tl ? {info: tl, r: Math.max(2, gp.dist*0.12)} : {}), ...(gp.up != null && /stop|tlight/.test(spec.o) ? {ray: sightLine(gp, base, pose, cam, w, 0.25), shot: 'd' + (base.t || 0), only: spec.o === 'tlight' && V.slOk} : {})});
+      if (tl && (V.slOk || !V.night.on && !tl.housing)) continue;
+      const ob = /stop|tlight/.test(spec.o) ? W.sightAll([{o: spec.o, look: lookAt(x, y, w, h, spec.o, base, pose, cam), hd: base.hd + Math.PI, px: w, cat: spec.o === 'stop' ? 'regulatory' : null, label: spec.o === 'stop' ? 'Stop' : null, info: tl, snap: img ? () => img : null}], 'd' + (base.t || 0) + ':' + Math.round(x), {e: base.e, n: base.n, ch: pose.h})[0]
+        : W.sight(spec.o, wp.e, wp.n, 0, 0, false, base.hd+Math.PI, V.night.on?0.6:1, img, w, {});
       if (ob && spec.o==='stop') SR.offer(ob, pic, x, y, w, h, signRead);
       if (tl){ const o2 = out[out.length-1]; o2.text = 'Traffic light · ' + [tl.lit, tl.heads>1 ? tl.heads+' lamps '+tl.orient : null, tl.mount].filter(Boolean).join(' · ') + ` · ${gp.dist.toFixed(0)} m`; o2.lit = tl.lit; }
       if (ob && tl){ ob.lit = tl.lit; ob.litT = Date.now(); }

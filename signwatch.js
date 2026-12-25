@@ -35,7 +35,7 @@ const SignWatch = (() => {
   function tick(n){
     if (n !== run || !S.running || S.source !== 'live') return; setTimeout(() => tick(n), 80);
     if (app.video.readyState < 2 || Engine.skipSigns) return;
-    const now = performance.now(), b = app.baseNow(), idle = !busy && V.slOk;
+    const now = performance.now(), b = app.baseNow(), idle = !busy && V.slOk; V.slWide = mode() === 'walk';
     if (due(b, now)){ last = {...b, t: now}; P.stats.taken++;
       const j = {cam: app.camModel(), pose: app.poseNow(), base: {...b, t: now, v: S.speed||0, night: V.night.on}, map: !!S.fix, pic: app.freeze('signs' + (idle ? '' : 'Later'))};
       if (idle) look(j, true); else if (S.fix) keep(j); }
