@@ -584,6 +584,8 @@ function infer(R, M, stats, ctx, from = -1e9, to = 1e9){
   // (ty: the kind of line at a point; a piece may have several)
   const mixed = X => { let t = null; for (const p of X.st.values()) if (t == null) t = p.ty; else if (t !== p.ty) return true; return false; };
   const alike = (A, B) => { if (mixed(A) || mixed(B) || A.st.get(A.s1).ty === B.st.get(B.s0).ty) return; const n = X => { let k = 0; for (const p of X.st.values()) if (!p.inf) k += (p.r ?? 3) < 6 ? 1 : 0.25; return k; }, a = n(A), b = n(B), [S, L] = a < b ? [A, B] : [B, A]; if (Math.min(a, b) > 12 || Math.max(a, b) < 3*Math.min(a, b)) return; const ty = (L === A ? A.st.get(A.s1) : B.st.get(B.s0)).ty; S.dashed = L.dashed; for (const [s, p] of S.st){ p.ty = ty; p.paint = ty === 'd' ? stylized(s) : 1; } };
+  // how the road swings away from the way driven, from a to b (metres along it): where nothing shows it, evenly from what is known before to what is known after
+  const way = (a, b) => { const n = b - a, W = new Float64Array(n + 1); if (!ctx.road) return W; let k0 = -1; for (let i=0;i<=n;i++){ const c = ctx.road.at(a + i); if (c == null) continue; if (k0 < 0) for (let j=0;j<i;j++) W[j] = c; else for (let j=k0+1;j<i;j++) W[j] = W[k0] + (c - W[k0])*(j - k0)/(i - k0); W[i] = c; k0 = i; } if (k0 >= 0) for (let j=k0+1;j<=n;j++) W[j] = W[k0]; return W; };
   const joinAll = () => { let joined = true;
   while (joined){ joined = false; M.sort((a,b) => a.s0 - b.s0);
     outer: for (const A of M){ for (const B of M){ if (A === B || B.s0 <= A.s1 || B.s0 - A.s1 > (A.curb || !ctx.road ? 80 : 160) || A.yellow !== B.yellow || !!A.curb !== !!B.curb || A.bare1 || B.bare0) continue;
@@ -593,8 +595,12 @@ function infer(R, M, stats, ctx, from = -1e9, to = 1e9){
           for (const [s, p] of B.st) A.st.set(s, p); A.s1 = B.s1; A.o1 = B.o1; A.bare1 = B.bare1; A.ev += B.ev; M.splice(M.indexOf(B), 1); stats.joined++; joined = true; break outer; } }
       if (gap > 80) continue;
       if (A.curb){   // the road's edge: joined where it was only out of view, never across a side street or driveway that was seen to be open
-        if (Math.abs(dA - dB) > 0.5 + gap*0.012) continue; let open = 0; for (let s = A.s1+1; s < B.s0; s++){ const u = (s - A.s1)/gap, q = refPoint(R, s, dA + (dB - dA)*u); if (isOpen(ctx.openings, q.e, q.n)) open++; } if (open >= 3) continue;
-        for (let s = A.s1+1; s < B.s0; s++){ const u = (s - A.s1)/gap; A.st.set(s, {d: dA + (dB - dA)*(3*u*u - 2*u*u*u), paint: 1, inf: gap > 7, ty: 's'}); }
+        // (the lines and the other curb show how the road swings in between, as the car drove through it now more to the left, now more to the right)
+        const W = way(A.s1, B.s0), oA = dA - W[0], oB = dB - W[gap], via = s => { const u = (s - A.s1)/gap; return W[s - A.s1] + oA + (oB - oA)*(3*u*u - 2*u*u*u); };
+        if (Math.abs(oA - oB) > 0.5 + gap*0.012) continue; let open = 0; for (let s = A.s1+1; s < B.s0; s++){ const q = refPoint(R, s, via(s)); if (isOpen(ctx.openings, q.e, q.n)) open++; } if (open >= 3) continue;
+        // where another piece of this curb lies in the gap, that is where the curb is
+        if (M.some(C => { if (C === A || C === B || !C.curb) return false; let k = 0; for (let s = Math.max(A.s1+1, C.s0); s < Math.min(B.s0, C.s1+1); s++){ const d = dAt(C, s); if (d != null && Math.abs(d - via(s)) < 2) k++; } return k >= 5; })) continue;
+        for (let s = A.s1+1; s < B.s0; s++) A.st.set(s, {d: via(s), paint: 1, inf: gap > 7, ty: 's'});
         for (const [s, p] of B.st) A.st.set(s, p); A.soft = A.soft && B.soft; A.s1 = B.s1; A.bare1 = B.bare1; A.ev += B.ev; M.splice(M.indexOf(B), 1); stats.joined++; joined = true; break outer; }
       if (Math.abs(dA + mA*gap - dB) > 0.45 + gap*0.012 || Math.abs(mA - mB) > 0.05) continue; const tA1 = A.st.get(A.s1).ty, tB1 = B.st.get(B.s0).ty;
       for (let s = A.s1+1; s < B.s0; s++){ const u = (s - A.s1)/gap, h00 = 2*u*u*u - 3*u*u + 1, h10 = u*u*u - 2*u*u + u, h01 = -2*u*u*u + 3*u*u, h11 = u*u*u - u*u;
@@ -827,19 +833,19 @@ async function findMarks(R, M, from, to){   // from, to: the stretch of the way 
     if (any < 2000) continue;
     if (S.strips) S.strips.push({W: Wd, H: Hn, res, d0: -DH, s0: sA, px: px.slice().buffer, L: lineFns.map(f => Array.from({length: Hn}, (_, y) => { const d = f(sA + y*res); return d == null ? null : +d.toFixed(2); }))});   // (for the tests)
     const r = Marks.find(px, Wd, Hn, res, {d0: -DH, s0: sA, lines: lineFns});
-    for (const k of r.marks){
+    for (const k of [...r.marks, ...r.maybe]){
       if (k.s < sA + (sA > s0 ? OV/2 : -1e9) || k.s > sA + CH - OV/2 || k.s < from || k.s >= to) continue;   // each overlap belongs to one piece
       // US road arrows are white and sit in the middle of a lane: a yellow one, or one lying on a lane line, is the line's own paint
       if (k.kind === 'arrow' && (k.yellow || lineFns.some(f => { const d = f(k.s); return d != null && Math.abs(d - k.d) < 0.7; }))) continue;
       const place = k => { const c = refPoint(R, k.s, k.d), a = refPoint(R, k.s - 1, k.d), b = refPoint(R, k.s + 1, k.d); return {kind: k.kind, sub: k.sub || null, e: +c.e.toFixed(2), n: +c.n.toFixed(2), hd: +Math.atan2(b.e - a.e, b.n - a.n).toFixed(3), ls: k.ls, ld: k.ld, yellow: k.yellow, s: +k.s.toFixed(1), d: +k.d.toFixed(2)}; }, mk = place(k);
       if (k.read) mk.crop = Marks.crop(px, Wd, Hn, k.box, res);
-      if (k.kind === 'arrow') sure.push(k); else if (k.like && !k.yellow) maybe.push({mk, k: k.like, as: place(k.like)});
-      out.push(mk); }
+      if (k.kind === 'arrow') sure.push(k); else if (k.like && !k.yellow) maybe.push({mk, like: k.like.map(q => ({...q, as: place(q)})), lone: !k.kind});
+      if (k.kind) out.push(mk); }
     await sleep0();
   }
   // Arrows repeat along a lane. What only looks a good deal like one (blurred, half hidden) is one if the same arrow lies for certain in the same lane, no more than 170 m before or after it
   const beside = (a, b) => { const D = []; for (const f of lineFns){ const p = f(a.s), q = f(b.s); if (p != null && q != null) D.push((a.d - p) - (b.d - q)); } return D.length ? Math.abs(median(D)) : 99; };
-  for (const m of maybe) if (sure.some(a => a.sub === m.k.sub && Math.abs(a.s - m.k.s) < 170 && beside(a, m.k) < 0.9)){ delete m.mk.crop; Object.assign(m.mk, m.as); }
+  for (const m of maybe){ const k = m.like.find(k => sure.some(a => a.sub === k.sub && Math.abs(a.s - k.s) < 170 && beside(a, k) < 0.9)); if (!k) continue; delete m.mk.crop; Object.assign(m.mk, k.as); if (m.lone) out.push(m.mk); }
   return out;
 }
 

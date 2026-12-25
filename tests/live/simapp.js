@@ -11,12 +11,13 @@ function cutFn(name){ const m = new RegExp('(^|\\n)(async )?function ' + name + 
 function cutLine(start){ const i = src.indexOf('\n' + start); if (i < 0) throw new Error('no line ' + start); return src.slice(i + 1, src.indexOf('\n', i + 1)); }
 function app(ctx){ // ctx: S, set, NAV, CALIB, ROAD, CURBS, V, W, Post, video, localStorage, performance, SHOT stuff
   const names = ['leanNote', 'poseNow', 'aimLook', 'rawPose', 'shotT', 'laneHorizon', 'levelLook', 'curbLook', 'roadStep', 'loadMount', 'saveMount', 'camModel', 'travelHeading', 'predict', 'camHeading'].filter(n => { try { cutFn(n); return true; } catch(e){ return false; } });
-  const code = `"use strict"; const {S, set, NAV, CALIB, ROAD, CURBS, V, W, Post, video, localStorage, performance, VideoFrame, D2R, yaw, angDiff, vidSpeed, mode} = ctx; const LANE_W = CALIB.LANE_W;
+  const code = `"use strict"; const {S, set, NAV, CALIB, ROAD, CURBS, PLANE, V, W, Post, video, localStorage, performance, VideoFrame, D2R, yaw, angDiff, vidSpeed, mode} = ctx; const LANE_W = CALIB.LANE_W;
     const driving = () => S.source==='live' && set.mode!=='walk' && NAV.ok(); const median = a => { const s = [...a].sort((x,y)=>x-y); return s[s.length>>1]; };
     ${/\nconst SHOT = /.test(src) ? cutLine('const SHOT = ') : 'const SHOT = null;'}
     ${(() => { try { return cutLine('const rawAim = '); } catch(e){ return ''; } })()}
     ${(() => { try { return cutLine('const aimedPose = '); } catch(e){ return ''; } })()}
     ${(() => { try { return cutLine('const askew = '); } catch(e){ return ''; } })()}
+    ${(() => { try { return cutLine('const heldNow = '); } catch(e){ return ''; } })()}
     ${names.map(cutFn).join('\n')}
     return {${names.join(', ')}, SHOT${/const rawAim = /.test(src) ? ', rawAim, aimedPose, unaimed' : ''}};`;
   return new Function('ctx', code)(ctx); }
