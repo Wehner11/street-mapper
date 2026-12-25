@@ -107,13 +107,14 @@ const TRACK = (() => {
   };
   ROADS[T.name](); { const A = T.A; T.dur = A.reduce((a, b) => a + b[0], 0); }
   const A = T.A, V0 = T.V0, sv = t => { let v = V0, s = 6; for (const [d, a] of A){ const u = Math.min(d, Math.max(0, t)); s += v*u + a*u*u/2; v += a*u; t -= u; if (t <= 0) return [s, Math.max(0, v), a]; } return [s, v, 0]; };
-  T.sv = sv; const PAGE = typeof process === 'undefined', over = s => { let g = 0; for (let k=-2;k<=2;k++){ const u = s + k, a = T.at(u - 0.5, T.laneX(u - 0.5)), b = T.at(u + 0.5, T.laneX(u + 0.5)); g += Math.hypot(b[0] - a[0], b[1] - a[1])/5; } return g; };
+  T.sv = sv; const OV = new Map(), ov = k => { let g = OV.get(k); if (g == null){ g = 0; for (let i=-2;i<=2;i++){ const u = k/2 + i, a = T.at(u - 0.5, T.laneX(u - 0.5)), b = T.at(u + 0.5, T.laneX(u + 0.5)); g += Math.hypot(b[0] - a[0], b[1] - a[1])/5; } OV.set(k, g); } return g; }, over = s => { const u = s*2, k = Math.floor(u); return ov(k)*(1 - u + k) + ov(k + 1)*(u - k); };
   T.car = t => { const [s, v, a] = sv(t), as = (v - sv(Math.max(0, t - 0.6))[1])/0.6, x = T.laneX(s), dx = T.laneX(s + 0.5) - T.laneX(s - 0.5), r = T.road(s), p = T.at(s, x);
     // over ground: beside the middle of a bend the way is longer or shorter than the road's own metres (and where a bend begins, that is felt as speeding up)
-    const g = PAGE ? 1 : over(s), dg = PAGE ? 0 : (over(s + 2) - over(s - 2))/4;
+    const g = over(s), dg = (over(s + 2) - over(s - 2))/4;
     return {s, x, v: v*g, a: a*g + v*v*dg, e: p[0], n: p[1], z: T.z(s), grade: T.grade(s), h: r.h + Math.atan(dx), pitch: (0.25*Math.sin(t*9.1) + 0.18*Math.sin(t*14.3 + 1))*D*Math.min(1, v/6) + as*0.25*D}; };
   // the phone in its mount: height, tilt down, turned a little to the right
-  T.cam = {h: 1.32, down: 4*D, aim: 2*D, roll: 1*D, w: 1080, hpx: 1920, f: 1478};
+  // (..._uw: the iPhone's wide second back camera, 13 mm, upright: 34 degrees to each side instead of 20. ..._side: the main camera with the phone turned on its side: 33 degrees)
+  T.cam = {h: 1.32, down: 4*D, aim: 2*D, roll: 1*D, w: 1080, hpx: 1920, f: 1478, ...(/_uw$/.test(ASKED || '') ? {f: 805} : /_side$/.test(ASKED || '') ? {w: 1920, hpx: 1080} : {})};
   T.pose = t => { const c = T.car(t); return {...c, hd: c.h + T.cam.aim, down: T.cam.down - c.pitch - Math.atan(c.grade)}; };
   T.rate = t => wrap(T.pose(t + 0.02).hd - T.pose(t - 0.02).hd)/0.04;
   T.dip = t => (T.pose(t + 0.004).down - T.pose(t - 0.004).down)/0.008;

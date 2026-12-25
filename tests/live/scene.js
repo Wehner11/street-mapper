@@ -122,7 +122,7 @@ const SCENE = (night => {
       for (const [l, x] of head){ const c = Math.cos(p.h), s = Math.sin(p.h); l.position.set(p.e + s*1.6 + c*x, p.z + 0.7, -(p.n + c*1.6 - s*x)); l.target.position.set(p.e + s*32 + c*x, p.z + p.grade*32 - 0.2, -(p.n + c*32 - s*x)); l.target.updateMatrixWorld(); }
       R.render(S, cam); };
   return {ready: Promise.all(waits), draw(t){ const N = night ? 5 : 2, open = night ? 0.028 : 0.006;   // the shutter is open longer at night: the picture smears
-      for (let i=0;i<N;i++){ shot(t + open*i/(N-1)); dg.globalAlpha = 1/(i+1); dg.drawImage(R.domElement, 0, 0); } dg.globalAlpha = 1; const y = T.cam.hpx*0.86; const gr = dg.createLinearGradient(0, y, 0, y + 60); gr.addColorStop(0, '#22252a'); gr.addColorStop(1, '#101215'); dg.fillStyle = gr; dg.beginPath(); dg.moveTo(0, y + 26); dg.quadraticCurveTo(T.cam.w/2, y - 22, T.cam.w, y + 30); dg.lineTo(T.cam.w, T.cam.hpx); dg.lineTo(0, T.cam.hpx); dg.fill();
+      for (let i=0;i<N;i++){ shot(t + open*i/(N-1)); dg.globalAlpha = 1/(i+1); dg.drawImage(R.domElement, 0, 0); } dg.globalAlpha = 1; const y = T.cam.hpx/2 + T.cam.f*0.4682; const gr = dg.createLinearGradient(0, y, 0, y + 60); gr.addColorStop(0, '#22252a'); gr.addColorStop(1, '#101215'); dg.fillStyle = gr; dg.beginPath(); dg.moveTo(0, y + 26); dg.quadraticCurveTo(T.cam.w/2, y - 22, T.cam.w, y + 30); dg.lineTo(T.cam.w, T.cam.hpx); dg.lineTo(0, T.cam.hpx); dg.fill();
       const im = dg.getImageData(0, 0, T.cam.w, T.cam.hpx), d = im.data, am = night ? 14 : 7; for (let i=0;i<d.length;i+=4){ const k = (Math.random() - 0.5)*am; d[i] += k; d[i+1] += k; d[i+2] += k; } dg.putImageData(im, 0, 0);
       return dash.toDataURL('image/jpeg', 0.85); }};
 })(/night/.test(new URLSearchParams(location.search).get('drive') || ''));

@@ -18,9 +18,9 @@
   const begin = () => { if (L.t0 == null){ L.t0 = performance.now() + (+q.get('still') || 0)*1000; } };
   Object.defineProperty(navigator, 'mediaDevices', {configurable: true, value: {getUserMedia: async o => { if (!o.video) throw new Error('no sound'); begin(); return cv.captureStream(30); }, enumerateDevices: async () => [], getSupportedConstraints: () => ({})}});
   let sd = 77; const rnd = () => (sd = (sd*16807) % 2147483647)/2147483647, gs = () => Math.sqrt(-2*Math.log(rnd() + 1e-9))*Math.cos(6.283*rnd());
-  let ge = gs()*1.6, gn = gs()*1.6; L.gps = []; const bias = q.has('exact') ? 0 : 1;
-  const fix = ok => { const t = L.time(), p = T.car(t), when = Date.now(); ge += -ge*0.017 + gs()*0.25; gn += -gn*0.017 + gs()*0.25; const e = p.e + (ge + gs()*0.2)*bias, n = p.n + (gn + gs()*0.2)*bias; L.gps.push([t, e, n]);
-    const c = {latitude: LAT + n/mN, longitude: LON + e/mE, accuracy: 4.7, speed: Math.max(0, p.v + gs()*0.1*bias), heading: p.v > 0.8 ? ((p.h + gs()*(10/Math.max(3, p.v))*T.D*bias)/T.D + 720) % 360 : null, altitude: 1800 + (p.z||0), altitudeAccuracy: 6};
+  L.gps = []; const GP = T.fixes ? null : T.gps(q.get('gps') || 'iphone');   // (as late as a real iPhone's; ?exact: always right, ?gps=sharp: exact speed, wandering place)
+  const fix = ok => { const t = L.time(), p = T.car(t), when = Date.now(), f = q.has('exact') ? {e: p.e, n: p.n, v: p.v, c: p.v > 0.8 ? p.h : null} : GP(t, gs); L.gps.push([t, f.e, f.n]);
+    const c = {latitude: LAT + f.n/mN, longitude: LON + f.e/mE, accuracy: 4.7, speed: f.v, heading: f.c != null ? (f.c/T.D + 720) % 360 : null, altitude: 1800 + (p.z||0), altitudeAccuracy: 6};
     setTimeout(() => ok({coords: c, timestamp: when}), 350 + rnd()*250); };
   // (a real road has its own fixes: each comes a little after its time, like the made-up ones)
   if (T.fixes){ const late = ok => { let i = 0; return setInterval(() => { if (L.t0 == null) return; const t = L.time(); while (i < T.fixes.length && T.fixes[i].t + 0.45 <= t){ const f = T.fixes[i++]; L.gps.push([f.t, f.e, f.n]); ok({coords: {latitude: LAT + f.n/mN, longitude: LON + f.e/mE, accuracy: 4.7, speed: f.v, heading: f.v > 0.8 ? (f.c/T.D + 720) % 360 : null, altitude: 1800, altitudeAccuracy: 6}, timestamp: Date.now() - (t - f.t)*1000}); } }, 50); };

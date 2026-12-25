@@ -91,10 +91,14 @@ P.begin = (source, start, hd, yaw) => {
 };
 P.speed = (fallback) => (P.v != null ? P.v : fallback);
 
+// the way driven between two moments (seconds), as speed, accelerometer and gyroscope tell it: P.path(ms) -> {e, n, hd} (NAV.at)
+const along = (t0, t1) => { const a = P.path ? P.path(t0*1000) : null, b = a && P.path(t1*1000); if (!b) return null; const e = b.e - a.e, n = b.n - a.n; return {e, n, th: Math.atan2(Math.sin(b.hd - a.hd), Math.cos(b.hd - a.hd)), ds: Math.hypot(e, n)*(t1 < t0 ? -1 : 1)}; };
 // Vehicle pose at time t, extrapolated from the last finished frame. Pure: safe to call often.
 P.poseAt = (t, fallbackSpeed) => {
   const p = P.pose; if (!p) return null;
   if (p.t == null) return {e:p.e, n:p.n, hd:p.hd, s:p.s};
+  // with motion sensors the way from the last look to this moment is known (P.path, nav.js): also while braking or turning, and also for a moment before that look
+  const w = p.nav && Math.abs(t - p.t) < 2 ? along(p.t, t) : null; if (w) return {e: p.e + w.e, n: p.n + w.n, hd: p.hd + w.th, s: p.s + w.ds};
   const dt = Math.max(0, Math.min(1, t - p.t)), v = P.speed(fallbackSpeed);
   const hd = p.hd + P.rate.yaw*dt, hm = p.hd + P.rate.yaw*dt/2, ds = v*dt, dl = P.rate.lat*dt;
   return {e: p.e + Math.sin(hm)*ds + Math.cos(p.hd)*dl, n: p.n + Math.cos(hm)*ds - Math.sin(p.hd)*dl, hd, s: p.s + ds};
@@ -179,12 +183,12 @@ P.live = (t, gps, lanes, tNow, tracked) => {
   if (!P.on || !P.pose) return gps;
   const p = P.pose, first = p.t == null || t - p.t > 3 || t < p.t; if (!first && t - p.t < (tracked ? 0.02 : 0.095)) return p;
   const F = {t, lines: usable(lanes, tNow)}, c0 = performance.now(); if (tracked && gps.gyro) P.prev = null;   // the tracker already holds the lines still; gyroscope and speed carry the car
-  if (first){ Object.assign(p, {t, e:gps.e, n:gps.n, hd:gps.hd}); P.prev = F; send(F, 0, 0, 0); return p; }
+  if (first){ Object.assign(p, {t, e:gps.e, n:gps.n, hd:gps.hd, nav: !!gps.gyro}); P.prev = F; send(F, 0, 0, 0); return p; }
   if (gps.v > 1 && P.gpsV.length < 5000) P.gpsV.push(gps.v);
-  const dt = t - p.t, ds = (gps.v||0)*dt, wrap = a => Math.atan2(Math.sin(a), Math.cos(a)), dh = wrap(gps.hd - p.hd);
+  const dt = t - p.t, go = gps.gyro ? along(p.t, t) : null, ds = go ? go.ds : (gps.v||0)*dt, wrap = a => Math.atan2(Math.sin(a), Math.cos(a)), dh = wrap(gps.hd - p.hd); p.nav = !!go;
   const m = step(F, ds, dt, gps.gyro && P.turned ? P.turned(p.t*1000, t*1000) : null), dl = P.rate.lat*dt;
   const hm = p.hd + (gps.gyro ? dh : m.th)/2, sn = Math.sin(hm), cs = Math.cos(hm);
-  p.e += sn*ds + cs*dl; p.n += cs*ds - sn*dl; p.hd = gps.gyro ? gps.hd : p.hd + m.th;
+  p.e += (go ? go.e : sn*ds) + cs*dl; p.n += (go ? go.n : cs*ds) - sn*dl; p.hd = gps.gyro ? gps.hd : p.hd + m.th;
   // pull gently toward the GPS: quickly along the road, where the lines say nothing; slowly across it, where they know better
   const de = gps.e - p.e, dn = gps.n - p.n, al = de*sn + dn*cs, ac = de*cs - dn*sn;
   if (Math.hypot(de, dn) > 25){ p.e = gps.e; p.n = gps.n; p.hd = gps.hd; }   // GPS jumped: follow it
