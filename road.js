@@ -44,7 +44,7 @@ const ROAD = (() => {
     // its lane goes where the lines go. (Its lean cannot be told this way: on a straight road it looks like another lane width.)
     let aim = null, aimSd = 0.12;
     const T = {get s(){ return s; }, get lines(){ return lines; }, get x(){ return X ? X[0] : 0; }, get psi(){ return X ? X[1] : 0; }, get looks(){ return looks; }, get leg(){ return leg; }, get heading(){ return hr + (X ? X[1] : 0); }};
-    T.reset = () => { if (X) hr += X[1]; X = null; P = null; lines = []; looks = 0; lost = 0; leg++; };
+    T.reset = () => { if (X) hr += X[1]; X = null; P = null; lines = []; looks = 0; lost = 0; leg++; for (const M of [RIM.l, RIM.r, edges.l, edges.r]) M.clear(); rimNow = []; };
     function begin(){ N = H; X = new Float64Array(N); P = new Float64Array(N*N); k0 = Math.floor(s/G); P[0] = 0.02**2; P[N+1] = 0.06**2; let v = 0.006**2;   // where it starts is zero by definition
       for (let i=0;i<NK;i++) for (let j=0;j<NK;j++) P[(2+i)*N + 2+j] = v + Math.min(i, j)*0.0022**2; const va = Math.min(0.12, aimSd + 0.01)**2; P[N+1] = 0.035**2 + va; P[IA*N+IA] = va; P[N+IA] = P[IA*N+1] = -va; lines = []; looks = 0; }
     function resize(keep, add){   // keep: which entries stay; add: variances of new entries at the end
@@ -53,7 +53,8 @@ const ROAD = (() => {
     // the bend at distance u ahead of the car, and its share per knot
     const knot = u => { const q = (s + u)/G - k0, i = clamp(Math.floor(q), 0, NK-2); return [i, clamp(q - i, 0, 1)]; };
     // the car drove ds metres and turned dth (radians, right positive; null: not measured), sdTurn: how far off that turn may be
-    T.move = (ds, dth, dt = 0.1, sdTurn = 0) => { if (!X){ s += ds; return; } const n = N; let bend = 0; const w = new Float64Array(NK), m = Math.max(1, Math.ceil(ds/2)); for (let q=0;q<m;q++){ const [i, a] = knot((q + 0.5)*ds/m); w[i] += (1-a)*ds/m; w[i+1] += a*ds/m; } for (let i=0;i<NK;i++) bend += w[i]*X[2+i];
+    let vAvg = null, vT = 0; const rimKind = new Map();   // the usual speed of the last ten seconds or so
+    T.move = (ds, dth, dt = 0.1, sdTurn = 0) => { if (dt > 0 && dt < 5){ const k = 1 - Math.exp(-dt/10); vT += dt; vAvg = vAvg == null ? ds/dt : vAvg + (ds/dt - vAvg)*Math.max(k, dt/Math.max(vT, dt)); } if (!X){ s += ds; return; } const n = N; let bend = 0; const w = new Float64Array(NK), m = Math.max(1, Math.ceil(ds/2)); for (let q=0;q<m;q++){ const [i, a] = knot((q + 0.5)*ds/m); w[i] += (1-a)*ds/m; w[i+1] += a*ds/m; } for (let i=0;i<NK;i++) bend += w[i]*X[2+i];
       const free = dth == null, turn = free ? bend : dth, p0 = X[1], p1 = p0 + turn - bend;
       X[0] += Math.sin((p0 + p1)/2 + X[IA])*ds; X[1] = p1; s += ds; hr += bend;
       // covariance: F = identity but x <- x + ds psi, psi <- psi - w.K
@@ -78,6 +79,7 @@ const ROAD = (() => {
     // One look of the lane model, taken at this very state (move() first). tilt: {pitch, roll, yaw, h}. Returns what it saw.
     T.look = (E, cam, raw, opt = {}) => {
       tLook = opt.t||0; if (X && looks > 3 && s - sLook < 0.15){ for (const L of lines) if (L.now) L.lastT = tLook; return null; }   // standing still: the same picture again teaches nothing new
+      if (E.maps.length >= 7*12800) opt = {...opt, hide: carAt(E)};   // the lane model itself sees the cars, far sharper than the scene AI's mask
       sLook = s; if (aim != null && (!X && aimSd > 0.05 || !(Math.abs(aim) < 0.38))){ aim = null; aimSd = 0.12; if (X) T.reset(); } if (aim == null) aim = raw.yaw || 0; let tilt = T.better(raw); if (X && hUse && Math.abs(tilt.h/hUse - 1) > 0.0005) rescale(tilt.h/hUse); hUse = tilt.h; T.used = tilt;
       const g = lens(cam, tilt), sp = opt.px || 2.2, h = tilt.h, ps = opt.pitchSd || 0.0012, found = points(E), pts = [];
       for (const [u, v, m, ch, col] of found){ const q = g.ground(u, v); if (!q || q[0] < F0 || q[0] > FMAX - 4 || Math.abs(q[1]) > 24) continue; pts.push({f: q[0], r: q[1], u, v, m, ch, col, w: 0, L: null}); }
@@ -110,8 +112,8 @@ const ROAD = (() => {
       if (A){ const n = N + 1, V = inverse(A, n); if (V){ const Q = new Float64Array(N*N); for (let i=0;i<N;i++) for (let j=0;j<N;j++) Q[i*N+j] = V[i*n+j]; P = Q; } }
       { const a0 = aim; settle(); tilt = {...tilt, yaw: aim}; T.used = tilt; if (Math.abs(aim - a0) > 2e-5){ const g2 = lens(cam, tilt); for (const p of pts){ const q = g2.ground(p.u, p.v); if (q){ p.f = q[0]; p.r = q[1]; } } } }
       learn(pts, dp, h, tilt, cam);
-      { const hide = opt.hide, S = shape(), g3 = lens(cam, {...tilt, pitch: tilt.pitch + dp}); for (const L of lines) if (!L.now){ let n = 0, k = 0; for (let f=7; f<=25; f+=3){ const q = g3.picture(f, lineAt(S, L.d, f)[0]); if (!q || q[0] < cam.vw*0.02 || q[0] > cam.vw*0.98 || q[1] > E.crop.y + E.crop.h*0.95) continue; n++; if (hide && (hide(q[0], q[1]) || hide(q[0], q[1] - cam.vh*0.012))) k++; } if (n < 3 || k > n*0.45) L.hidS = s; } }   // not seen because cars stand in front of it, or because it is beside the picture
-      strips(E, cam, tilt, dp, opt.hide); kinds(); ends(E, cam, tilt, dp, raw.pitch - tilt.pitch); T.last = res; return res; };
+      { const hide = opt.hide, S = shape(), g3 = lens(cam, {...tilt, pitch: tilt.pitch + dp}); for (const L of lines) if (!L.now){ let n = 0, k = 0; for (let f=7; f<=25; f+=3){ const q = g3.picture(f, lineAt(S, L.d, f)[0]); if (!q || q[0] < cam.vw*0.02 || q[0] > cam.vw*0.98 || q[1] > E.crop.y + E.crop.h*0.95) continue; n++; if (hide && (hide(q[0], q[1]) || hide(q[0], q[1] - cam.vh*0.012))) k++; } if ((n < 3 || k > n*0.45) && (L.paint === 1 || L.seen >= 20)) L.hidS = s; } }   // not seen because cars stand in front of it, or because it is beside the picture
+      strips(E, cam, tilt, dp, opt.hide); rims(E, cam, tilt, dp); kinds(); sortEdges(); ends(E, cam, tilt, dp, raw.pitch - tilt.pitch); T.last = res; return res; };
 
     // Where is the car across the road, if the way it moved is not known well (a missed look, no gyroscope, a slow phone)?
     // Every place and heading that is possible is tried against the lines already known; the one where the paint falls
@@ -136,7 +138,7 @@ const ROAD = (() => {
     T.metric = true;   // false: the speed is only a guess (a video without GPS), so nothing measured with it may set the height
     T.better = p => { const H = T.metric ? T.height() : null; const q = {...p, yaw: aim == null ? p.yaw : aim}; if (H && H.k >= 10 && H.sd < H.h*0.012 && H.h > 0.6 && H.h < 3.5){ q.h = H.h; q.pitch = p.pitch - H.tilt; } return q; };
     // every distance so far was measured with another height: put them in the new scale
-    function rescale(k){ const m = i => i === 0 || i >= H ? k : i === 1 || i === IA ? 1 : 1/k; for (let i=0;i<N;i++){ X[i] *= m(i); for (let j=0;j<N;j++) P[i*N+j] *= m(i)*m(j); } for (const [i, L] of lines.entries()){ L.d = X[H+i]; if (L.off) L.off *= k; } }
+    function rescale(k){ const m = i => i === 0 || i >= H ? k : i === 1 || i === IA ? 1 : 1/k; for (let i=0;i<N;i++){ X[i] *= m(i); for (let j=0;j<N;j++) P[i*N+j] *= m(i)*m(j); } for (const [i, L] of lines.entries()){ L.d = X[H+i]; if (L.off) L.off *= k; } for (const M of [RIM.l, RIM.r]) for (const q of M.values()){ for (let i=0;i<q.d.length;i++) q.d[i] *= k; if (q.open != null) q.open *= k; for (let i=0;i<q.od.length;i++) q.od[i] *= k; q.m = null; } }
 
     function addLine(d, sd){ const L = {id: nextId++, d, born: looks, seen: 0, n: 0, s0: s, s1: s, bins: new Map(), miss: new Map(), ok: false, own: [0, 0, 0], lastSeen: looks, lastS: s, leg}; const keep = []; for (let i=0;i<N;i++) keep.push(i); lines.push(L); resize(keep, [[sd*sd, d]]); return L; }
     function dropLine(i){ const keep = []; for (let k=0;k<N;k++) if (k !== H + i) keep.push(k); lines.splice(i, 1); resize(keep, []); }
@@ -165,7 +167,49 @@ const ROAD = (() => {
       // two tracks of one line
       for (let i=lines.length-1;i>0;i--) for (let j=0;j<i;j++) if (Math.abs(lines[i].d - lines[j].d) < 0.7){ const a = lines[i].seen > lines[j].seen ? j : i, A = lines[a], B = lines[a === i ? j : i]; for (const [b, c] of A.bins) B.bins.set(b, (B.bins.get(b)||0) + c); B.seen += A.seen; B.ok = B.ok || A.ok; dropLine(a); break; }
     }
-    // ---- where the road ends ----
+    // ---- the road's edge, from the lane model (its maps: 3 = edge of the road, 4 = road, 5 = vehicles) ----
+    // Every metre ahead is walked outwards from the car until the road stops. Where that is, is noted for that metre of road (d again:
+    // metres from the middle), look after look; the middle of all looks counts. A car in the way or the end of the picture says nothing.
+    const RIM = {l: new Map(), r: new Map()}; let rimSeg = 0; T.rim = RIM;
+    const carAt = E => { const M = E.maps, c = E.crop, o = 5*12800; return (u, v) => { const x = Math.floor((u - c.x)/c.w*160), y = Math.floor((v - c.y)/c.h*80); return x >= 0 && y >= 0 && x < 160 && y < 80 && M[o + y*160 + x] > 120; }; };
+    function rims(E, cam, tilt, dp){
+      const M = E.maps; if (M.length < 7*12800 || !lines.some(L => L.ok)) return; const c = E.crop, g = lens(cam, {...tilt, pitch: tilt.pitch + dp}), S = shape(), kx = 160/c.w, ky = 80/c.h, h = tilt.h, sure = shapeSd();
+      const val = (m, x, y) => { x -= 0.5; y -= 0.5; const i = Math.floor(x), j = Math.floor(y); if (i < 0 || j < 0 || i >= 159 || j >= 79) return -1; const a = x - i, b = y - j, o = m*12800 + j*160 + i; return (M[o]*(1-a) + M[o+1]*a)*(1-b) + (M[o+160]*(1-a) + M[o+161]*a)*b; };
+      for (const [side, R] of [[-1, RIM.l], [1, RIM.r]]) for (let u=6; u<=42; u+=1){ if (sure(u) > 0.45) break;
+          const i = Math.min(S.n-2, Math.floor(u)), a = S.h[i]; let open = null, out = 0, at = null, blind = false, best = 0, bd = 0; const E1 = [];
+          for (let k=0;k<=190;k++){ const d = X[0] + side*k*0.1, q = g.picture(S.f[i] - d*Math.sin(a), S.r[i] + d*Math.cos(a)); if (!q){ if (open != null) break; continue; } const x = (q[0] - c.x)*kx, y = (q[1] - c.y)*ky, road = val(4, x, y); if (road < 0){ if (open != null) break; continue; }
+            if (val(5, x, y) > 110){ blind = true; out = 0; at = null; continue; } if (val(6, x, y) > 128){ if (open == null) continue; blind = true; break; }   // a car, or the own dash
+            const e = val(3, x, y); E1.push([d, e]); if (road > 115){ open = d; out = 0; at = null; blind = false; continue; } if (!out) at = d; if (++out >= 6 && Math.abs(d - at) > 2.6*u*Math.hypot(h, S.r[i] + d*Math.cos(a))/(cam.f*h)/kx) break; }
+          if (open == null) continue; const b = Math.floor(s + u); let q = R.get(b); if (!q) R.set(b, q = {d: [], w: [], open: null, od: [], on: 0, dk: 0, n: 0, m: null, seg: 0}); q.n++;
+          if (at == null || out < 6 || blind){ q.on++; if (q.od.length < 60) q.od.push(open); if (q.open == null || (open - q.open)*side > 0) q.open = open; continue; }
+          // the middle of the edge's own ridge next to it. Far to the side one cell of the map is more than a metre wide, so the search widens with it
+          const cell = u*Math.hypot(h, S.r[i] + at*Math.cos(a))/(cam.f*h)/kx, near = Math.max(0.5, 1.3*cell); let top = 0, it = -1; E1.forEach(([d, e], j) => { if (Math.abs(d - at) < near && e > top){ top = e; it = j; } }); if (top < 70) continue;
+          let j0 = it, j1 = it, sw = 0, sd = 0; while (j0 > 0 && E1[j0-1][1] > top*0.55) j0--; while (j1 < E1.length-1 && E1[j1+1][1] > top*0.55) j1++; if (j1 - it > (it - j0)*3 + 8 || it - j0 > (j1 - it)*3 + 8) continue; for (let j=j0;j<=j1;j++){ const e = E1[j][1] - top*0.5; sw += e; sd += e*E1[j][0]; }
+          const dm = sd/sw, r = S.r[i] + dm*Math.cos(a), px = u*Math.hypot(h, r)/(cam.f*h), w = 1/((3*px)**2 + 0.06**2 + (0.5*sure(u))**2);
+          const W = E.pw || 640, HH = E.ph || 320, st = E.stride || 4, lum = o => { const d = dm - side*o, z = g.picture(S.f[i] - d*Math.sin(a), S.r[i] + d*Math.cos(a)); if (!z) return NaN; const x = Math.round((z[0]-c.x)/c.w*W - 0.5), y = Math.round((z[1]-c.y)/c.h*HH - 0.5); if (x < 0 || y < 0 || x >= W || y >= HH) return NaN; const p = (y*W + x)*st; return E.px[p]*0.4 + E.px[p+1]*0.5 + E.px[p+2]*0.1; };
+          if (E.px){ const inn = mid([0.5, 0.8, 1.1, 1.4].map(lum).filter(v => v === v)), rim = [0.15, 0, -0.15, -0.35, -0.6, -0.9].map(lum).filter(v => v === v); if (rim.length >= 3 && inn === inn){ const hi = Math.max(inn, ...rim), step = Math.max(...rim.map(v => Math.abs(v - inn))); if (T.onrim) T.onrim({b, side, u, dm, inn, hi, step, e: top});
+            /* in the dark with nothing to see there (a side street at night), the model only guesses: such a look counts only when it is quite sure */ if (hi < 40 && step < 12 && top < 205){ q.dk++; continue; } } }
+          if (q.d.length >= 24){ let j = 0; for (let k=1;k<q.w.length;k++) if (q.w[k] < q.w[j]) j = k; if (q.w[j] > w) continue; q.d.splice(j, 1); q.w.splice(j, 1); } q.d.push(dm); q.w.push(w); q.m = null;
+          if (E.px && u < 24){
+            const road = mid([0.8, 1, 1.2, 1.4].map(lum)), gut = Math.max(mid([0.1, 0.2, 0.3].map(lum)), mid([-0.05, 0.02, 0.1].map(lum))); if (road === road && gut === gut){ q.gw = (q.gw||0) + w; q.g = (q.g||0) + w*(gut - road)/(road + 14); } } }
+      for (const R of [RIM.l, RIM.r]) if (R.size > 120) for (const b of R.keys()) if (b < s - 90) R.delete(b);
+      // Paint has road on its near side. A light strip of sidewalk, or a curb behind a strip of grass, does not
+      for (const L of lines){ const side = L.d > X[0] ? 1 : -1; let hit = 0, n = 0; for (let u=8; u<=48; u+=2){ if (sure(u) > 0.6) break; const i = Math.min(S.n-2, Math.floor(u)), a = S.h[i], cell = u*Math.hypot(h, S.r[i] + L.d*Math.cos(a))/(cam.f*h)/kx, d = L.d - side*Math.max(0.6, 1.2*cell), q = g.picture(S.f[i] - d*Math.sin(a), S.r[i] + d*Math.cos(a)); if (!q) continue;
+          const x = (q[0] - c.x)*kx, y = (q[1] - c.y)*ky, road = val(4, x, y); if (road < 0 || val(5, x, y) > 110 || val(6, x, y) > 128) continue; n++; if (road > 100) hit++; }
+        if (n >= 2){ L.rd = L.rd == null ? hit/n : L.rd*0.85 + hit/n*0.15; L.rdN = (L.rdN||0) + 1; } } }
+    // the edge of the road on both sides: [{side, id, s0, s1, at(s) -> d}], in stretches: it stops where a street opens or nothing was seen
+    T.edge = () => { const out = []; for (const [side, R] of [[-1, RIM.l], [1, RIM.r]]){ const B = [...R.keys()].sort((a, b) => a - b), P = [];
+        for (const b of B){ const q = R.get(b); if (q.d.length < 2) continue; if (q.m == null){ const o = q.d.map((d, i) => [d, q.w[i]]).sort((a, b) => a[0] - b[0]), W = o.reduce((a, v) => a + v[1], 0); let t = 0, m = 0; for (const v of o){ t += v[1]; if (t >= W/2){ m = v[0]; break; } } let e = 0; for (const v of o) e += v[1]*Math.min(1, Math.abs(v[0] - m)); q.m = m; q.sp = e/W; q.W = W; } if (q.sp > 0.55 || q.d.length < q.n*0.25) continue; let far = q.dk; for (const o of q.od) if ((o - q.m)*side > 0.8) far++; if (q.d.length < far) continue;   /* more looks saw the road go on there */ P.push([b + 0.5, q.m, Math.min(60, q.W), q]); }
+        // stretches that run on smoothly
+        let cur = []; const flush = () => { if (cur.length >= 6 && cur[cur.length-1][0] - cur[0][0] >= 8) segs.push(cur); cur = []; }, segs = []; for (const p of P){ const z = cur[cur.length-1]; if (z && (p[0] - z[0] > 7 || Math.abs(p[1] - z[1]) > 0.45 + 0.12*(p[0] - z[0]))){ const back = cur.slice(-4), md = mid(back.map(v => v[1])); if (p[0] - z[0] <= 7 && Math.abs(p[1] - md) <= 0.5 + 0.12*(p[0] - z[0])){ cur.pop(); } else flush(); } cur.push(p); } flush();
+        for (const G2 of segs){ const ids = new Map(); for (const p of G2) if (p[3].seg) ids.set(p[3].seg, (ids.get(p[3].seg)||0) + 1); let id = 0, n = 0; for (const [k, v] of ids) if (v > n && !out.some(o => o.id === k)){ n = v; id = k; } if (!id) id = ++rimSeg; for (const p of G2) p[3].seg = id;
+          const Q = G2.map(p => { let a0 = 0, a1 = 0, a2 = 0, b0 = 0, b1 = 0; for (const z of G2){ const x = z[0] - p[0]; if (Math.abs(x) > 9) continue; const e = z[1] - p[1], w = z[2]*Math.exp(-x*x/18)/(1 + (e/0.3)**2); a0 += w; a1 += w*x; a2 += w*x*x; b0 += w*z[1]; b1 += w*x*z[1]; } const D = a0*a2 - a1*a1; return [p[0], D > a0*a0*0.5 ? (b0*a2 - b1*a1)/D : b0/a0]; });
+          // Curb, or does the pavement just end? A sidewalk behind it or a light strip of concrete along it says curb; without either, streets
+          // driven at town speed have curbs and fast roads do not
+          let sw = 0, sn = 0, gw = 0, gs = 0; for (const p of G2){ sw += p[3].sw||0; sn += p[3].sn||0; if (p[3].gw){ gw += p[3].gw; gs += p[3].g; } } const walk = sn ? sw/sn : 0, gut = gw ? gs/gw : 0, v = vAvg ?? 12;
+          const pr = 0.9*walk + (gut > 0.12 ? 0.5 : gut > 0.06 ? 0.25 : 0) + (v < 16 ? 0.35 : v < 20 ? 0.25 : v < 25 ? 0 : -0.4), was = rimKind.get(id), curb = pr > (was == null ? 0.3 : was ? 0.2 : 0.4); rimKind.set(id, curb);
+          out.push({side, id, curb, walk, gut, s0: Q[0][0], s1: Q[Q.length-1][0], pts: Q, at: z => { let i = 0; while (i < Q.length-2 && Q[i+1][0] < z) i++; const a = Q[i], b = Q[i+1], t = clamp((z - a[0])/(b[0] - a[0]), 0, 1); return a[1] + (b[1] - a[1])*t; }}); } } return out; };
+    // ---- where the road ends, as the scene AI sees it: what lies behind the edge ----
     // The scene AI says what lies left and right of the car: road, sidewalk, grass, a wall. Laid over the tracked road, its
     // border is a curb (sidewalk behind it) or the edge of the pavement (dirt or grass behind it), at one distance d again.
     // It is only noted where it was seen: a car in the way or the edge of the picture says nothing.
@@ -179,6 +223,8 @@ const ROAD = (() => {
           for (let k=0;k<160;k++){ const e = Y[0] + side*k*0.1; c = lab(u, e); if (c === 0){ open = e; n = 0; end = null; cls = {}; continue; } if (c === -1){ if (open != null && end == null) break; if (end != null) break; continue; } if (c >= 10){ end = null; break; } if (end == null) end = e; cls[OFF[c]] = (cls[OFF[c]]||0) + 1; if (++n >= 8) break; }
           if (open == null) continue; const b = Math.floor((sN + u)/EB); let q = M.get(b); if (!q) M.set(b, q = {d: [], w: [], k: {}, open: null, n: 0}); q.n++; if (end == null || n < 6){ if (q.open == null || (open - q.open)*side > 0) q.open = open; continue; }
           if (q.d.length < 40){ q.d.push(end - side*0.05); q.w.push(1/(1 + (u/10)**2)); } const top = Object.keys(cls).sort((a, b) => cls[b] - cls[a])[0]; q.k[top] = (q.k[top]||0) + 1; }
+      // behind the road's edge: is there a sidewalk within 7 m?
+      for (const [side, R] of [[-1, RIM.l], [1, RIM.r]]) for (let u=6;u<=far;u+=1){ const q = R.get(Math.floor(sN + u)); if (!q || q.d.length < 2) continue; const d0 = q.m ?? mid(q.d); let w = 0, n = 0; for (let o=0.4;o<=7;o+=0.4){ const c = lab(u, d0 + side*o); if (c < 0) break; if (c >= 10) continue; n++; if (c === 1) w++; } if (n >= 4){ q.sn = (q.sn||0) + 1; if (w >= 2) q.sw = (q.sw||0) + 1; } }
       // what lies on both sides of every tracked line
       for (const L of lines){ const A = L.sides || (L.sides = {l: 0, r: 0, nl: 0, nr: 0, lk: {}, rk: {}}); for (let u=8;u<=far;u+=2) for (const [side, k] of [[-1, 'l'], [1, 'r']]) for (const o of [0.6, 1.0]){ const c = lab(u, L.d + side*o); if (c < 0 || c >= 10) continue; A['n'+k]++; if (c === 0) A[k]++; else A[k+'k'][OFF[c]] = (A[k+'k'][OFF[c]]||0) + 1; } }
       for (const M of [edges.l, edges.r]) if (M.size > 90) for (const b of M.keys()) if (b*EB < s - 150) M.delete(b); };
@@ -261,12 +307,34 @@ const ROAD = (() => {
         L.runs = R.filter(q => q[1] - q[0] >= 1); L.bare = B; L.blind = D; L.known = pb == null ? null : [all.length ? Math.max(all[0]*BIN, s - 40) : s, (pb+1)*BIN];
         if (J.size > 400) for (const b of J.keys()) if (b*BIN < s - 120) J.delete(b); if (L.bins.size > 400) for (const b of L.bins.keys()) if (b < s - 150) L.bins.delete(b); } }
 
+    // A "line" that runs along the road's edge or behind it is the curb, the gutter or a joint in the sidewalk, unless it is clearly paint
+    let rimNow = []; T.rims = () => rimNow;
+    // Clear paint has the last word over a short piece of edge (a dark patch, a wet spot); a long one shows that the "paint" is not on the road.
+    function sortEdges(){ for (const L of lines) L.out = !!L.outE; edgeSort(); for (const L of lines){ L.outE = !!L.out; if (L.rdN >= 3 && L.rd < 0.35) L.out = true;
+        // a light strip half a metre wide is a concrete gutter, not paint; and a faint line close to a much clearer one is its echo (a bike lane has clear paint on both sides)
+        const k = L.kind; if (k && k.wide > 0.5 && k.two < 0.3 && k.len > 6) L.out = true; }
+      for (const L of lines) if (!L.out && (L.typ||0) < 0.18 && lines.some(M => M !== L && M.ok && !M.out && M.paint === 1 && Math.abs(M.d - L.d) < 1.9 && M.typ > (L.typ||0)*2 && M.seen > 8)) L.out = true; }
+    function edgeSort(){ rimNow = T.edge(); for (const L of lines){ const side = L.d > X[0] ? 1 : -1, k = L.kind, clear = k && L.paint === 1 && k.wide < 0.45 && k.typ > 0.2 && k.len > 20, paint = k && L.paint === 1 && k.wide < 0.34 && Math.abs(k.step) < k.typ*0.7;
+        const v = [], from = new Set(); for (const e of rimNow) if (e.side === side) for (const [z, d] of e.pts) if (z > s - 20 && z < s + 32){ v.push((L.d - d)*side); from.add(e); }
+        if (v.length < 6){ if (L.rimS != null && s - L.rimS > 15){ L.rim = null; L.out = false; } continue; } const o = mid(v); L.rim = L.rim == null ? o : L.rim*0.8 + o*0.2; L.rimS = s;
+        if (clear && L.rim > 0.3 && v.length < 18){ L.out = false; rimNow = rimNow.filter(e => !from.has(e)); continue; }
+        L.out = L.rim > 0.35 || L.rim > -0.4 && !paint; } }
     // the lines ds metres and dth radians after the last look: [{L, a, b, c, f0, f1}] as r = a + b f + c f^2 (for drawing and the map)
     T.now = (ds = 0, dth = 0, all = false) => { if (!X) return []; const Y = Float64Array.from(X); let sN = s; if (ds || dth){ step(Y, ds, dth); sN = s + ds; } const S = shape(Y, sN), out = [];
-      for (const L of lines){ if (!all && s - Math.max(L.lastS, L.hidS ?? -1e9) > (Math.abs(L.d - X[0]) < 4.5 ? 35 : 15)) continue; if ((!L.ok || L.paint === 0 || L.paint < 1 && lines.some(M => M !== L && M.ok && M.paint === 1 && Math.abs(M.d - L.d) < 2.6)) && !all) continue; /* (faint marks beside a clear line are its own echo) */ const f0 = 4, f1 = L.now ? clamp(Math.max(L.now.f1, 14), 14, 45) : 20, xs = [], ys = []; for (let f=f0; f<=f1; f+=2){ xs.push(f); ys.push(lineAt(S, L.d + (L.off||0), f)[0]); } const q = quad(xs, ys); out.push({L, a: q[0], b: q[1], c: q[2], f0, f1, at: f => lineAt(S, L.d + (L.off||0), f)[0]}); } return out; };
+      for (const L of lines){ if (!all && s - Math.max(L.lastS, L.hidS ?? -1e9) > (Math.abs(L.d - X[0]) < 4.5 ? 35 : 15)) continue; if ((!L.ok || L.out || L.paint === 0 || L.paint < 1 && lines.some(M => M !== L && M.ok && M.paint === 1 && Math.abs(M.d - L.d) < 2.6)) && !all) continue; /* (faint marks beside a clear line are its own echo) */ if (!all && L.paint == null && L.seen < 15 && Math.abs(L.d - X[0]) > 8) continue; /* far to the side and seen only now and then */ const f0 = 4, f1 = L.now ? clamp(Math.max(L.now.f1, 14), 14, 45) : 20, xs = [], ys = []; for (let f=f0; f<=f1; f+=2){ xs.push(f); ys.push(lineAt(S, L.d + (L.off||0), f)[0]); } const q = quad(xs, ys); out.push({L, a: q[0], b: q[1], c: q[2], f0, f1, at: f => lineAt(S, L.d + (L.off||0), f)[0]}); } return out; };
+    T.sides = (ds = 0, dth = 0) => { if (!X || !rimNow.length) return []; const Y = Float64Array.from(X); let sN = s; if (ds || dth){ step(Y, ds, dth); sN = s + ds; } const S = shape(Y, sN), out = [];
+      for (const e of rimNow){ const f0 = Math.max(4.5, e.s0 - sN), f1 = Math.min(36, e.s1 - sN); if (f1 - f0 < 4) continue; const xs = [], ys = [], at = f => lineAt(S, e.at(sN + f), f)[0]; for (let f=f0; f<=Math.min(f1, f0 + 24); f+=1.5){ xs.push(f); ys.push(at(f)); } const q = quad(xs, ys);
+        out.push({id: 1e7 + e.id, a: q[0], b: q[1], c: q[2], f0, f1, at, yellow: false, dashed: false, dbl: false, curb: true, soft: !e.curb, seen: tLook, hits: e.pts.length, n: 20, now: true, paint: null, bare: null, blind: null, known: null, sure: Math.min(1, e.pts.length/15)}); } return out; };
+    // Where the road really is open at the side: a side street or a driveway. The road was seen going on well past the place where its edge
+    // runs before and after. (An edge that was only out of the picture is no opening; the map may join such a gap after the drive.)
+    T.openings = (ds = 0, dth = 0) => { if (!X || !rimNow.length) return []; const Y = Float64Array.from(X); let sN = s; if (ds || dth){ step(Y, ds, dth); sN = s + ds; } const S = shape(Y, sN), out = [];
+      for (const [side, R] of [[-1, RIM.l], [1, RIM.r]]){ const E1 = rimNow.filter(e => e.side === side); if (!E1.length) continue; let run = null; const flush = () => { if (run && run.n >= 3) out.push(run); run = null; };
+        for (let b=Math.floor(sN + 4); b<=sN + 24; b++){ const z = b + 0.5, q = R.get(b), in_ = E1.some(e => z > e.s0 - 1 && z < e.s1 + 1); let e0 = null; for (const e of E1){ const o = z < e.s0 ? e.s0 - z : z - e.s1; if (o > 0 && o < 50 && (!e0 || o < e0.o)) e0 = {o, d: e.at(z < e.s0 ? e.s0 + 1 : e.s1 - 1)}; }
+          if (!q || in_ || !e0 || q.on < 2 || q.on < q.n*0.6 || (q.open - e0.d)*side < 1.3){ flush(); continue; } if (!run) run = {gap: true, curb: true, id: null, f0: z - sN, f1: z - sN, n: 0, d: e0.d}; run.f1 = z - sN; run.n++; } flush(); }
+      for (const g of out) g.at = f => lineAt(S, g.d, f)[0]; return out; };
     // the same lines the way the app draws and stores them: r = a + b f + c f^2, or at(f); paint: the painted stretches [from, to] ahead
     T.lanes = (ds, dth) => T.now(ds, dth).map(q => { const L = q.L, sN = s + (ds||0); return {id: leg*1000 + L.id, a: q.a, b: q.b, c: q.c, f0: q.f0, f1: q.f1, at: q.at, yellow: !!L.yellow, dashed: !!L.dash && !L.dbl, dbl: !!(L.dbl && L.yellow), dblKind: L.side < 0 ? 'dashed-left' : L.side > 0 ? 'dashed-right' : 'solid', curb: false, seen: L.lastT, hits: L.seen, n: L.now ? L.now.n : 0,
-      now: !!L.now, paint: L.runs ? L.runs.map(r => [r[0] - sN, r[1] - sN]).filter(r => r[1] > -12) : null, bare: L.bare && L.bare.length ? L.bare.map(r => [r[0] - sN, r[1] - sN]).filter(r => r[1] > -12) : null, blind: L.blind && L.blind.length ? L.blind.map(r => [r[0] - sN, r[1] - sN]).filter(r => r[1] > -12) : null, known: L.known ? L.known.map(u => u - sN) : null, sure: Math.min(1, L.seen/8)}; }).sort((a, b) => a.a - b.a);
+      now: !!L.now, paint: L.runs ? L.runs.map(r => [r[0] - sN, r[1] - sN]).filter(r => r[1] > -12) : null, bare: L.bare && L.bare.length ? L.bare.map(r => [r[0] - sN, r[1] - sN]).filter(r => r[1] > -12) : null, blind: L.blind && L.blind.length ? L.blind.map(r => [r[0] - sN, r[1] - sN]).filter(r => r[1] > -12) : null, known: L.known ? L.known.map(u => u - sN) : null, sure: Math.min(1, L.seen/8)}; }).concat(T.sides(ds, dth)).sort((a, b) => a.a - b.a);
     T.sd = i => Math.sqrt(at(H + i, H + i));
     T.bend = u => { if (!X) return 0; const [i, a] = knot(u); return X[2+i]*(1-a) + X[3+i]*a; };
     return T;

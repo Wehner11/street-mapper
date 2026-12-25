@@ -20,7 +20,7 @@ var THINGS = (() => {
     info:       {w: 1.2,  dw: 0.50, up: 3.0, dup: 1.5},
     sign:       {w: 0.75, dw: 0.45, up: 2.7, dup: 1.0},
   };
-  const known = k => T.KNOWN[k] || T.KNOWN.sign;
+  const known = k => typeof k === 'object' && k ? k : T.KNOWN[k] || T.KNOWN.sign;   // a kind, or the numbers for one particular sign
   // How well one look measures: the direction the car points is known to about 0.35 degrees, the tilt to 0.3.
   const S_AZ = 0.35*D, S_TE = 0.30*D, OFF_AZ = 0.25*D, OFF_TE = 0.25*D;
 

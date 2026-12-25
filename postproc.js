@@ -89,10 +89,11 @@ function motion(prev, cur, ds, turned){
 function usable(lanes, tNow){
   const fresh = [];
   const r2 = A => A ? A.map(p => p.map(x => Math.round(x*100)/100)) : null;
-  for (const L of lanes){ if (L.at ? !L.now && !L.known : L.seen !== tNow || (L.hits||1) < 2 || !(L.f1 - L.f0 > 3)) continue;
+  for (const L of lanes){ if (L.gap){ fresh.push({gap: 1, p: [0, 1, 2, 3].map(i => { const f = L.f0 + (L.f1 - L.f0)*i/3; return [+f.toFixed(1), +L.at(f).toFixed(2)]; })}); continue; }   // the road is open at the side here
+    if (L.at ? !L.now && !L.known : L.seen !== tNow || (L.hits||1) < 2 || !(L.f1 - L.f0 > 3)) continue;
     // a line of the road tracker: numbered, and with what is known about its paint metre by metre
     const more = L.at ? {now: L.now ? 1 : 0, bare: r2(L.bare), blind: r2(L.blind), known: L.known ? r2([L.known])[0] : null} : null;
-    fresh.push({...more, id: L.id, a:L.a, b:L.b, c:L.c, f0:L.f0, f1:L.f1, d:L.dashed && !L.curb?1:0, y:L.yellow?1:0, k:L.curb?1:0, q:L.dbl ? ({'dashed-left':2, 'dashed-right':3}[L.dblKind] || 1) : 0, n:L.n,
+    fresh.push({...more, id: L.id, a:L.a, b:L.b, c:L.c, f0:L.f0, f1:L.f1, d:L.dashed && !L.curb?1:0, y:L.yellow?1:0, k:L.curb ? (L.soft ? 2 : 1) : 0, q:L.dbl ? ({'dashed-left':2, 'dashed-right':3}[L.dblKind] || 1) : 0, n:L.n,
       paint: L.paint ? L.paint.map(p=>[Math.round(p[0]*100)/100, Math.round(p[1]*100)/100]) : null}); }
   return fresh;
 }

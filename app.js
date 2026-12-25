@@ -632,7 +632,7 @@ async function loop(){
   } catch(e){ console.error(e); say('AI error: '+e.message); }
   REC.frame(cam, pose, base);
   if (DP.on) DP.frame({pitch:+(pose.pitch/D2R).toFixed(2), roll:+(pose.roll/D2R).toFixed(2), camH:pose.h, night:V.night.on, dashPct: V.dashV ? Math.round((1-V.dashV/cam.vh)*100) : 0,
-    lanes:(S.lanes||[]).map(L=>[+L.a.toFixed(2), +L.b.toFixed(3), +L.c.toFixed(4), +L.f0.toFixed(1), +L.f1.toFixed(1), L.yellow?1:0, L.dashed?1:0, L.dbl ? L.dblKind : 0]),
+    lanes:(S.lanes||[]).map(L=>[+L.a.toFixed(2), +L.b.toFixed(3), +L.c.toFixed(4), +L.f0.toFixed(1), +L.f1.toFixed(1), L.yellow?1:0, L.dashed?1:0, L.dbl ? L.dblKind : 0, L.curb ? (L.soft ? 2 : 1) : 0]),
     dets:(S.dets||[]).map(d=>[d.text, Math.round(d.x), Math.round(d.y), Math.round(d.w), Math.round(d.h)]), signs:(S.marks||[]).filter(m=>/sign|stop|tlight/.test(m.o)).map(m=>[m.o, m.text])});
   if (S.frames % 20 === 0) W.save();
   if (DP.on && performance.now() - S.speedT > 20000){ S.speedT = performance.now(); DP.note({engine: Engine.report(), speed: speeds()}); }
@@ -745,7 +745,7 @@ function laneStep(){
     V.motion = set.mode==='car' ? {v: S.source==='video' ? vidSpeed() : driving() ? NAV.speed(now) : S.speed||0, hd: travelHeading(now), t: S.source==='video' ? video.currentTime : now/1000} : null;
     const tNow = performance.now(), lanes = road || V.fitLanes(dots, tNow, cam, pose), inLane = new Set();
     if (!road){ calibrate(lanes, cam, tNow); curbScan(lanes, cam, pose, tNow); if (S.source==='video') lensNote(lanes, cam, tNow); }
-    if (road){ if (S.roadNew){ S.roadNew = false; const R = S.road, E = V.egoAI, L0 = S.roadHit ? R.lanes(0, null) : [];   // the lines and the car, both at the moment of that look
+    if (road){ if (S.roadNew){ S.roadNew = false; const R = S.road, E = V.egoAI, L0 = S.roadHit ? R.lanes(0, null).concat(R.openings(0, null)) : [];   // the lines and the car, both at the moment of that look
         if (S.source==='video') Post.look(E.vt, L0, E.t, R.heading, vidSpeed());
         else if (S.fix){ const g = driving() ? NAV.at(E.t) : predict(E.t), v = NAV.speed(E.t); S.speed = NAV.speed(now); Post.live(E.t/1000, {e:g.e, n:g.n, hd: g.hd ?? travelHeading(E.t), v, gyro: driving() && NAV.gyro(now)}, L0, E.t, true); } } }
     else if (set.mode==='car'){ if (S.source==='video') Post.lanes(video.currentTime, lanes, tNow, vidSpeed());
@@ -789,6 +789,7 @@ function laneStep(){
 
 // A sign's words were just read: show it on the camera view and refresh the 3D map.
 function signRead(ob){
+  if (typeof SIGNLIB !== 'undefined' && ob.mutcd) SIGNLIB.load().then(() => { if (SIGNLIB.of(ob)) W.replace(ob); });   // in the official catalogue: its true size sharpens its place
   W.dirty.objs = true; if (M3.visible) M3.refreshObjs();
   S.readLog = S.readLog || []; S.readLog.unshift({t: performance.now(), text: ob.label && ob.label!=='Sign' && ob.label!=='Highway sign' && ob.label!=='Warning sign' && ob.label!=='Info sign' ? ob.label : ob.text});
   if (S.readLog.length > 4) S.readLog.length = 4;
@@ -1130,19 +1131,19 @@ function drawLanes(X, Y, cam, pose){
   // a line is hidden where a car or person stands in front of it, so the curve breaks there
   const aiFresh = V.laneFresh();
   const HC = {dash:0, ai:0, veh:0, shown:0};
-  const sg = S.seg, hidden0 = (u, v) => { if (v >= V.dashAt(u, cam)){ HC.dash++; return true; }
-    /* no paint for the lane AI and no road for the scene AI (dash, hood, pillar) */ if (aiFresh){ const lp = V.lanePaint(u, v, 4); if (lp < 40 && !V.roadSeen(sg, cam, u, v)){ HC.ai++; return true; } if (lp >= 140) return false; } if (!sg || u<0 || v<0 || u>=cam.vw || v>=cam.vh) return false; const c = V.CLASSES[sg.lab[V.cell(sg, cam, u, v)]]; const vh = !!c && c.kind==='veh' && !V.vehFlood; if (vh) HC.veh++; return vh; };
-  const hidden = (u, v) => { const h = hidden0(u, v); if (!h) HC.shown++; return h; };
+  const sg = S.seg, hidden0 = (u, v, curb) => { if (v >= V.dashAt(u, cam)){ HC.dash++; return true; }
+    /* no paint for the lane AI and no road for the scene AI (dash, hood, pillar) */ if (aiFresh && !curb){ const lp = V.lanePaint(u, v, 4); if (lp < 40 && !V.roadSeen(sg, cam, u, v)){ HC.ai++; return true; } if (lp >= 140) return false; } if (!sg || u<0 || v<0 || u>=cam.vw || v>=cam.vh) return false; const c = V.CLASSES[sg.lab[V.cell(sg, cam, u, v)]]; const vh = !!c && c.kind==='veh' && !V.vehFlood; if (vh) HC.veh++; return vh; };
+  const hidden = (u, v, curb) => { const h = hidden0(u, v, curb); if (!h) HC.shown++; return h; };
   const now = performance.now(), segs = (L, off=0) => { const out=[]; let cur=[]; const f0=Math.max(1.2, Math.min(L.f0, 7)), f1=L.f1;   // only where the road was seen, not down over the dash
     for (let f=f0; f<=f1+0.01; f+=Math.max(0.4,(f1-f0)/40)){ const p = L.bare && L.bare.some(([a, b]) => f > a && f < b) ? null : V.project(f, V.laneAt(L,f) + off, cam, pose);
-      if (!p || hidden(p.u, p.v)){ if (cur.length>1) out.push(cur); cur=[]; continue; } const q = V.project(f, V.laneAt(L,f) + off + 0.06, cam, pose);
+      if (!p || hidden(p.u, p.v, L.curb)){ if (cur.length>1) out.push(cur); cur=[]; continue; } const q = V.project(f, V.laneAt(L,f) + off + 0.06, cam, pose);
       cur.push([X(p.u), Y(p.v), q ? Math.max(1.1*dpr, Math.min(6*dpr, Math.abs(X(q.u)-X(p.u)))) : 1.1*dpr]); }
     if (cur.length>1) out.push(cur); return out; };
   // a painted stripe: wide up close, thin far away, like the real one
   const stripe = (SG, k=1) => { for (const P of SG){ g.beginPath(); P.forEach(([x,y,w],i)=> i? g.lineTo(x-w*k,y) : g.moveTo(x-w*k,y)); for (let i=P.length-1;i>=0;i--) g.lineTo(P[i][0]+P[i][2]*k, P[i][1]); g.closePath(); g.fill(); } };
   const poly = L => { const out=[]; const f0=Math.max(1.2, Math.min(L.f0, 4)); for (let f=f0; f<=L.f1+0.01; f+=Math.max(0.5,(L.f1-f0)/30)){ const p = V.project(f, V.laneAt(L,f), cam, pose); if (p) out.push([X(p.u), Y(p.v)]); } return out; };
   // your lane: nearest line on each side, 2.4–5.5 m apart
-  const left = lanes.filter(L=>L.a<0).pop(), right = lanes.find(L=>L.a>=0);
+  const left = lanes.filter(L=>L.a<0 && !L.curb).pop(), right = lanes.find(L=>L.a>=0 && !L.curb);
   if (set.debugOv && left && right && set.mode!=='side'){
     const w = right.a-left.a;
     if (w>2.4 && w<5.5){

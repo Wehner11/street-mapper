@@ -34,6 +34,7 @@ const Engine = (() => {
   addEventListener('pageshow', mark);
   mark();
   try { caches.keys().then(ks => ks.forEach(k => { if (k.startsWith('sm-models-') && k !== 'sm-models-' + VER) caches.delete(k); })).catch(() => {}); } catch(e){}
+  try { caches.open('sm-models-' + VER).then(c => c.keys().then(rs => rs.forEach(r => { if (/\/ego\/slim\.onnx$/.test(r.url)) c.delete(r); }))).catch(() => {}); } catch(e){}   // models the app no longer uses
   try { localStorage.removeItem('sm-guard'); } catch(e){}
 
   // ---- workers ----

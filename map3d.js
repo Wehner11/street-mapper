@@ -130,7 +130,7 @@ M.init = (container) => {
 M.refreshObjs = () => { W.dirty.objs = true; };
 M.resize = () => { const w = el.clientWidth||1, h = el.clientHeight||1; renderer.setSize(w, h, false); cam.aspect = w/h;
   // upright phone: the buttons cover the bottom, so the picture is centred in the space above them
-  if (h > w) cam.setViewOffset(w, h, 0, h*0.11, w, h); else cam.clearViewOffset();
+  cam.fov = h > w ? 60 : 50; if (h > w) cam.setViewOffset(w, h, 0, h*0.11, w, h); else cam.clearViewOffset();
   cam.updateProjectionMatrix(); };
 M.setPose = (e, n, hd) => { pos.e=e; pos.n=n; pos.hd=hd; };
 M.setMode = (m) => { M.mode = m; carIcon.visible = m!=='walk'; walkIcon.visible = m==='walk'; };
@@ -141,7 +141,7 @@ function rebuildTerrain(){
   const g = terrain.geometry, p = g.attributes.position, half = TER.size/2, cols = TER.size/TER.step+1;
   let lo=Infinity, hi=-Infinity;
   for (let i=0;i<p.count;i++){
-    const ix=i%cols, iz=(i/cols)|0, e=TER.cx-half+ix*TER.step, n=TER.cn+half-iz*TER.step, h=UP(e,n);
+    const ix=i%cols, iz=(i/cols)|0, e=TER.cx-half+ix*TER.step, n=TER.cn+half-iz*TER.step, h=UP(e,n) - 0.12*W.onRoad(e,n);   // (just under the road surface)
     if(h<lo)lo=h; if(h>hi)hi=h; p.setXYZ(i, e, h, -n);
   }
   p.needsUpdate = true; g.computeBoundingSphere();
@@ -229,7 +229,7 @@ function rebuildPath(){
 // (only lines running the same way as the road count, so a cross street doesn't widen it). Past a painted edge
 // line there's a strip of shoulder; at a curb the asphalt stops at the curb. With no line on a side, the scene
 // AI's road cells say how far the pavement goes. The edges are smoothed so the road reads as one clean ribbon.
-const ROADMAT = new THREE.MeshBasicMaterial({color: ASPHALT, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1});
+const ROADMAT = new THREE.MeshBasicMaterial({color: ASPHALT, side: THREE.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1});   // (it never hides the paint on it; the ground right under it hides what lies behind a hill)
 const EDGEMAT = new THREE.LineBasicMaterial({color: 0x56606b, transparent: true, opacity: 0.8});
 function roadSamples(){
   const P = W.path, runs = []; let run = [], last = null, acc = 0;
@@ -251,8 +251,14 @@ function rebuildRoad(){
   for (const L0 of W.lines){ if (L0.guide) continue; const L = {curb: L0.curb, pts: smoothPts(L0)}, n = L.pts.length/2;
     for (let i=0;i<n;i++){ const a = Math.max(0, i-1), b = Math.min(n-1, i+1), de = L.pts[b*2]-L.pts[a*2], dn = L.pts[b*2+1]-L.pts[a*2+1], l = Math.hypot(de, dn); if (!l) continue;
       const e = L.pts[i*2], nn = L.pts[i*2+1], k = bk(e, nn); let A = G.get(k); if (!A) G.set(k, A = []); A.push([e, nn, de/l, dn/l, L.curb ? 1 : 0]); } }
+  // The lines are seen well ahead of the car: the pavement runs on under them, as far as they go
+  const onward = S => { const N = S.length; let p = S[N-1], a = S[Math.max(0, N-4)], te = p[0]-a[0], tn = p[1]-a[1], l = Math.hypot(te, tn); if (!(l > 0.5)) return []; te /= l; tn /= l; const more = []; let miss = 0;
+    for (let i=0;i<45 && miss<3;i++){ const q = [p[0] + te*2, p[1] + tn*2], cx = Math.floor(q[0]/B), cy = Math.floor(q[1]/B); let se = 0, sn = 0;
+      for (let gx=cx-3; gx<=cx+3; gx++) for (let gy=cy-3; gy<=cy+3; gy++){ const A = G.get(gx+','+gy); if (A) for (const [e, nn, le, ln] of A){ const dx = e-q[0], dy = nn-q[1], c = le*te + ln*tn; if (Math.abs(dx*te + dy*tn) > 2 || Math.abs(dx*tn - dy*te) > 14 || Math.abs(c) < 0.93) continue; const g = c < 0 ? -1 : 1; se += le*g; sn += ln*g; } }
+      const w = Math.hypot(se, sn); if (w > 0.5){ te = se/w; tn = sn/w; miss = 0; } else miss++; more.push(q); p = q; }
+    more.length = Math.max(0, more.length - miss); return more; };
   const v = [], idx = [], ev = [];
-  for (const S of roadSamples()){
+  for (const S0 of roadSamples()){ const S = onward(S0.slice().reverse()).reverse().concat(S0, onward(S0));
     const N = S.length, Lx = new Float32Array(N), Rx = new Float32Array(N), tang = [];
     for (let i=0;i<N;i++){
       const a = S[Math.max(0, i-2)], b = S[Math.min(N-1, i+2)], de = b[0]-a[0], dn = b[1]-a[1], l = Math.hypot(de, dn) || 1, te = de/l, tn = dn/l, re = tn, rn = -te;
@@ -283,7 +289,7 @@ function rebuildRoad(){
   }
   if (!idx.length) return;
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(v, 3)); g.setIndex(idx);
-  const m = new THREE.Mesh(g, ROADMAT); m.renderOrder = 0; roadGroup.add(m);
+  const m = new THREE.Mesh(g, ROADMAT); m.renderOrder = 1; roadGroup.add(m);
   const eg = new THREE.BufferGeometry(); eg.setAttribute('position', new THREE.Float32BufferAttribute(ev, 3)); const el = new THREE.LineSegments(eg, EDGEMAT); el.renderOrder = 1; roadGroup.add(el);
 }
 
@@ -304,6 +310,7 @@ const signMat = ob => { const c = ob.cat||''; return c==='warning'?MAT.warn : c=
 // Real face sizes (m) by shape, from the MUTCD conventional-road sizes.
 const SHAPE_SIZE = {octagon:[0.75,0.75], triangle:[0.9,0.8], diamond:[0.9,0.9], circle:[0.75,0.75], rect:[0.6,0.75], wide:[0.9,0.3], pentagon:[0.75,0.75], shield:[0.6,0.6], pennant:[0.9,0.6], cross:[1.2,1.2]};
 function signSize(ob){
+  const lib = libOf(ob); if (lib) return SIGNLIB.size(lib);
   if (ob.cat === 'business') return [3, 1.6];
   if (ob.cat === 'guide' && ob.shape !== 'shield') return [3.6, 2.1];
   if (ob.cat === 'street name') return [1.3, 0.3];
@@ -326,7 +333,14 @@ function shapePath(x, shape, w, h, inset){
 }
 // A sign face drawn from what was read: its real outline and colours, and its words in the sign's lettering colour.
 const faceCache = new Map();
+// A sign that is in the official catalogue wears the official drawing. Until it has arrived the sign is lettered from what was read.
+const libOf = ob => typeof SIGNLIB === 'undefined' ? null : SIGNLIB.of(ob), libTex = new Map();
+if (typeof SIGNLIB !== 'undefined') SIGNLIB.onready = () => { W.dirty.objs = true; };
+function libFace(ob){ const id = libOf(ob); if (!id){ if (typeof SIGNLIB !== 'undefined' && (ob.mutcd || ob.lib) && !SIGNLIB.ready) SIGNLIB.load(); return null; }
+  let q = libTex.get(id); if (!q){ libTex.set(id, q = {m: null, bad: 0}); new THREE.TextureLoader().load(SIGNLIB.file(id), t => { t.minFilter = THREE.LinearMipmapLinearFilter; t.anisotropy = 4; const m = new THREE.MeshBasicMaterial({map: t, transparent: true, alphaTest: 0.5}); m.userData.size = SIGNLIB.size(id); q.m = m; W.dirty.objs = true; }, undefined, () => { q.bad++; if (q.bad < 3) setTimeout(() => libTex.delete(id), 8000); }); }
+  return q.m; }
 function faceMat(ob){
+  const lib = libFace(ob); if (lib) return lib;
   const txt = (ob.label && !/^(Sign|Highway sign|Warning sign|Info sign)$/.test(ob.label) ? ob.label : '') || ob.text || '';
   const rl = (ob.lines||[]).filter(l => l.t), read = rl.map(l => l.t).join('/');
   const c = ob.cat||'', shape = ob.shape || (c==='warning' ? 'diamond' : 'rect'), key = c + '|' + shape + '|' + (ob.mutcd||'') + '|' + txt + '|' + read; if (faceCache.has(key)) return faceCache.get(key);
@@ -357,7 +371,8 @@ function faceMat(ob){
   const m = new THREE.MeshBasicMaterial({map: t, transparent: true, alphaTest: 0.5}); m.userData.size = [mw, mh]; faceCache.set(key, m); return m;
 }
 const backMats = new Map();
-function backMat(fm){ if (!backMats.has(fm)) backMats.set(fm, new THREE.MeshBasicMaterial({color: 0x3a3f44, map: fm.map, transparent: true, alphaTest: 0.5})); return backMats.get(fm); }
+// the back of a sign: bare grey metal, only the outline comes from the face
+function backMat(fm){ if (!backMats.has(fm)){ const m = new THREE.MeshBasicMaterial({color: 0x6b7279, map: fm.map, transparent: true, alphaTest: 0.5}); m.onBeforeCompile = s => { s.fragmentShader = s.fragmentShader.replace('#include <map_fragment>', 'diffuseColor.a *= texture2D(map, vUv).a;'); }; backMats.set(fm, m); } return backMats.get(fm); }
 function wrap(x, t, maxW){
   x.font = '800 48px Archivo, system-ui, sans-serif'; const out = []; let line = '';
   for (const w of t.split(/\s+/)){ const tryL = line ? line + ' ' + w : w; if (x.measureText(tryL).width > maxW && line){ out.push(line); line = w; } else line = tryL; }
@@ -417,12 +432,13 @@ function model(ob){
       if (at){ g.add(box(0.03, 0.14, 0.03, MAT.pole, at.armY - 0.07)); }   // hung from the mast arm: two short clamps, no post
       else g.add(cyl(big ? 0.12 : 0.04, up - sh/2, MAT.pole));
       if (big && !at){ const p2 = cyl(0.12, up - sh/2, MAT.pole); p2.position.x = sw*0.35; g.add(p2); g.children[0].position.x = -sw*0.35; }
-      if (c==='warning' && !ob.text){ const p=box(0.7,0.7,0.04,MAT.warn,up); p.rotation.z=Math.PI/4; g.add(p); }
+      if (c==='warning' && !ob.text && !libOf(ob)){ const p=box(0.7,0.7,0.04,MAT.warn,up); p.rotation.z=Math.PI/4; g.add(p); }
       else { // the face in its real outline; the back is plain grey metal in the same outline
-        const fm = faceMat(ob), f = new THREE.Mesh(new THREE.PlaneGeometry(sw, sh), fm); f.position.set(0, up, -0.025); f.rotation.y = Math.PI; g.add(f);
-        const bk = new THREE.Mesh(new THREE.PlaneGeometry(sw, sh), backMat(fm)); bk.position.set(0, up, 0.0); g.add(bk); }
+        const fm = faceMat(ob), f = new THREE.Mesh(new THREE.PlaneGeometry(sw, sh), fm); f.position.set(0, up, big ? -0.15 : -0.06); f.rotation.y = Math.PI; g.add(f);   // in front of the post
+        const bk = new THREE.Mesh(new THREE.PlaneGeometry(sw, sh), backMat(fm)); bk.position.set(0, up, big ? -0.14 : -0.05); g.add(bk); g.userData.face = {f, bk, size: Math.max(sw, sh)}; }
       g.rotation.y=-(ob.hd||0); break; }
-    case 'stop': { g.add(cyl(0.04,2.1,MAT.pole)); const s=new THREE.Mesh(new THREE.CylinderGeometry(0.4,0.4,0.05,8),MAT.stop); s.rotation.x=Math.PI/2; s.rotation.y=Math.PI/8; s.position.y=2.45; g.add(s); g.rotation.y=-(ob.hd||0); break; }
+    case 'stop': { const fm = libFace(ob); if (fm){ const [sw, sh] = SIGNLIB.size('R01-01'), up = Math.max(2, Math.min(3.2, ob.up || 2.4)); g.add(cyl(0.04, up + sh*0.3, MAT.pole)); const f = new THREE.Mesh(new THREE.PlaneGeometry(sw, sh), fm); f.position.set(0, up, -0.06); f.rotation.y = Math.PI; g.add(f); const bk = new THREE.Mesh(new THREE.PlaneGeometry(sw, sh), backMat(fm)); bk.position.set(0, up, -0.05); g.add(bk); g.userData.face = {f, bk, size: sw}; g.rotation.y = -(ob.hd||0); break; }
+      g.add(cyl(0.04,2.1,MAT.pole)); const s=new THREE.Mesh(new THREE.CylinderGeometry(0.4,0.4,0.05,8),MAT.stop); s.rotation.x=Math.PI/2; s.rotation.y=Math.PI/8; s.position.y=2.45; g.add(s); g.rotation.y=-(ob.hd||0); break; }
     case 'tlight': { tlightModel(g, ob); g.rotation.y=-(ob.hd||0); break; }
     case 'hydrant': g.add(cyl(0.16,0.7,MAT.hyd,undefined,12)); g.add(cyl(0.1,0.12,MAT.hyd,0.76,12)); break;
     case 'bench': g.add(box(1.5,0.08,0.45,MAT.bench,0.45)); g.add(box(1.5,0.4,0.06,MAT.bench,0.7)); break;
@@ -486,7 +502,7 @@ function rebuildObjs(){
     if (ob.o === 'house') continue;                 // the map is about the road
     live.add(ob.id);
     const at = att.get(ob.id); ob.att = at || null;
-    const sig = [ob.share ? 'sh'+ob.share.arm.toFixed(1)+(ob.share.owner?'o':'') : '', at ? 'arm'+at.light+':'+at.e.toFixed(1)+','+at.n.toFixed(1) : '', ob.o, Math.round(ob.w||0), Math.round(ob.h||0), ob.cat||'', ob.label||'', ob.text||'', Math.round(ob.up||0), ob.mutcd||'', ob.shape||'', ob.info ? [ob.info.heads, ob.info.orient, ob.info.mount].join() : '', (ob.hd||0).toFixed(1), M.exag].join('|');
+    const sig = [ob.share ? 'sh'+ob.share.arm.toFixed(1)+(ob.share.owner?'o':'') : '', at ? 'arm'+at.light+':'+at.e.toFixed(1)+','+at.n.toFixed(1) : '', ob.o, Math.round(ob.w||0), Math.round(ob.h||0), ob.cat||'', ob.label||'', ob.text||'', Math.round(ob.up||0), ob.mutcd||'', ob.shape||'', libOf(ob) ? libOf(ob) + (libFace(ob) ? '!' : '') : '', ob.info ? [ob.info.heads, ob.info.orient, ob.info.mount].join() : '', (ob.hd||0).toFixed(1), M.exag].join('|');
     let c = cache.get(ob.id);
     if (!c || c.sig !== sig){
       if (c){ objGroup.remove(c.m); if (c.l) labelGroup.remove(c.l); }
@@ -496,7 +512,8 @@ function rebuildObjs(){
       objGroup.add(m);
       const lt = ob.o==='tlight' && ob.info ? ['Traffic light', ob.info.heads>1 ? ob.info.heads+'-lamp' : '', ob.info.mount].filter(Boolean).join(' · ')
         : ob.text && ob.label && /^(Sign|Highway sign|Warning sign|Info sign)$/.test(ob.label) ? ob.text.slice(0, 32) : ob.label;
-      let l = null; if (lt && !(ob.share && !ob.share.owner)){ l = textSprite(lt, ob.o==='stop'?'#ff8a94':ob.o==='tlight'?'#ffd0d0':'#e8f3ec'); labelGroup.add(l); }
+      let l = null; const F = m.userData.face; if (F){ l = new THREE.Sprite(iconMat(F.f.material)); l.userData.icon = {w: F.f.geometry.parameters.width/F.size, h: F.f.geometry.parameters.height/F.size}; labelGroup.add(l); }   // from above, a sign shows its face instead of its edge
+      else if (lt && !(ob.share && !ob.share.owner)){ l = textSprite(lt, ob.o==='stop'?'#ff8a94':ob.o==='tlight'?'#ffd0d0':'#e8f3ec'); labelGroup.add(l); }
       c = {m, l, sig}; cache.set(ob.id, c);
     }
     const pe = at ? at.e : ob.e, pn = at ? at.n : ob.n, y = UP(pe,pn); c.m.position.set(pe, y, -pn); if (c.l) c.l.position.set(pe, y + Math.max(3.6, (ob.up||0) + 2), -pn);
@@ -532,6 +549,16 @@ M.setAgents = (list) => {
     agentsG.add(g);
   }
 };
+const LOOK = new THREE.Vector3(), iconMats = new Map(), iconMat = fm => { if (!iconMats.has(fm)) iconMats.set(fm, new THREE.SpriteMaterial({map: fm.map, transparent: true, alphaTest: 0.4, depthTest: false, fog: false})); return iconMats.get(fm); };
+// A real sign is a few pixels high from 60 m away. On the map its face is shown bigger from far off, at least as big as a small
+// icon, and shrinks to its true size as you get there. Place and height stay exact.
+function growSigns(){
+  const f = el.clientHeight/2/Math.tan(cam.fov*Math.PI/360);
+  for (const c of cache.values()){ const F = c.m.userData.face; if (!F) continue; const d = cam.position.distanceTo(c.m.position), k = Math.max(1, Math.min(3.2, 34*d/(f*F.size))); if (Math.abs(k - (F.k||1)) > 0.02){ F.k = k; F.f.scale.set(k, k, 1); F.bk.scale.set(k, k, 1); } }
+  // while driving, the drawing on the sign says it; names, and sign faces turned to the viewer, are for looking around
+  labelGroup.visible = !M.follow || M.top; if (!labelGroup.visible) return; const down = cam.getWorldDirection(LOOK).y < -0.62;
+  for (const c of cache.values()){ const I = c.l && c.l.userData.icon; if (!I) continue; c.l.visible = down; if (down){ const q = Math.min(14, 30*cam.position.distanceTo(c.l.position)/f); c.l.scale.set(I.w*q, I.h*q, 1); } }
+}
 function fadeAgents(now){
   for (let i=agentsG.children.length-1;i>=0;i--){
     const g = agentsG.children[i], age = (now - g.userData.t)/1000;
@@ -585,7 +612,7 @@ function shadowed(){
       let h = out.get(L); if (!h) out.set(L, h = new Uint8Array(L.pts.length/2)); h[p.i] = 1; } } }
   return out;
 }
-const CURBTOP = new THREE.MeshLambertMaterial({color: 0xb4b8bd, side: THREE.DoubleSide});
+const CURBTOP = new THREE.MeshLambertMaterial({color: 0x868d95, side: THREE.DoubleSide});   // concrete: clearly not paint
 function rebuildLines(){
   while (lineGroup.children.length){ const c = lineGroup.children.pop(); c.geometry.dispose(); }
   const buf = {};
@@ -601,7 +628,8 @@ function rebuildLines(){
   for (const L0 of W.lines){
     const L = {...L0, pts: smoothPts(L0)}, n = L.pts.length/2, hid = hide.get(L0);
     if (hid){ L.paint = Array.from({length: n}, (_, i) => hid[i] ? 0 : (L0.paint && L0.paint.length ? L0.paint[i] : 1)); if (L.curb && hid.every(Boolean)) continue; }
-    if (L.curb){ // the curb itself: a 15 cm concrete edge, drawn whole (it is never "dashed")
+    if (L.curb){ // the curb itself: a 15 cm concrete edge, drawn whole (it is never "dashed"). Where the pavement just ends there is nothing to draw: the asphalt stops
+      if (L.soft) continue;
       const P = []; for (let i=0;i<n;i++) if ((M.inferred || !(L.inf && L.inf[i])) && !(hid && hid[i])) P.push(L.pts[i*2], L.pts[i*2+1]); else if (P.length >= 4){ curbs.push(P.slice()); P.length = 0; }
       if (P.length >= 4) curbs.push(P); continue; }
     // double line: two stripes 10 cm apart; a passing zone has one of them broken (the one on the dashed side)
@@ -805,7 +833,7 @@ function loop(t){
   else if (W.dirty.sidewalks){ W.dirty.sidewalks=false; rebuildSidewalks(); }
   else if (W.dirty.dividers){ W.dirty.dividers=false; rebuildDividers(); }
   else if (W.dirty.tiles){ W.dirty.tiles=false; updateTiles(false); }
-  fadeAgents(t);
+  fadeAgents(t); growSigns();
   const y = UP(pos.e,pos.n);
   walker.position.set(pos.e, y, -pos.n); walker.rotation.y = -pos.hd;
   const s = 1 + 0.25*Math.sin(t/300); ring.scale.set(s,s,s); ring.material.opacity = M.mode==='walk' ? 0.35 + 0.15*Math.sin(t/300) : 0;
@@ -817,9 +845,9 @@ function loop(t){
     if (M.top){ ctl.target.lerp(tgt, 0.15); cam.position.lerp(new THREE.Vector3(pos.e, y+(M.mode==='walk'?38:80), -pos.n+0.01), 0.15); }
     else {
       // chase camera: behind and above, turning with you
-      const back = M.mode==='walk' ? 15 : 22, up = M.mode==='walk' ? 10 : 13;
+      const walk = M.mode==='walk', back = walk ? 15 : 19, up = walk ? 10 : 8.5, ahead = walk ? 6 : 16;   // in the car: low enough to see down the road, with the horizon just under the top bar
       camOff.set(-Math.sin(pos.hd)*back, up, Math.cos(pos.hd)*back);
-      ctl.target.lerp(tgt.clone().add(new THREE.Vector3(Math.sin(pos.hd)*6, 0, -Math.cos(pos.hd)*6)), 0.12);
+      ctl.target.lerp(tgt.clone().add(new THREE.Vector3(Math.sin(pos.hd)*ahead, 0, -Math.cos(pos.hd)*ahead)), 0.12);
       cam.position.lerp(tgt.clone().add(camOff), 0.06);
     }
   }

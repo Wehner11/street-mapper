@@ -255,7 +255,7 @@ async function paintPending(force){
 }
 
 // ---------------- lane markings: one track per painted line ----------------
-function newTrack(){ return {id: S.nextId++, e:[], n:[], s:[], w:[], last:null, lastS:-1e9, nObs:0, dv:0, yv:0, kv:0, lv:0, qv:[0,0,0,0], seen:new Map(), paint:new Map(), keys:new Set(), known:null, ev:0, built:null, changed:true}; }
+function newTrack(){ return {id: S.nextId++, e:[], n:[], s:[], w:[], last:null, lastS:-1e9, nObs:0, dv:0, yv:0, kv:0, fv:0, lv:0, qv:[0,0,0,0], seen:new Map(), paint:new Map(), keys:new Set(), known:null, ev:0, built:null, changed:true}; }
 function lineSamples(L, pose){
   const sn = Math.sin(pose.hd), cs = Math.cos(pose.hd), fa = Math.max(L.f0, 4.5), fb = Math.min(L.f1, 22), out = [];   // near part only: a small heading error swings the far end sideways
   if (fb - fa < 2.5) return out;
@@ -280,13 +280,18 @@ function routeOff(p){
   let lo = 0, hi = F.length-1; while (lo < hi){ const m = (lo + hi + 1) >> 1; if (F[m].pose.s <= p.s) lo = m; else hi = m - 1; }
   const q = F[lo].pose; return (p.e - q.e)*Math.cos(q.hd) - (p.n - q.n)*Math.sin(q.hd);
 }
+const isEdge = T => T.kv > T.lv*0.5;   // a track of the road's edge (curb or end of the pavement), not of paint: the two are never mixed
+// Places where the road was seen to be open at the side (side streets, driveways): counted per square metre
+function noteOpen(tracks, F, pose){ if (!F.open || !F.open.length) return; const O = tracks.open || (tracks.open = new Map()), sn = Math.sin(pose.hd), cs = Math.cos(pose.hd);
+  for (const g of F.open) for (let i=0;i+1<g.p.length;i++){ const [a, b] = [g.p[i], g.p[i+1]], n = Math.max(1, Math.ceil(b[0] - a[0])); for (let k=0;k<n;k++){ const f = a[0] + (b[0]-a[0])*k/n, r = a[1] + (b[1]-a[1])*k/n, key = Math.round(pose.e + f*sn + r*cs) + ',' + Math.round(pose.n + f*cs - r*sn); O.set(key, (O.get(key)||0) + 1); } } }
+const isOpen = (O, e, n) => { if (!O) return false; let c = 0; for (let i=-1;i<=1;i++) for (let j=-1;j<=1;j++) c += O.get(Math.round(e + i) + ',' + Math.round(n + j)) || 0; return c >= 3; };
 function addFrame(tracks, F, pose){
-  const obs = [];
+  const obs = []; noteOpen(tracks, F, pose);
   for (const L of F.lines){ if (L.now === 0){ const T = tracks.find(T => T.keys.has(L.id)); if (T) knowPaint(T, L, pose); continue; } const pts = lineSamples(L, pose); if (pts.length >= 3) obs.push({L, pts}); }
   const pairs = [], byId = new Map(), own = new Set();
   // the road tracker numbers its lines: the same number is the same paint, wherever GPS puts it
   obs.forEach((o, oi) => { if (o.L.id == null) return; const T = tracks.find(T => T.keys.has(o.L.id)); if (T && !own.has(T)){ byId.set(oi, T); own.add(T); } });
-  for (let oi=0; oi<obs.length; oi++) if (!byId.has(oi)) for (const T of tracks){ if (own.has(T)) continue; if (pose.s - T.lastS > 30) continue; const d = trackDist(T, obs[oi].pts); if (d < 0.8) pairs.push({oi, T, d}); }
+  for (let oi=0; oi<obs.length; oi++) if (!byId.has(oi)) for (const T of tracks){ if (own.has(T) || isEdge(T) !== !!obs[oi].L.k) continue; if (pose.s - T.lastS > (obs[oi].L.k ? 8 : 30)) continue; const d = trackDist(T, obs[oi].pts); if (d < 0.8) pairs.push({oi, T, d}); }
   pairs.sort((a,b) => a.d - b.d);
   const usedO = new Set(), usedT = new Set(), assign = new Map(byId);
   for (const p of pairs){ if (usedO.has(p.oi) || usedT.has(p.T)) continue; usedO.add(p.oi); usedT.add(p.T); assign.set(p.oi, p.T); }
@@ -294,7 +299,7 @@ function addFrame(tracks, F, pose){
     let T = assign.get(oi); if (!T){ T = newTrack(); tracks.push(T); }
     const L = o.L, len = o.pts.length, q = L.id != null ? 1 : Math.min(1, (L.n || 20)/20); if (L.id != null) T.keys.add(L.id);
     for (const p of o.pts){ const w = q/(1 + (p.f/12)**2); T.e.push(p.e); T.n.push(p.n); T.s.push(p.s); T.w.push(w); }
-    T.last = o.pts; T.lastS = pose.s; T.nObs++; T.ev++; T.dv += (L.d ? 1 : 0)*len; T.yv += (L.y ? 1 : 0)*len; T.kv += (L.k ? 1 : 0)*len; if (L.q) T.qv[L.q] += len; T.lv += len; T.changed = true;
+    T.last = o.pts; T.lastS = pose.s; T.nObs++; T.ev++; T.dv += (L.d ? 1 : 0)*len; T.yv += (L.y ? 1 : 0)*len; T.kv += (L.k ? 1 : 0)*len; T.fv += (L.k === 2 ? 1 : 0)*len; if (L.q) T.qv[L.q] += len; T.lv += len; T.changed = true;
     if (L.known){ knowPaint(T, L, pose); return; }
     // where paint actually is along the line (to draw the dashes where they really are)
     for (let f = Math.max(5, L.f0); f <= Math.min(18, L.f1); f += 0.5){ const b = Math.floor(pose.s + f);
@@ -333,13 +338,13 @@ function buildTrack(T, sigma, minObs, minLen){
   for (const p of out){ const q = cur[cur.length-1];
     if (K && K.get(Math.floor(p.s)) === 0){ if (cur.length){ cur.bare1 = true; segs.push(cur); cur = []; } cur.bare0 = true; continue; }   // the paint really stops here
     if (q && p.s - q.s > 1.5 && bare(q.s, p.s)){ cur.bare1 = true; segs.push(cur); cur = []; cur.bare0 = true; }
-    else if (q && p.s - q.s > 30){ segs.push(cur); cur = []; }
+    else if (q && p.s - q.s > (curb ? 7 : 30)){ segs.push(cur); cur = []; }   // a curb that is gone for longer is a side street or a driveway
     else if (q && p.s - q.s > 1.5) for (let s = q.s + 1; s < p.s - 0.5; s += 1){ const k = (s - q.s)/(p.s - q.s); cur.push({s, e: q.e + (p.e-q.e)*k, n: q.n + (p.n-q.n)*k, inf: true}); }
     cur.push(p); }
   if (cur.length) segs.push(cur);
   const res = [];
   for (const sg of segs){ if (sg.length < minLen) continue;
-    res.push({tid: T.id, bare0: !!sg.bare0, bare1: !!sg.bare1, pts: sg, dashed, yellow, curb, measured, double, ev: T.ev,
+    res.push({tid: T.id, bare0: !!sg.bare0, bare1: !!sg.bare1, pts: sg, dashed, yellow, curb, soft: curb && T.fv > T.kv*0.5, measured, double, ev: T.ev,
       paint: sg.map(p => { if (!dashed) return 1; if (p.inf) return stylized(p.s); if (measured){ const sb = Math.floor(p.s), se = T.seen.get(sb)||0; if (se) return (T.paint.get(sb)||0)/se >= 0.5 ? 1 : 0; } return stylized(p.s); })}); }
   return res;
 }
@@ -348,12 +353,12 @@ function mergeTracks(tracks, sNow, tol=0.55){
   const live = tracks.filter(T => T.nObs >= 2 && (sNow == null || T.lastS > sNow - 250));
   const pts = new Map(); for (const T of live){ const b = buildTrack(T, 1.5, 1, 1); const m = new Map(); if (b) for (const sg of b) for (const p of sg.pts) m.set(Math.floor(p.s), p); pts.set(T, m); }
   for (let a=0; a<live.length; a++){ const A = live[a]; if (A.dead) continue;
-    for (let b=a+1; b<live.length; b++){ const B = live[b]; if (B.dead) continue;
+    for (let b=a+1; b<live.length; b++){ const B = live[b]; if (B.dead || isEdge(A) !== isEdge(B)) continue;
       const ma = pts.get(A), mb = pts.get(B), ds = [];
       for (const [k, p] of mb){ const q = ma.get(k); if (q) ds.push(Math.hypot(q.e-p.e, q.n-p.n)); }
       if (ds.length >= 5 && median(ds) < tol){
         for (let i=0;i<B.s.length;i++){ A.e.push(B.e[i]); A.n.push(B.n[i]); A.s.push(B.s[i]); A.w.push(B.w[i]); }
-        A.nObs += B.nObs; A.ev += B.ev; A.dv += B.dv; A.yv += B.yv; A.kv += B.kv; A.lv += B.lv; if (B.qv) for (let q=1;q<4;q++) A.qv[q] += B.qv[q];
+        A.nObs += B.nObs; A.ev += B.ev; A.dv += B.dv; A.yv += B.yv; A.kv += B.kv; A.fv += B.fv||0; A.lv += B.lv; if (B.qv) for (let q=1;q<4;q++) A.qv[q] += B.qv[q];
         for (const [k,v] of B.seen) A.seen.set(k, (A.seen.get(k)||0)+v); for (const [k,v] of B.paint) A.paint.set(k, (A.paint.get(k)||0)+v);
         for (const [k,p] of mb) if (!ma.has(k)) ma.set(k, p);
         for (const k of B.keys) A.keys.add(k); if (B.known){ if (!A.known) A.known = new Map(); for (const [k,v] of B.known) if (v || !A.known.has(k)) A.known.set(k, v); }
@@ -364,7 +369,7 @@ function mergeTracks(tracks, sNow, tol=0.55){
 function pack(L, extra){
   const n = L.pts.length, pts = new Float32Array(n*2), paint = new Uint8Array(n), inf = new Uint8Array(n);
   L.pts.forEach((p, i) => { pts[i*2] = p.e; pts[i*2+1] = p.n; paint[i] = L.paint ? L.paint[i] : 1; inf[i] = p.inf ? 1 : 0; });
-  return {id: L.id || ('t'+L.tid), pts, paint, inf, yellow: !!L.yellow, dashed: !!L.dashed, curb: !!L.curb, double: L.double || undefined, ev: L.ev||1, conf: L.conf != null ? +L.conf.toFixed(2) : Math.min(1, (L.ev||1)/10), ...extra};
+  return {id: L.id || ('t'+L.tid), pts, paint, inf, yellow: !!L.yellow, dashed: !!L.dashed, curb: !!L.curb, soft: L.soft || undefined, double: L.double || undefined, ev: L.ev||1, conf: L.conf != null ? +L.conf.toFixed(2) : Math.min(1, (L.ev||1)/10), ...extra};
 }
 function emitLive(force){
   const now = performance.now(); if (!force && (now - S.lastEmit < 700 || !S.dirty)) return;
@@ -431,7 +436,7 @@ function toRoad(R, lines){
     const st = new Map();
     for (let i=0;i<L.pts.length;i++){ const p = L.pts[i], q = refProj(R, p.e, p.n), k = Math.round(q.s); if (!st.has(k)) st.set(k, {d: q.d, paint: L.paint ? L.paint[i] : 1, inf: !!p.inf, dashed: L.dashed}); }
     const ks = [...st.keys()].sort((a,b)=>a-b);
-    return {id: L.id, bare0: L.bare0, bare1: L.bare1, st, s0: ks[0], s1: ks[ks.length-1], yellow: L.yellow, dashed: L.dashed, curb: L.curb, double: L.double, ev: L.ev};
+    return {id: L.id, bare0: L.bare0, bare1: L.bare1, st, s0: ks[0], s1: ks[ks.length-1], yellow: L.yellow, dashed: L.dashed, curb: L.curb, soft: L.soft, double: L.double, ev: L.ev};
   }).filter(m => m.st.size >= 3);
 }
 const dAt = (m, s) => { const p = m.st.get(s); return p ? p.d : null; };
@@ -447,14 +452,14 @@ function infer(R, M, stats, ctx){
   const occupied = (s, d, self, tol=0.8) => M.some(o => o !== self && o.st.has(s) && Math.abs(o.st.get(s).d - d) < tol);
   // 2. the usual lane width here
   const widths = [], sMin = Math.min(...M.map(m=>m.s0)), sMax = Math.max(...M.map(m=>m.s1));
-  for (let s = Math.ceil(sMin); s <= sMax; s += 3){ const ds = M.map(m => dAt(m, s)).filter(d => d != null).sort((a,b)=>a-b);
+  for (let s = Math.ceil(sMin); s <= sMax; s += 3){ const ds = M.filter(m => !m.curb).map(m => dAt(m, s)).filter(d => d != null).sort((a,b)=>a-b);
     for (let i=0;i+1<ds.length;i++){ const g = ds[i+1]-ds[i]; if (g > 2.6 && g < 4.6) widths.push(g); } }
   const LW = median(widths) || 3.6; stats.laneWidth = +LW.toFixed(2);
   // 0. what can't be a lane marking: short pieces lying inside a lane between two long lines (hood reflections,
   //    tar seams, skid marks), and pieces running across the others' direction
   const lenOf = m => m.s1 - m.s0, slopes = M.filter(m => lenOf(m) > 25).map(m => endSlope(m, true));
   const typSlope = median(slopes) ?? 0;
-  for (let i=M.length-1;i>=0;i--){ const m = M[i]; if (lenOf(m) > 30) continue;
+  for (let i=M.length-1;i>=0;i--){ const m = M[i]; if (m.curb || lenOf(m) > 30) continue;
     let inside = 0, tot = 0;
     for (const [s, p] of m.st){ tot++; const ds = M.filter(o => o !== m && lenOf(o) > 40).map(o => dAt(o, s)).filter(d => d != null);
       const l = Math.max(-1e9, ...ds.filter(d => d < p.d - 0.6)), r = Math.min(1e9, ...ds.filter(d => d > p.d + 0.6)); if (r - l < 5) inside++; }
@@ -468,8 +473,12 @@ function infer(R, M, stats, ctx){
   //    through the gap keeps the road's curvature. Ends that point apart (a ramp splitting off) are not joined.
   const joinAll = () => { let joined = true;
   while (joined){ joined = false; M.sort((a,b) => a.s0 - b.s0);
-    outer: for (const A of M){ for (const B of M){ if (A === B || B.s0 <= A.s1 || B.s0 - A.s1 > 80 || A.yellow !== B.yellow || A.bare1 || B.bare0) continue;
+    outer: for (const A of M){ for (const B of M){ if (A === B || B.s0 <= A.s1 || B.s0 - A.s1 > 80 || A.yellow !== B.yellow || !!A.curb !== !!B.curb || A.bare1 || B.bare0) continue;
       const gap = B.s0 - A.s1, mA = endSlope(A, true), mB = endSlope(B, false), dA = A.st.get(A.s1).d, dB = B.st.get(B.s0).d;
+      if (A.curb){   // the road's edge: joined where it was only out of view, never across a side street or driveway that was seen to be open
+        if (Math.abs(dA - dB) > 0.5 + gap*0.012) continue; let open = 0; for (let s = A.s1+1; s < B.s0; s++){ const u = (s - A.s1)/gap, q = refPoint(R, s, dA + (dB - dA)*u); if (isOpen(ctx.openings, q.e, q.n)) open++; } if (open >= 3) continue;
+        for (let s = A.s1+1; s < B.s0; s++){ const u = (s - A.s1)/gap; A.st.set(s, {d: dA + (dB - dA)*(3*u*u - 2*u*u*u), paint: 1, inf: gap > 7, dashed: false}); }
+        for (const [s, p] of B.st) A.st.set(s, p); A.soft = A.soft && B.soft; A.s1 = B.s1; A.bare1 = B.bare1; A.ev += B.ev; M.splice(M.indexOf(B), 1); stats.joined++; joined = true; break outer; }
       if (Math.abs(dA + mA*gap - dB) > 0.45 + gap*0.012 || Math.abs(mA - mB) > 0.05) continue;
       for (let s = A.s1+1; s < B.s0; s++){ const u = (s - A.s1)/gap, h00 = 2*u*u*u - 3*u*u + 1, h10 = u*u*u - 2*u*u + u, h01 = -2*u*u*u + 3*u*u, h11 = u*u*u - u*u;
         A.st.set(s, {d: h00*dA + h10*gap*mA + h01*dB + h11*gap*mB, paint: A.dashed ? stylized(s) : 1, inf: true, dashed: A.dashed}); }
@@ -479,9 +488,9 @@ function infer(R, M, stats, ctx){
   joinAll();
   // 4. carry a line on where a parallel neighbour keeps going at the same spacing (≤ 100 m), stopping where
   //    anything else is, or where the neighbour bends away (ramps, lane drops: those lines really end)
-  for (const A of M.slice()){ if (A.inferred || A.s1 - A.s0 < 30) continue;
+  for (const A of M.slice()){ if (A.inferred || A.curb || A.s1 - A.s0 < 30) continue;
     for (const dir of [1, -1]){ if (dir > 0 ? A.bare1 : A.bare0) continue; const sEnd = dir > 0 ? A.s1 : A.s0, dEnd = A.st.get(sEnd).d, mA = endSlope(A, dir > 0);
-      const nb = M.filter(B => B !== A && !B.inferred && B.st.has(sEnd) && Math.abs(B.st.get(sEnd).d - dEnd) > LW*0.7 && Math.abs(B.st.get(sEnd).d - dEnd) < LW*2.3 && (dir > 0 ? B.s1 > sEnd + 15 : B.s0 < sEnd - 15));
+      const nb = M.filter(B => B !== A && !B.inferred && !B.curb && B.st.has(sEnd) && Math.abs(B.st.get(sEnd).d - dEnd) > LW*0.7 && Math.abs(B.st.get(sEnd).d - dEnd) < LW*2.3 && (dir > 0 ? B.s1 > sEnd + 15 : B.s0 < sEnd - 15));
       if (!nb.length) continue;
       const B = nb.sort((x,y) => Math.abs(x.st.get(sEnd).d - dEnd) - Math.abs(y.st.get(sEnd).d - dEnd))[0], off = dEnd - B.st.get(sEnd).d, mB = slopeAt(B, sEnd);
       if (mB == null || Math.abs(mA - mB) > 0.03) continue;
@@ -492,7 +501,7 @@ function infer(R, M, stats, ctx){
   joinAll();   // carried-on lines may now meet the next piece of the same line
   // 3. a line missing between two lines two lanes apart (hidden by traffic all the way): put it back, dashed white
   const mids = new Map();
-  for (let s = Math.ceil(sMin); s <= sMax; s++){ const here = M.map(m => dAt(m, s)).filter(d => d != null).sort((a,b)=>a-b);
+  for (let s = Math.ceil(sMin); s <= sMax; s++){ const here = M.filter(m => !m.curb).map(m => dAt(m, s)).filter(d => d != null).sort((a,b)=>a-b);
     for (let i=0;i+1<here.length;i++){ const g = here[i+1] - here[i]; if (g > LW*1.7 && g < LW*2.3){ const d = (here[i] + here[i+1])/2, key = Math.round(d/1.5); if (!mids.has(key)) mids.set(key, new Map()); mids.get(key).set(s, d); } } }
   for (const run of mids.values()){ const ks = [...run.keys()].sort((a,b)=>a-b); let seg = [];
     const flush = () => { if (seg.length >= 20){ const m = {id: 'inf'+(stats.added+1), st: new Map(), s0: seg[0], s1: seg[seg.length-1], yellow: false, dashed: true, ev: 0, inferred: 'missing lane line'};
@@ -504,26 +513,26 @@ function infer(R, M, stats, ctx){
   const Y = M.filter(m => m.yellow && !m.inferred && dMed(m) < 0);
   for (const yl of Y){
     const yd0 = dMed(yl), right = M.filter(m => m !== yl && !m.yellow && !m.inferred && dMed(m) > yd0);
-    const lanesRight = new Set(right.map(m => Math.round((dMed(m) - yd0)/LW)));
+    const lanesRight = new Set(right.filter(m => !m.curb).map(m => Math.round((dMed(m) - yd0)/LW)));
     const oncoming = (ctx.oncoming || 0) >= 2, passing = yl.dashed;
     const town = ctx.vMed == null || ctx.vMed < 22;
     const confirmed = (oncoming || passing) && town && right.length && lanesRight.size <= 2;
     stats.twoWay = stats.twoWay || {}; stats.twoWay[yl.id] = {oncoming: ctx.oncoming||0, passing, town, lanesRight: lanesRight.size, confirmed: !!confirmed};
     if (!confirmed) continue;
-    for (const m of right){ const mm = {id: 'mir_'+m.id, st: new Map(), s0: 1e9, s1: -1e9, yellow: false, dashed: m.dashed, curb: !!m.curb, ev: 0, inferred: 'other direction'};
+    for (const m of right){ const mm = {id: 'mir_'+m.id, st: new Map(), s0: 1e9, s1: -1e9, yellow: false, dashed: m.dashed, curb: !!m.curb, soft: m.soft, ev: 0, inferred: 'other direction'};
       for (const [s, p] of m.st){ const yd = dAt(yl, s); if (yd == null) continue; const d = 2*yd - p.d; if (occupied(s, d, null, 0.9)) continue;
         mm.st.set(s, {d, paint: m.dashed ? stylized(s) : 1, inf: true, dashed: p.dashed}); mm.s0 = Math.min(mm.s0, s); mm.s1 = Math.max(mm.s1, s); }
       if (mm.st.size >= 15){ M.push(mm); stats.mirrored++; } } }
   // lane count along the road (for the highway cross-check)
   ctx.laneCount = [];
-  for (let s = Math.ceil(sMin); s <= sMax; s += 25){ const ds = M.filter(m => !m.inferred || m.inferred === 'missing lane line').map(m => dAt(m, s)).filter(d => d != null); if (ds.length >= 2) ctx.laneCount.push({s, lanes: Math.round((Math.max(...ds) - Math.min(...ds))/LW)}); }
+  for (let s = Math.ceil(sMin); s <= sMax; s += 25){ const ds = M.filter(m => !m.curb && (!m.inferred || m.inferred === 'missing lane line')).map(m => dAt(m, s)).filter(d => d != null); if (ds.length >= 2) ctx.laneCount.push({s, lanes: Math.round((Math.max(...ds) - Math.min(...ds))/LW)}); }
   // back to map coordinates
   return M.map(m => {
     const ks = [...m.st.keys()].sort((a,b)=>a-b), ds = smoothArr(ks.map(s => m.st.get(s).d), 1.2), pts = [], paint = [];
     let prevS = null;
     ks.forEach((s, i) => { const p = m.st.get(s), q = refPoint(R, s, ds[i]); if (prevS != null && s - prevS > 5){ pts.push(null); paint.push(0); } prevS = s; pts.push({e: q.e, n: q.n, inf: p.inf}); paint.push(p.paint); });
     const all = pts.filter(Boolean), frac = all.filter(p => !p.inf).length/Math.max(1, all.length);
-    return {id: m.id, pts, paint, yellow: m.yellow, dashed: m.dashed, curb: !!m.curb, double: m.double, ev: m.ev,
+    return {id: m.id, pts, paint, yellow: m.yellow, dashed: m.dashed, curb: !!m.curb, soft: m.soft, double: m.double, ev: m.ev,
       conf: m.inferred ? (m.inferred === 'other direction' ? 0.25 : 0.4) : Math.min(1, 0.3 + m.ev/12)*(0.5 + 0.5*frac), inferred: m.inferred || null};
   });
 }
@@ -569,7 +578,7 @@ async function improve(m){
   prog(0.05, 'Improving map: joining lane lines'); await sleep0();
   let tracks = [];
   S.frames.forEach((F, i) => addFrame(tracks, F, poses[i]));
-  tracks = mergeTracks(tracks, null, 0.9);
+  const openings = tracks.open; tracks = mergeTracks(tracks, null, 0.9);
   const lines = [];
   for (const T of tracks){ const b = buildTrack(T, 3, 5, 12); if (b) for (const L of b) lines.push(L); }
   stats.observed = lines.length;
@@ -581,7 +590,7 @@ async function improve(m){
     const pts = []; for (let i=0;i<O.pts.length/2;i++) pts.push({e: O.pts[i*2], n: O.pts[i*2+1], inf: O.inf && O.inf[i]});
     if (pts.filter(p => refProj(R, p.e, p.n).dd < 900).length < 5) continue;
     let best = null, bd = 0.9;
-    for (const L of lines){ const ds = []; for (const p of pts){ let dm = 1e9; for (const q of L.pts) dm = Math.min(dm, (q.e-p.e)**2 + (q.n-p.n)**2); if (dm < 9) ds.push(Math.sqrt(dm)); }
+    for (const L of lines){ if (!!L.curb !== !!O.curb) continue; const ds = []; for (const p of pts){ let dm = 1e9; for (const q of L.pts) dm = Math.min(dm, (q.e-p.e)**2 + (q.n-p.n)**2); if (dm < 9) ds.push(Math.sqrt(dm)); }
       if (ds.length >= Math.min(8, pts.length*0.3)){ const md = median(ds); if (md < bd){ bd = md; best = L; } } }
     if (!best) continue;
     const wOld = (O.ev || 1)/((O.ev || 1) + (best.ev || 1));
@@ -593,7 +602,7 @@ async function improve(m){
   }
   // 3. common sense
   prog(0.15, 'Improving map: filling gaps with road sense'); await sleep0();
-  const ctx = {vMed: S.v ?? m.vGps ?? null, oncoming: m.oncoming || 0};
+  const ctx = {vMed: S.v ?? m.vGps ?? null, oncoming: m.oncoming || 0, openings};
   const stamp = Date.now().toString(36);
   const M = toRoad(R, lines.map((L, i) => ({...L, id: 'L'+stamp+'_'+i})));
   const out = [];
@@ -690,7 +699,7 @@ async function handle(m){
       await delRange('kf:'+S.key+':'); S.kf = []; kfIdx = 0; lastKfT = -1e9;
       break;
     case 'frame': {
-      const F = {t: m.t, pose: m.pose, odo: m.odo, lines: m.lines};
+      const F = {t: m.t, pose: m.pose, odo: m.odo, lines: m.lines.filter(L => !L.gap), open: m.lines.filter(L => L.gap)};
       S.frames.push(F); addFrame(S.tracks, F, m.pose); S.dirty = true;
       await paintPending(false);
       emitLive(false);

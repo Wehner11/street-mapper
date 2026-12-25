@@ -2,6 +2,7 @@ EgoLanes lane-boundary model by The Autoware Foundation (VisionPilot), Apache Li
 Source: https://huggingface.co/AutowareFoundation/ego_lanes (models/egolanes_fp32.onnx).
 Modified: weights stored as float16 (computed in float32) and the file split into parts.
 
-slim.onnx: Street mapper's own lane model. Its image encoder is EgoLanes' (as above, Apache-2.0, unchanged); the decoder is
-new, trained with tools/slim_lanes on (1) EgoLanes' answers and (2) hand-marked lane paint from comma10k
-(https://github.com/commaai/comma10k, Copyright (c) 2020 Comma.ai, Inc., MIT License).
+slim3.onnx: Street mapper's own lane model. Its image encoder is EgoLanes' (as above, Apache-2.0, unchanged); the decoder is
+new, trained with tools/slim_lanes on (1) EgoLanes' answers and (2) hand-marked pictures from comma10k
+(https://github.com/commaai/comma10k, Copyright (c) 2020 Comma.ai, Inc., MIT License). It answers with seven maps: the left
+and the right line of the car's lane, all paint, the road's edge, road, vehicles, and the own car (dash, hood, phone holder).

@@ -72,9 +72,12 @@ W.laneType = v => (v[0]+v[1] >= 1.0) ? (v[1] > v[0]*0.6 ? 'yellow' : 'white') : 
 // things.js works out where each stands from all looks at it. A thing is only shown (ob.sure) when enough looks from
 // different places agree on it, and when it was not missing in most photos that should have shown it.
 const FAM = {sign: 's', stop: 's', tlight: 'l'};
+W.replace = ob => { if (ob.F && ob.rays && ob.rays.length && !ob.kept) place(ob); W.dirty.objs = true; };   // something new is known about a sign (what it is): work out its place again
 const kindOf = ob => ob.o === 'tlight' ? 'tlight' : ob.o === 'stop' ? 'stop' : THINGS.KNOWN[ob.cat] ? ob.cat : 'sign';
+// A sign found in the official catalogue has a known size, which says a lot about how far away it is
+const knownOf = ob => { const k = kindOf(ob), id = ob.o !== 'tlight' && typeof SIGNLIB !== 'undefined' ? SIGNLIB.of(ob) : null; if (!id) return k; const [w] = SIGNLIB.size(id), K = THINGS.KNOWN[k]; return {...K, w, dw: ob.o === 'stop' ? 0.12 : 0.17}; };
 function place(ob){
-  const F = ob.F = THINGS.fit(ob.rays, kindOf(ob), ob.F && ob.rays.length > 1 ? ob.F : null, ob.base);
+  const F = ob.F = THINGS.fit(ob.rays, knownOf(ob), ob.F && ob.rays.length > 1 ? ob.F : null, ob.base);
   if (!ob.manual){ ob.e = F.e; ob.n = F.n; } ob.up = F.up; ob.err = F.err; ob.pw = Math.min(50, 1/Math.max(0.15, F.err)**2); ob.w = ob.o === 'tlight' ? 0.36 : Math.exp(F.lw);
   if (ob.info && ob.hd != null){ const r = ob.rays[ob.rays.length-1], h = ob.hd - Math.PI, side = (F.e - r.e)*Math.cos(h) - (F.n - r.n)*Math.sin(h); ob.info.mount = Math.abs(side) < 7.5 && F.up > 4.2 ? 'mast arm' : 'pole'; ob.info.arm = Math.max(3, Math.min(12, 7 - side)); ob.info.up = +F.up.toFixed(1); }
   judge(ob);
@@ -163,7 +166,7 @@ W.consolidate = (final) => {
 
 // ---- lane markings as clean lines (built by the post-processing worker) ----
 let frozen = [], pathStart = 0;
-const plainLine = L => ({id:L.id, guide:L.guide||undefined, pts:Array.from(L.pts, v=>Math.round(v*100)/100), paint:Array.from(L.paint||[]), inf:Array.from(L.inf||[]), yellow:!!L.yellow, dashed:!!L.dashed, curb:!!L.curb, ev:L.ev||1, conf:L.conf!=null?L.conf:1, inferred:L.inferred||null, grid:L.grid||undefined, double:L.double||undefined});
+const plainLine = L => ({id:L.id, guide:L.guide||undefined, pts:Array.from(L.pts, v=>Math.round(v*100)/100), paint:Array.from(L.paint||[]), inf:Array.from(L.inf||[]), yellow:!!L.yellow, dashed:!!L.dashed, curb:!!L.curb, soft:L.soft||undefined, ev:L.ev||1, conf:L.conf!=null?L.conf:1, inferred:L.inferred||null, grid:L.grid||undefined, double:L.double||undefined});
 // A drive starts: what's on the map already stays; this drive's lines are added on top.
 W.freezeLines = () => { frozen = W.lines.map(plainLine); W.lines = frozen.slice(); liveL.clear(); pathStart = W.path.length; };
 W.frozenLines = () => frozen;
@@ -182,7 +185,7 @@ W.setMarks = (list) => {
 W.setGridLines = (list) => { W.lines = W.lines.filter(L => !L.grid).concat(list.map(L => plainLine({...L, id: 'G' + (W.nextId++)}))); frozen = W.lines.slice(); liveL.clear(); W.dirty.lines = true; };
 W.setImprovedLines = (list, absorbed) => { const gone = new Set(absorbed||[]); W.lines = frozen.filter(L => !gone.has(L.id)).concat(list.map(plainLine)); frozen = W.lines.slice(); liveL.clear(); W.dirty.lines = true; };
 // Video drives: the route as worked out over the whole drive replaces the one drawn while it ran.
-W.setRoute = (pts) => { W.path.length = Math.min(W.path.length, pathStart); let last = null;
+W.setRoute = (pts) => { W.path.length = Math.min(W.path.length, pathStart); rSrc = null; let last = null;
   for (const [e,n] of pts){ if (last && Math.hypot(last[0]-e, last[1]-n) < 0.8) continue; last = [e, n, null, Date.now()]; W.path.push(last); } W.dirty.path = true; };
 W.setTile = (t) => { const old = W.tiles.get(t.key); if (old && old.bm && old.bm !== t.bm) old.bm.close?.(); W.tiles.set(t.key, t); (W.tileQ || (W.tileQ = new Set())).add(t.key); W.dirty.tiles = true; };
 
@@ -527,10 +530,9 @@ W.prepElevation = () => {
   const diffs=[];
   if (W.origin) for (let i=0;i<W.alts.length;i+=Math.max(1,Math.floor(W.alts.length/300))){ const [e,n,a]=W.alts[i]; const ll=W.toLatLon(e,n), d=demAt(ll.lat,ll.lon); if(d!=null) diffs.push(a-d); }
   diffs.sort((a,b)=>a-b); offset = diffs.length ? diffs[diffs.length>>1] : null;
-  base0 = null; base0 = W.elev(0,0,true);
+  rSrc = null; base0 = null; base0 = W.elev(0,0,true);
 };
-W.elev = (e, n, raw) => {
-  if (!W.origin) return 0;
+function ground(e, n){
   const ll = W.toLatLon(e,n), d = demAt(ll.lat, ll.lon);
   // own samples within ~40 m, inverse-distance weighted (looked up through 20 m buckets)
   let sw=0, sv=0; const bi=Math.floor(e/20), bj=Math.floor(n/20);
@@ -546,8 +548,32 @@ W.elev = (e, n, raw) => {
   if (d!=null){ h = d + (sw? sv/sw * Math.min(1, sw) : 0); }
   else if (sw){ h = sv/sw; }
   else h = base0 ?? 0;
+  return h;
+}
+// ---- One road surface ----
+// A terrain model is a coarse grid and GPS heights wander, but a road is level from edge to edge and smooth along its length. So everything
+// on and beside the road (asphalt, lines, curbs, posts) takes its height from the way that was driven; further out it runs over into the ground.
+const RC = 25, FLAT = 26, FADE = 46, out = d2 => Math.max(0, Math.min(1, (Math.sqrt(d2) - FLAT)/(FADE - FLAT))), rGrid = new Map(), rNear = new Map(), rKey = (i, j) => (i + 40000)*100000 + j + 40000; let rPts = [], rAhead = [], rSrc = null, rLen = 0;
+function smoothRoad(L, from){ for (let i=Math.max(0, from);i<L.length;i++){ const p = L[i]; let sw = 1, sh = p.z; for (const d of [-1, 1]) for (let j=i+d; j>=0 && j<L.length && L[j].run === p.run && Math.abs(L[j].c - p.c) < 36; j+=d){ const w = Math.exp(-((L[j].c - p.c)**2)/288); sw += w; sh += w*L[j].z; } p.h = sh/sw; } }
+function syncRoad(){
+  const P = W.path; if (P !== rSrc || P.length < rLen){ rSrc = P; rLen = 0; rPts = []; rAhead = []; rGrid.clear(); rNear.clear(); } if (P.length === rLen) return;
+  const n0 = rPts.length; let last = rPts[n0-1];
+  for (let i=rLen;i<P.length;i++){ const [e, n] = P[i], d = last ? Math.hypot(e - last.e, n - last.n) : 1e9; if (d < 4) continue; const p = {e, n, z: ground(e, n), h: 0, run: !last ? 0 : d > 30 ? last.run + 1 : last.run, c: d > 30 ? 0 : last.c + d}; rPts.push(p); last = p;
+    const a = Math.floor(e/RC), b = Math.floor(n/RC), k = rKey(a, b); let L = rGrid.get(k); if (!L) rGrid.set(k, L = []); L.push(p); for (let x=-2;x<=2;x++) for (let y=-2;y<=2;y++) rNear.delete(rKey(a+x, b+y)); }
+  rLen = P.length; if (rPts.length === n0) return;
+  // the way ahead isn't driven yet: straight on, over the ground as it is there
+  const q = rPts[Math.max(0, rPts.length - 4)], te = last.e - q.e, tn = last.n - q.n, l = Math.hypot(te, tn); rAhead = []; if (l > 3 && q.run === last.run) for (let i=1;i<=18;i++){ const e = last.e + te/l*4*i, n = last.n + tn/l*4*i; rAhead.push({e, n, z: ground(e, n), h: 0, run: last.run, c: last.c + 4*i}); }
+  const c0 = Math.max(0, n0 - 20); smoothRoad(rPts.slice(c0).concat(rAhead), Math.max(0, n0 - 9 - c0));
+}
+function nearRoad(e, n){ const a = Math.floor(e/RC), b = Math.floor(n/RC), k = rKey(a, b); let L = rNear.get(k); if (!L){ L = []; for (let x=-2;x<=2;x++) for (let y=-2;y<=2;y++){ const q = rGrid.get(rKey(a+x, b+y)); if (q) for (const p of q) L.push(p); } rNear.set(k, L); } return L; }
+W.elev = (e, n, raw) => {
+  if (!W.origin) return 0; syncRoad(); let sw = 0, sh = 0, dm = 2500;
+  for (const L of [nearRoad(e, n), rAhead]) for (const p of L){ const d2 = (p.e - e)**2 + (p.n - n)**2; if (d2 > 2500) continue; if (d2 < dm) dm = d2; const w = Math.exp(-d2/72); sw += w; sh += w*p.h; }
+  let h; if (!sw) h = ground(e, n); else { const t = out(dm), k = t*t*(3 - 2*t); h = sh/sw; if (k > 0) h = h*(1 - k) + ground(e, n)*k; }
   return raw ? h : h - (base0 ?? h);
 };
+// 1 on the road's own surface, 0 out on the open ground
+W.onRoad = (e, n) => { if (!W.origin) return 0; syncRoad(); let dm = 2500; for (const L of [nearRoad(e, n), rAhead]) for (const p of L) dm = Math.min(dm, (p.e - e)**2 + (p.n - n)**2); return 1 - out(dm); };
 
 // ---- Save / load (IndexedDB on this device) ----
 const DB='street-mapper', ST='map';
@@ -586,7 +612,7 @@ W.geojson = () => {
   for (const m of W.findMedians()) F.push({type:'Feature',properties:{kind:'median', fill:m.fills.join(' + '), area_m2:Math.round(m.area), trees:m.trees, island_circle:m.round},geometry:{type:'Point',coordinates:ll(m.e,m.n)}});
   // lane markings: one line per painted marking; observed and inferred stretches are separate features
   for (const L of W.lines){ const n=L.pts.length/2; let run=null;
-    const push=()=>{ if(run && run.c.length>1) F.push({type:'Feature',properties:{kind:L.curb?'curb':'lane marking', color:L.curb?null:(L.yellow?'yellow':'white'), style:L.curb?'curb edge (no paint)':(L.dashed?'dashed':'solid'), inferred:!!run.inf, inferred_as:run.inf?(L.inferred||'gap fill'):null, confidence:L.conf, evidence:L.ev, in_intersection_guide:!!L.guide},geometry:{type:'LineString',coordinates:run.c}}); };
+    const push=()=>{ if(run && run.c.length>1) F.push({type:'Feature',properties:{kind:L.curb ? (L.soft ? 'edge of pavement' : 'curb') : 'lane marking', color:L.curb?null:(L.yellow?'yellow':'white'), style:L.curb ? (L.soft ? 'the pavement ends (no curb, no paint)' : 'curb edge (no paint)'):(L.dashed?'dashed':'solid'), inferred:!!run.inf, inferred_as:run.inf?(L.inferred||'gap fill'):null, confidence:L.conf, evidence:L.ev, in_intersection_guide:!!L.guide},geometry:{type:'LineString',coordinates:run.c}}); };
     for (let i=0;i<n;i++){ const inf=!!(L.inf&&L.inf[i]); if(!run||run.inf!==inf){ const keep=run&&run.c.length?run.c[run.c.length-1]:null; push(); run={inf,c:keep?[keep]:[]}; } run.c.push(ll(L.pts[i*2],L.pts[i*2+1])); }
     push(); }
   for (const k of W.marks) F.push({type:'Feature',properties:{kind:'road marking', marking:k.kind, direction:k.sub||null, text:k.text||null, color:k.yellow?'yellow':'white', length_m:k.ls, width_m:k.ld, heading_deg:Math.round(((k.hd*180/Math.PI)%360+360)%360)},geometry:{type:'Point',coordinates:ll(k.e,k.n)}});

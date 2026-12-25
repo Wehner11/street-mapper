@@ -27,6 +27,11 @@
   .grid { display:grid; grid-template-columns:1fr 1fr; gap:5px; }
   .cls { display:flex; align-items:center; gap:6px; text-align:left; padding:5px 7px; }
   .sw { width:14px; height:14px; border-radius:3px; flex:none; border:1px solid #0006; }
+  .tiles { display:grid; grid-template-columns:repeat(auto-fill, minmax(76px, 1fr)); gap:5px; }
+  .tile { display:flex; flex-direction:column; align-items:center; gap:3px; padding:5px 3px; min-width:0; }
+  .tile img, .swb { width:52px; height:52px; object-fit:contain; flex:none; }
+  .swb { display:flex; align-items:center; justify-content:center; font-size:9px; font-weight:700; line-height:1.05; border-radius:4px; overflow:hidden; text-align:center; }
+  .tile small { font-size:10px; line-height:1.15; max-height:2.3em; overflow:hidden; text-align:center; opacity:.85; overflow-wrap:anywhere; }
   .row { display:flex; gap:6px; align-items:center; margin:4px 0; }
   .muted { color:var(--dim); font-size:12px; }
   #items div { display:flex; justify-content:space-between; gap:6px; padding:3px 0; border-bottom:1px solid var(--line); font-size:12px; }
@@ -69,8 +74,9 @@
   <h2>Road markings (arrows, words)</h2>
   <div class="grid" id="markKinds"></div>
   <h2>Signs</h2>
-  <input id="signSearch" type="search" placeholder="Search: stop, speed, curve, R1-1…" maxlength="40" style="width:100%">
-  <div id="signList" class="grid" style="max-height:220px;overflow:auto;margin-top:6px"></div>
+  <select id="signGroup" style="width:100%;margin-bottom:6px" aria-label="Kind of sign"></select>
+  <input id="signSearch" type="search" placeholder="Search all: stop, speed 35, parking, R1-1…" maxlength="40" style="width:100%">
+  <div id="signList" class="tiles" style="max-height:340px;overflow:auto;margin-top:6px"></div>
   <div id="signPick" class="muted"></div>
   <h2>View</h2>
   <div class="row"><span class="muted">See-through</span><input id="alpha" type="range" min="0" max="100" value="35" style="flex:1"><button id="hideBtn" title="Hide all labels to see the picture (H)">Hide (H)</button></div>
@@ -95,7 +101,8 @@
   <div id="drop"><div><b>Open the drive pack</b> (the video and its .json together)<br>or the <b>debug export</b> (street-mapper-for-claude-….json).<br><br>A picture comes up every 500 ft of the drive. Paint the areas, draw the lines, box the traffic lights and signs,<br>then <b>Export labels for Claude</b> and upload that file.<br><br>Work is saved in this browser as you go.</div></div>
   <div id="hint"></div>
 </main>
-<script src="signdb.js"></script>
-<script src="label.js"></script>
+<script src="signdb.js?v=27fd6cc6"></script>
+<script src="signlib.js?v=27fd6cc6"></script>
+<script src="label.js?v=27fd6cc6"></script>
 </body>
 </html>

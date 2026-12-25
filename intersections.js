@@ -66,7 +66,7 @@ const IX = (() => {
       if (Math.abs(t) > 0.8 && Math.abs(t) >= Math.abs(turnOver(P, i-1, 15)) && Math.abs(t) >= Math.abs(turnOver(P, i+1, 15))) add(P[i].s, 2.2, t > 0 ? 'right turn' : 'left turn'); }
     // 2. lane lines stop: a stretch of 8–60 m with no line within 9 m of the route, lines before and after it
     const cov = new Uint8Array(Math.ceil(L) + 2);
-    for (const ln of (ctx.lines || [])){ const n = ln.pts.length/2;
+    for (const ln of (ctx.lines || [])){ if (ln.curb) continue; const n = ln.pts.length/2;   // paint only: a curb also stops at every driveway
       for (let k=0;k<n;k+=2){ if (ln.paint && ln.paint[k] === 0 && !ln.dashed) continue; if (ln.inf && ln.inf[k]) continue; const q = project(P, ln.pts[k*2], ln.pts[k*2+1]); if (q.dist > 12 || Math.abs(q.d) > 9) continue;
         { const k2 = Math.min(n-1, k+2), k1 = Math.max(0, k-2); if (k2 > k1){ const h = Math.atan2(ln.pts[k2*2]-ln.pts[k1*2], ln.pts[k2*2+1]-ln.pts[k1*2+1]); if (Math.abs(Math.sin(h - P[q.i].hd)) > 0.5) continue; } }   // a cross street's lines don't count
         const si = Math.round(q.s); for (let z=si-2;z<=si+2;z++) if (z >= 0 && z < cov.length) cov[z] = 1; } }

@@ -337,3 +337,21 @@ Not checked: new lane paint on a real walk video (the upload has stills only).
 - Whole-app test drive, day: 4 of 6 signs, both lights (0.1 and 0.8 m off), no phantom ones; before: 1 sign, lights 4-11 m off,
   about 9 phantom lights. Night: both lights (0.7 and 2.3 m), no sign yet. The finder is weak on this drive's drawn signs.
 - Not tried on a real iPhone yet.
+
+## Lane model v3, real road edges, official sign faces, a new map view (Dec 25)
+- Lane model v3 (same size and speed as v2) also sees the road, the road's edge, vehicles and the own car. On 400 held-out hand-marked
+  photos: lines 94.0% (v2 93.5%), road 96%, own car 97%, vehicles 87%, road's edge 82%.
+- Curbs and pavement ends come from what the camera sees, metre by metre, never from a guess: the edge stops where a street opens or
+  nothing was seen. Clean-up joins a curb over a stretch the phone could not see (up to 80 m), unless the road was seen to be open there.
+- Fewer false lines: a line needs road on its near side; a light strip half a metre wide is a concrete gutter, not paint; a faint echo
+  beside a clear line and a far line seen only a few times are not drawn. In the dark an edge only counts when the model is sure.
+- Whole-app test drive after clean-up, day: lines 94-96% found, 7-10 cm off (before 95-97%, 7-16 cm); 371 ft not real (before 1,476).
+  Right curb 78%, left curb 14%: an upright phone hardly ever has the left one in the picture. Night: lines 92-96% (far left 77%),
+  right curb 92%, both lights, 633 ft not real.
+- Signs: known signs are drawn from the official drawings (1,082, public domain) and their true width makes the distance better.
+  The label page has a picker with all of them. The finder still misses most of the drawn signs of the test drive: 3 of 6 by day, none
+  at night. An own US sign finder is being trained.
+- Map: one road surface. Asphalt, lines and posts take their height from the driven way, level from edge to edge; before, the ground
+  model hid lines under the asphalt on hills. Camera behind the car, asphalt as far ahead as the lines go, sign faces as signs from above.
+- New tests: tests/map_edges.js, tests/road_surface.js, tests/live/mapview.js and mapshow.js (pictures of the map to look at).
+- Safari's engine, whole app: ready in 6 s, 1.35 GB after 90 s. Not tried on a real iPhone yet.
