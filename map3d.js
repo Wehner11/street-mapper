@@ -313,6 +313,7 @@ const signMat = ob => { const c = ob.cat||''; return c==='warning'?MAT.warn : c=
 const SHAPE_SIZE = {octagon:[0.75,0.75], triangle:[0.9,0.8], diamond:[0.9,0.9], circle:[0.75,0.75], rect:[0.6,0.75], wide:[0.9,0.3], pentagon:[0.75,0.75], shield:[0.6,0.6], pennant:[0.9,0.6], cross:[1.2,1.2]};
 function signSize(ob){
   const lib = libOf(ob); if (lib) return SIGNLIB.size(lib);
+  if (ownPhoto(ob)){ const wide = /^(guide|business)$/.test(ob.cat||''), w = Math.max(0.3, Math.min(wide ? 9 : 1.6, ob.w || (wide ? 3 : 0.75))); return [w, Math.min(wide ? 6 : 1.8, w/ob.asp)]; }
   if (ob.cat === 'business') return [3, 1.6];
   if (ob.cat === 'guide' && ob.shape !== 'shield') return [3.6, 2.1];
   if (ob.cat === 'street name') return [1.3, 0.3];
@@ -339,10 +340,27 @@ const faceCache = new Map();
 const libOf = ob => typeof SIGNLIB === 'undefined' ? null : SIGNLIB.of(ob), libTex = new Map();
 if (typeof SIGNLIB !== 'undefined') SIGNLIB.onready = () => { W.dirty.objs = true; };
 function libFace(ob){ const id = libOf(ob); if (!id){ if (typeof SIGNLIB !== 'undefined' && (ob.mutcd || ob.lib) && !SIGNLIB.ready) SIGNLIB.load(); return null; }
-  let q = libTex.get(id); if (!q){ libTex.set(id, q = {m: null, bad: 0}); new THREE.TextureLoader().load(SIGNLIB.file(id), t => { t.minFilter = THREE.LinearMipmapLinearFilter; t.anisotropy = 4; const m = new THREE.MeshBasicMaterial({map: t, transparent: true, alphaTest: 0.5}); m.userData.size = SIGNLIB.size(id); q.m = m; W.dirty.objs = true; }, undefined, () => { q.bad++; if (q.bad < 3) setTimeout(() => libTex.delete(id), 8000); }); }
+  const key = id + (ob.flip && ob.lib === id ? '~' : ''); let q = libTex.get(key); if (!q){ libTex.set(key, q = {m: null, bad: 0}); new THREE.TextureLoader().load(SIGNLIB.file(id), t => { if (key !== id){ t.wrapS = THREE.RepeatWrapping; t.repeat.x = -1; t.offset.x = 1; } t.minFilter = THREE.LinearMipmapLinearFilter; t.anisotropy = 4; const m = new THREE.MeshBasicMaterial({map: t, transparent: true, alphaTest: 0.5}); m.userData.size = SIGNLIB.size(id); q.m = m; W.dirty.objs = true; }, undefined, () => { q.bad++; if (q.bad < 3) setTimeout(() => libTex.delete(key), 8000); }); }
   return q.m; }
+// A sign that is in no catalogue wears its own photo, cut to its outline (with an amber rim: it is not known what it is).
+// Only a street or guide sign whose words were read without doubt is lettered instead.
+const ownPhoto = ob => ob.o === 'sign' && !!ob.img && ob.asp > 0.2 && ob.asp < 6 && !libOf(ob) && !(/^(guide|street name)$/.test(ob.cat||'') && ob.textConf >= 88 && (ob.lines||[]).length);
+const photoNo = ob => Math.round(Math.log2(Math.max(16, ob.imgSize||16))*2);   // a new face only when the picture has become clearly sharper
+function photoFace(ob){
+  const c = ob.cat||'', shape = c === 'warning' && ob.asp > 0.75 && ob.asp < 1.35 ? 'diamond' : ob.shape && !/diamond|wide|shield/.test(ob.shape) ? ob.shape : 'rect', key = 'photo|' + ob.id + '|' + photoNo(ob) + '|' + shape; if (faceCache.has(key)) return faceCache.get(key);
+  const size = signSize(ob), cv = document.createElement('canvas'), x = cv.getContext('2d', {willReadFrequently: true}), a = size[0]/size[1]; cv.width = Math.round(a >= 1 ? 192 : 192*a); cv.height = Math.round(a >= 1 ? 192/a : 192);
+  const fill = () => { shapePath(x, shape, cv.width, cv.height, 1); x.fillStyle = c === 'guide' ? '#1f7a43' : c === 'warning' ? '#ffd23c' : c === 'info' ? '#2f5bd8' : '#e9e9e4'; x.fill(); }; fill();
+  const t = new THREE.CanvasTexture(cv), m = new THREE.MeshBasicMaterial({map: t, transparent: true, alphaTest: 0.5}), im = new Image(); t.minFilter = THREE.LinearFilter; m.userData.size = size; faceCache.set(key, m);
+  im.onload = () => { const W = im.naturalWidth, H = im.naturalHeight, big = Math.max(W, H)/1.5, w = Math.max(4, W - big/2), h = Math.max(4, H - big/2);   // V.snap leaves a quarter of the longer side around the sign
+    x.globalCompositeOperation = 'source-atop'; x.drawImage(im, (W-w)/2, (H-h)/2, w, h, 0, 0, cv.width, cv.height);
+    // as bright as a sign in daylight
+    const D = x.getImageData(0, 0, cv.width, cv.height), d = D.data, n = new Uint32Array(256); let all = 0; for (let i=0;i<d.length;i+=16) if (d[i+3] > 200){ n[Math.max(d[i], d[i+1], d[i+2])]++; all++; }
+    const at = q => { let s = 0, v = 0; while (v < 255 && (s += n[v]) < all*q) v++; return v; }, lo = Math.min(60, at(0.02)), hi = Math.max(lo + 40, at(0.97)), k = Math.min(3, 245/(hi - lo)); for (let i=0;i<d.length;i+=4) for (let j=0;j<3;j++) d[i+j] = Math.min(255, (d[i+j] - lo)*k); x.putImageData(D, 0, 0);
+    if (c !== 'business'){ shapePath(x, shape, cv.width, cv.height, 3); x.strokeStyle = '#ffab1f'; x.lineWidth = 5; x.stroke(); } x.globalCompositeOperation = 'source-over'; t.needsUpdate = true; World.dirty.objs = true; };
+  im.src = ob.img; return m;
+}
 function faceMat(ob){
-  const lib = libFace(ob); if (lib) return lib;
+  const lib = libFace(ob); if (lib) return lib; if (ownPhoto(ob)) return photoFace(ob);
   const txt = (ob.label && !/^(Sign|Highway sign|Warning sign|Info sign)$/.test(ob.label) ? ob.label : '') || ob.text || '';
   const rl = (ob.lines||[]).filter(l => l.t), read = rl.map(l => l.t).join('/');
   const c = ob.cat||'', shape = ob.shape || (c==='warning' ? 'diamond' : 'rect'), key = c + '|' + shape + '|' + (ob.mutcd||'') + '|' + txt + '|' + read; if (faceCache.has(key)) return faceCache.get(key);
@@ -434,7 +452,7 @@ function model(ob){
       if (at){ g.add(box(0.03, 0.14, 0.03, MAT.pole, at.armY - 0.07)); }   // hung from the mast arm: two short clamps, no post
       else g.add(cyl(big ? 0.12 : 0.04, up - sh/2, MAT.pole));
       if (big && !at){ const p2 = cyl(0.12, up - sh/2, MAT.pole); p2.position.x = sw*0.35; g.add(p2); g.children[0].position.x = -sw*0.35; }
-      if (c==='warning' && !ob.text && !libOf(ob)){ const p=box(0.7,0.7,0.04,MAT.warn,up); p.rotation.z=Math.PI/4; g.add(p); }
+      if (c==='warning' && !ob.text && !libOf(ob) && !ownPhoto(ob)){ const p=box(0.7,0.7,0.04,MAT.warn,up); p.rotation.z=Math.PI/4; g.add(p); }
       else { // the face in its real outline; the back is plain grey metal in the same outline
         const fm = faceMat(ob), f = new THREE.Mesh(new THREE.PlaneGeometry(sw, sh), fm); f.position.set(0, up, big ? -0.15 : -0.06); f.rotation.y = Math.PI; g.add(f);   // in front of the post
         const bk = new THREE.Mesh(new THREE.PlaneGeometry(sw, sh), backMat(fm)); bk.position.set(0, up, big ? -0.14 : -0.05); g.add(bk); g.userData.face = {f, bk, size: Math.max(sw, sh)}; }
@@ -512,7 +530,7 @@ function rebuildObjs(){
     if (ob.o === 'house') continue;                 // the map is about the road
     live.add(ob.id);
     const at = att.get(ob.id); ob.att = at || null;
-    const sig = [ob.share ? 'sh'+ob.share.arm.toFixed(1)+(ob.share.owner?'o':'') : '', at ? 'arm'+at.light+':'+at.e.toFixed(1)+','+at.n.toFixed(1) : '', ob.o, Math.round(ob.w||0), Math.round(ob.h||0), ob.cat||'', ob.label||'', ob.text||'', Math.round(ob.up||0), ob.mutcd||'', ob.shape||'', libOf(ob) ? libOf(ob) + (libFace(ob) ? '!' : '') : '', ob.info ? [ob.info.heads, ob.info.orient, ob.info.mount].join() : '', (ob.hd||0).toFixed(1), M.exag].join('|');
+    const sig = [ob.share ? 'sh'+ob.share.arm.toFixed(1)+(ob.share.owner?'o':'') : '', at ? 'arm'+at.light+':'+at.e.toFixed(1)+','+at.n.toFixed(1) : '', ob.o, Math.round(ob.w||0), Math.round(ob.h||0), ob.cat||'', ob.label||'', ob.text||'', Math.round(ob.up||0), ob.mutcd||'', ob.shape||'', libOf(ob) ? libOf(ob) + (ob.flip ? '~' : '') + (libFace(ob) ? '!' : '') : ownPhoto(ob) ? 'photo' + photoNo(ob) + ':' + signSize(ob).map(v => v.toFixed(1)).join('x') : '', ob.info ? [ob.info.heads, ob.info.orient, ob.info.mount].join() : '', (ob.hd||0).toFixed(1), M.exag].join('|');
     let c = cache.get(ob.id);
     if (!c || c.sig !== sig){
       if (c) takeOff(c);

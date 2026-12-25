@@ -63,7 +63,7 @@ V.tune = (ms, target, min=288) => {
   else if (avg < target*0.6 && i < STEPS.length-1) V.setSize(STEPS[i+1]);
 };
 // Every model runs in engine.js / ai/worker.js. These say whether one is ready to use.
-for (const [k, kind] of Object.entries({segOk:'seg', detOk:'cars', egoOk:'ego', slOk:'signs', opOk:'op', laneAIok:'lane'})) Object.defineProperty(V, k, {get: () => Engine.ready(kind)});
+for (const [k, kind] of Object.entries({segOk:'seg', detOk:'cars', egoOk:'ego', slOk:'signs', matchOk:'match', opOk:'op', laneAIok:'lane'})) Object.defineProperty(V, k, {get: () => Engine.ready(kind)});
 
 // ---------- TwinLiteNet: lane paint + drivable road. Only the stand-in for when the main lane model can't load ----------
 // It was trained on dashcams with the road filling the lower half, so it is fed 16:9 crops of the road.
@@ -122,7 +122,7 @@ V.runSL = async (src, cam, pose) => {
   if (!V.slOk) return null;
   const t0 = performance.now(), all = [];
   const tiles = V.slTiles(cam, pose).map(T => { scx.drawImage(src, T.x, T.y, T.w, T.h, 0, 0, 640, 640); return [T, scx.getImageData(0, 0, 640, 640).data.buffer]; });   // all taken at the same moment
-  const looks = await Promise.all(tiles.map(([T, px]) => Engine.run('signs', {px, thr: 0.2}, [px])));
+  const match = V.matchOk && typeof SIGNLIB !== 'undefined' && SIGNLIB.names, looks = await Promise.all(tiles.map(([T, px]) => Engine.run('signs', {px, thr: match ? 0.06 : 0.2}, [px])));   // with the matcher to weed them out, unsure finds are worth a second look
   for (let i=0;i<tiles.length;i++){ const T = tiles[i][0], r = looks[i];
     const kx = T.w/640, ky = T.h/640;
     for (const d of r.dets){ if (d.x0 < 3 && T.x > 1 || d.x1 > 637 && T.x + T.w < cam.vw - 1) continue;   // cut by the edge of this square: half a sign; the next square has all of it
@@ -131,7 +131,20 @@ V.runSL = async (src, cam, pose) => {
       const dup = all.find(a => a.o === b.o && Math.max(0, Math.min(a.x+a.w, b.x+b.w) - Math.max(a.x, b.x))*Math.max(0, Math.min(a.y+a.h, b.y+b.h) - Math.max(a.y, b.y)) > 0.4*Math.min(a.w*a.h, b.w*b.h));
       if (dup){ if (b.s > dup.s) Object.assign(dup, b); } else all.push(b); }
   }
+  if (match) await V.matchSigns(src, all).catch(e => console.warn('sign matcher', e));
   return {dets: all, t: t0, done: performance.now(), ms: performance.now() - t0};
+};
+// What does each find look like, among all official signs (ai/match.js)? Leaves on it b.fit: the likeness to every drawing, and b.p: how
+// likely it is a real sign at all, from the finder's score and the likenesses together (rates learned from 71 hand-marked road pictures:
+// 70% of the signs found with 26 wrong, where the finder alone gave 57% with 29 wrong).
+const mcv = document.createElement('canvas'); mcv.width = 64; const mcx = mcv.getContext('2d', {willReadFrequently:true});
+V.matchSigns = async (src, dets) => {
+  const L = dets.filter(b => b.o === 'sign' && b.w >= 4 && b.h >= 4).sort((a, b) => b.s - a.s).slice(0, 24); if (!L.length) return;
+  mcv.height = 64*L.length; mcx.imageSmoothingEnabled = true; mcx.imageSmoothingQuality = 'high';
+  L.forEach((b, i) => { const s = Math.max(6, Math.max(b.w, b.h)*1.22); mcx.save(); mcx.beginPath(); mcx.rect(0, i*64, 64, 64); mcx.clip(); mcx.drawImage(src, b.x + b.w/2 - s/2, b.y + b.h/2 - s/2, s, s, 0, i*64, 64, 64); mcx.restore(); });
+  const px = mcx.getImageData(0, 0, 64, 64*L.length).data.buffer, r = await Engine.run('match', {px}, [px]), w = r.fit.length/(2*r.n);
+  L.forEach((b, i) => { b.fit = SIGNLIB.fit(r.fit.subarray(2*i*w, (2*i+1)*w), r.fit.subarray((2*i+1)*w, (2*i+2)*w)); b.p = SIGNLIB.real(b.fit, b.s, Math.max(b.w, b.h)); });
+  for (const b of dets) if (b.o === 'sign' && !b.fit) b.p = 0;
 };
 // ---------- openpilot (comma.ai): second opinion for curbs (road edges) and real-metre line positions ----------
 const ocv = document.createElement('canvas'); const ocx = ocv.getContext('2d', {willReadFrequently:true});
@@ -765,11 +778,11 @@ V.lightInfo = (video, x, y, w, h, gp) => {
   return {orient, heads, lit, pos, housing, dark: all ? +(dark/all).toFixed(2) : null, mount: over ? 'mast arm' : 'pole', arm: gp ? Math.max(3, Math.min(12, 7 - gp.right)) : 6, up: gp ? +gp.up.toFixed(1) : null, px: Math.round(long)};
 };
 
-// Small snapshot of a sign, kept so Claude can read it later.
+// Snapshot of a sign, as sharp as the camera saw it (up to 224 pixels): the map shows it when the sign is in no catalogue, and it can be read later.
 const sc2 = document.createElement('canvas'), sg2 = sc2.getContext('2d');
 V.snap = (src, x, y, w, h) => {
-  const pad = Math.max(w,h)*0.25, s = 112; x-=pad; y-=pad; w+=pad*2; h+=pad*2;
-  const k = s/Math.max(w,h); sc2.width=Math.max(8,Math.round(w*k)); sc2.height=Math.max(8,Math.round(h*k));
+  const pad = Math.max(w,h)*0.25; x-=pad; y-=pad; w+=pad*2; h+=pad*2;
+  const s = Math.max(112, Math.min(224, Math.round(Math.max(w,h)))), k = s/Math.max(w,h); sc2.width=Math.max(8,Math.round(w*k)); sc2.height=Math.max(8,Math.round(h*k));
   sg2.drawImage(src, x, y, w, h, 0, 0, sc2.width, sc2.height);
   return sc2.toDataURL('image/jpeg', 0.8);
 };

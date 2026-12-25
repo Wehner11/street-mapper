@@ -114,7 +114,7 @@ W.laneType = v => (v[0]+v[1] >= 1.0) ? (v[1] > v[0]*0.6 ? 'yellow' : 'white') : 
 
 // ---- signs, stop signs and signals: one thing on the map for each real one ----
 // things.js works out where each stands from all looks at it. A thing is only shown (ob.sure) when enough looks from
-// different places agree on it, and when it was not missing in most photos that should have shown it.
+// different places agree on it (more of them for a sign that looks like none in the catalogue), and when it was not missing in most photos that should have shown it.
 const FAM = {sign: 's', stop: 's', tlight: 'l'};
 W.replace = ob => { if (ob.F && ob.rays && ob.rays.length && !ob.kept) place(ob); W.dirty.objs = true; };   // something new is known about a sign (what it is): work out its place again
 const kindOf = ob => ob.o === 'tlight' ? 'tlight' : ob.o === 'stop' ? 'stop' : THINGS.KNOWN[ob.cat] ? ob.cat : 'sign';
@@ -126,7 +126,7 @@ function place(ob){
   if (ob.info && ob.hd != null){ const r = ob.rays[ob.rays.length-1], h = ob.hd - Math.PI, side = (F.e - r.e)*Math.cos(h) - (F.n - r.n)*Math.sin(h); ob.info.mount = Math.abs(side) < 7.5 && F.up > 4.2 ? 'mast arm' : 'pole'; ob.info.arm = Math.max(3, Math.min(12, 7 - side)); ob.info.up = +F.up.toFixed(1); }
   judge(ob);
 }
-const judge = ob => { const F = ob.F, big = ob.rays && ob.rays.some(r => r.px > 42); ob.sure = !!ob.manual || !!ob.kept || !!F && ob.hits >= (big ? 2 : 3) && (ob.ev ?? 9) >= 2 && F.err < 4.5 && F.chi < 2.4 && ob.hits > (ob.miss||0)*0.5; };
+const judge = ob => { const F = ob.F, big = ob.rays && ob.rays.some(r => r.px > 42); ob.sure = !!ob.manual || !!ob.kept || !!F && ob.hits >= (big ? 2 : 3) && (ob.ev ?? 9) >= (ob.fit && !ob.lib ? 3 : 2) && F.err < 4.5 && F.chi < 2.4 && ob.hits > (ob.miss||0)*0.5; };
 // Everything one photo shows, sorted onto the things already known (each used once) or added as new ones.
 // L: [{o: sign | stop | tlight, look: THINGS.look(...), hd: which way it faces, cat, label, info, px, snap: () => its picture,
 //      veto: it looked like one but is not, ev: how much this look counts (1 = clearly one, 0.4 = maybe)}]; seen(ob, p): should this photo show the thing p says is there?
@@ -145,7 +145,8 @@ W.sightAll = (L, shot, cam, seen) => {
     if (l.cat && !ob.mutcd){ const v = ob.votes = ob.votes || {}; v[l.cat] = (v[l.cat]||0) + l.px; ob.cat = Object.keys(v).reduce((a, b) => v[b] > v[a] ? b : a); }
     if (l.label && !ob.text && !ob.mutcd && (!ob.label || l.px >= (ob.labPx||0))){ ob.label = l.label; ob.labPx = l.px; }
     if (l.info && (!ob.info || (l.info.px||0) >= (ob.info.px||0)*0.8)) ob.info = l.info;
-    if (l.snap && l.px >= 20 && l.px > (ob.imgSize||0)*1.15){ ob.img = l.snap(); ob.imgSize = Math.round(l.px); }
+    if (l.snap && l.px >= 20 && (l.ipx ?? l.px) > (ob.imgSize||0)*1.15){ ob.img = l.snap(); ob.imgSize = Math.round(l.ipx ?? l.px); ob.asp = l.asp ? +l.asp.toFixed(3) : undefined; }
+    if (l.fit) SIGNLIB.look(ob, l.fit, l.px, k);
     THINGS.keep(ob.rays, l.look); const d = Math.hypot(ob.e - l.look.e, ob.n - l.look.n); place(ob);
     if (l.hd != null && (ob.hd == null || d < (ob.hdD ?? 1e9))){ ob.hd = l.hd; ob.hdD = d || 1e9; }          // it faces the road as it was close by, not 60 m before a bend
     return ob; });
@@ -199,13 +200,13 @@ W.consolidate = (final) => {
         if (both ? Math.hypot(de, dn) > Math.min(3.5*k, 0.6 + 1.2*(A.err + B.err)) || Math.abs(A.up - B.up) > 0.9 : along > C.along*k || across > C.across*k) continue; if (!sameWords(A, B)) continue;
         if (both){ for (const r of B.rays) THINGS.keep(A.rays, r); A.hits += B.hits; A.miss = Math.min(A.miss||0, B.miss||0); A.shots = (A.shots||[]).concat(B.shots||[]).slice(-16); place(A); }
         else { const wa = A.pw || 1e-3, wb = B.pw || 1e-3; A.e = (A.e*wa + B.e*wb)/(wa+wb); A.n = (A.n*wa + B.n*wb)/(wa+wb); A.pw = Math.min(50, wa+wb); }
-        A.c += B.c; A.t = Math.max(A.t, B.t);
+        A.c += B.c; A.t = Math.max(A.t, B.t); if (B.fit){ if (A.fit && A.fit.length === B.fit.length){ for (let i=0;i<A.fit.length;i++) A.fit[i] += B.fit[i]; A.fitW += B.fitW; } else { A.fit = B.fit; A.fitW = B.fitW; } if (!A.said) A.said = B.said; }
         if ((B.textSize||0) > (A.textSize||0) && B.text){ A.text = B.text; A.textSize = B.textSize; A.textConf = B.textConf; if (B.label) A.label = B.label; }
         else if (!A.label || (/^(Sign|Highway sign|Warning sign|Info sign)$/.test(A.label) && B.label && !/^(Sign|Highway sign|Warning sign|Info sign)$/.test(B.label))) A.label = B.label;
-        if ((B.imgSize||0) > (A.imgSize||0) && B.img){ A.img = B.img; A.imgSize = B.imgSize; }
+        if ((B.imgSize||0) > (A.imgSize||0) && B.img){ A.img = B.img; A.imgSize = B.imgSize; A.asp = B.asp; }
         if (B.info && (!A.info || (B.info.px||0) > (A.info.px||0))) A.info = B.info;
         if (!A.cat && B.cat) A.cat = B.cat; if (B.up && !A.up) A.up = B.up; if (B.lit && (B.litT||0) > (A.litT||0)){ A.lit = B.lit; A.litT = B.litT; }
-        B.gone = true; B.into = A; merged++; } } }
+        if (A.fit) SIGNLIB.decide(A); B.gone = true; B.into = A; merged++; } } }
   if (merged){ W.objs = W.objs.filter(o => !o.gone); W.dirty.objs = true; }
   return merged;
 };
@@ -669,7 +670,7 @@ W.bed = (e, n, x) => { const h = W.elev(e, n)*x; return h - 0.12*(1 - out(off2))
 // The map is saved again and again while it grows. Finished lines, the driven path, the ground and the sign photos don't change any more, so
 // they are written once, in parts, and only what is still changing is written each time. (Writing everything each time made long drives stutter.)
 const DB = typeof STORE === 'undefined' ? null : STORE('street-mapper', 'map'), mapKey = () => W.key || 'walk', partsOf = key => 'part:' + key + ':', num = n => String(n).padStart(6, '0');
-const plainObj = ({rays, shots, F, base, votes, at, att, share, ...o}) => o;
+const plainObj = ({rays, shots, F, base, votes, at, att, share, fit, fitW, ...o}) => o;
 const small = () => ({marks:W.marks, ix:W.ix, sidewalks:W.sidewalks, dividers:W.dividers, lanes:[...W.lanes].map(([k,v])=>[k,[Math.round(v[0]*10)/10,Math.round(v[1]*10)/10]]), origin:W.origin, nextId:W.nextId, alts:W.alts, worked:W.worked});
 // everything in one piece, for a backup file
 W.serialize = () => { const bar = []; for (const B of W.cells.b.values()) if (B.w) for (let c=0;c<BS*BS;c++) if (B.w[c]) bar.push([(B.i*BS + (c & 15)) + ',' + (B.j*BS + (c >> 4)), Math.round(B.w[c]/VOTE*10)/10]);

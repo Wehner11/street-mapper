@@ -8,7 +8,7 @@
 const Engine = (() => {
   const VER = 'v2';                                                             // bump when a model file changes
   const BASE = new URL('.', location.href).href, TAG = new URL(document.currentScript.src).search;   // ?v=... of this build
-  const HOME = {ego: 'main', lane: 'main', seg: 'main', cars: 'main', signs: 'slow', ocr: 'slow', op: 'op'};   // processor workers
+  const HOME = {ego: 'main', lane: 'main', seg: 'main', cars: 'main', signs: 'slow', match: 'slow', ocr: 'slow', op: 'op'};   // processor workers
   const DAY = 864e5, Q = new URLSearchParams(location.search), now = () => performance.now();
   const med = a => { const b = [...a].sort((x, y) => x - y); return b.length ? b[b.length >> 1] : null; };
   const kinds = {}, crew = {}, log = [], bytes = {};

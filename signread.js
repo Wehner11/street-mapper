@@ -50,11 +50,13 @@ const SR = (() => {
   }
   function keep(job, text, conf, lines){
     let db = self.SIGNDB ? SIGNDB.match(text) : null;
+    if (db && db.kind === 'business' && job.ob.F && job.ob.err < 4 && job.ob.w < 1.1) db = null;   // a small sign on a post is no shop's: garbled words of a road sign
     // the sign's colour outranks a guess of "business": green is a guide sign, yellow a warning, blue services
     if (db && db.kind === 'business' && /guide|warning|info/.test(job.ob.cat||'')){ const k = job.ob.cat;
       db = {code: k==='guide' ? 'D1-1' : k==='warning' ? 'W-text' : 'D9-text', name: text.trim().slice(0, 40), shape: k==='warning' ? 'diamond' : 'wide', bg: k==='guide' ? '#1f7a43' : k==='warning' ? '#ffd23c' : '#1f4fa8', fg: k==='warning' ? '#111111' : '#ffffff', kind: k}; }
     const ob = job.ob, label = db ? db.name : interpret(text), words = {text, conf};
-    if (db){ ob.mutcd = db.code; ob.shape = db.shape; ob.sbg = db.bg; ob.sfg = db.fg;
+    if (db){ ob.said = {code: db.code, value: db.value || null, kind: db.kind, conf: Math.round(conf)}; if (db.kind !== 'business' || !ob.lib){ ob.lib = ob.flip = ob.libA = undefined; }
+      ob.mutcd = db.code; ob.shape = db.shape; ob.sbg = db.bg; ob.sfg = db.fg;
       ob.cat = {regulatory:'regulatory', warning:'warning', construction:'warning', school:'warning', guide: db.code==='D3-1' ? 'street name' : 'guide', info:'info', business:'business'}[db.kind] || ob.cat; }
     // a fragment like "Fas" or "4" is noise, not something worth writing on the map
     const alnum = (words.text.match(/[A-Za-z0-9]/g) || []).length;
@@ -64,6 +66,7 @@ const SR = (() => {
     // each line with where it sits on the sign (0..1 of the crop), so the map can letter the sign the same way
     if (lines){ const W = job.canvas.width, H = job.canvas.height;
       ob.lines = lines.slice(0, 6).map(l => ({t: l.text.slice(0, 40), x: +(l.box[0]/W).toFixed(3), y: +(l.box[1]/H).toFixed(3), w: +(l.box[2]/W).toFixed(3), h: +(l.box[3]/H).toFixed(3)})); }
+    if (typeof SIGNLIB !== 'undefined') SIGNLIB.decide(ob);   // what the sign looks like has a say as well
     job.done && job.done(ob);
   }
   async function pump(){
@@ -89,6 +92,7 @@ const SR = (() => {
       if (!ob) return;
       const size = Math.min(w, h);
       if (size < 22) return;                                   // letters would be a few pixels tall: unreadable
+      if (ob.lib && ob.libA >= 0.74 && !/_/.test(ob.lib)) return;   // its looks say it all (numbers are always read as well)
       if (ob.textSize && size < ob.textSize*1.35) return;      // already read from a view at least this good
       if (ob.triedSize && size < ob.triedSize*1.2) return;     // tried at about this size already and found nothing
       const old = jobs.get(ob); if (old && old.size >= size) return;

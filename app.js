@@ -252,7 +252,7 @@ $('go').onclick = async () => {
   if (ok) begin();
 };
 function begin(){
-  S.running=true; S.dTiltT = null; S.groundAt = V.whole = null; S.segN = 0; Engine.setRunning(true); S.gapMax = 0; S.speedT = performance.now(); W.walking = set.mode==='walk'; S.iter=0; S.sizeSet = false; S.level = null; S.leanS = null; S.levelT = null; S.road = null; S.roadT = null; S.roadE = null; S.roadNew = false; S.vpH = []; S.vpUs = []; S.vpOut = []; S.egoVs = []; S.egoVT = 0; S.vpYaw = null; V.vpU = null; S.calHs = []; S.calH = null; S.calT = null; S.vpPitch = null; $('intro').hidden=true; V.resetLanes(); V.resetGlare(); S.dashA = 0; V.dashV = 0; V.dashProf = null; S.dashP = null; S.dashG = null;
+  S.running=true; S.shown = S.limit = null; $('seen').replaceChildren(); S.dTiltT = null; S.groundAt = V.whole = null; S.segN = 0; Engine.setRunning(true); S.gapMax = 0; S.speedT = performance.now(); W.walking = set.mode==='walk'; S.iter=0; S.sizeSet = false; S.level = null; S.leanS = null; S.levelT = null; S.road = null; S.roadT = null; S.roadE = null; S.roadNew = false; S.vpH = []; S.vpUs = []; S.vpOut = []; S.egoVs = []; S.egoVT = 0; S.vpYaw = null; V.vpU = null; S.calHs = []; S.calH = null; S.calT = null; S.vpPitch = null; $('intro').hidden=true; V.resetLanes(); V.resetGlare(); S.dashA = 0; V.dashV = 0; V.dashProf = null; S.dashP = null; S.dashG = null;
   S.mountH = set.mode==='car' && S.source==='live' ? loadMount() : null; if (S.mountH) S.calH = S.mountH;
   V.resetLaneAI?.(); $('goTxt').textContent='Stop'; $('go').classList.add('on'); showTab(false); status();
   Post.turned = NAV.turned; Post.begin(S.source, S.source==='video' ? S.start : {e:S.pos.e, n:S.pos.n}, S.source==='video' ? 0 : travelHeading(), yaw());
@@ -812,8 +812,23 @@ function laneStep(){
 function signRead(ob){
   if (typeof SIGNLIB !== 'undefined' && ob.mutcd) SIGNLIB.load().then(() => { if (SIGNLIB.of(ob)) W.replace(ob); });   // in the official catalogue: its true size sharpens its place
   W.dirty.objs = true; if (M3.visible) M3.refreshObjs();
-  S.readLog = S.readLog || []; S.readLog.unshift({t: performance.now(), text: ob.label && ob.label!=='Sign' && ob.label!=='Highway sign' && ob.label!=='Warning sign' && ob.label!=='Info sign' ? ob.label : ob.text});
-  if (S.readLog.length > 4) S.readLog.length = 4;
+  showSign(ob);
+}
+// Signs just recognised show up as what they are: the official drawing (or the words of a street sign), for a few seconds.
+function showSign(ob){
+  if (!ob || ob.o === 'tlight' || !(ob.sure || ob.manual)) return; const lib = typeof SIGNLIB !== 'undefined' ? SIGNLIB.of(ob) : null;
+  if (!lib && (!ob.label || ob.cat === 'business' || /^(Sign|Highway sign|Warning sign|Info sign|Not a sign)$/.test(ob.label))) return;
+  const key = lib ? lib + (ob.flip ? '~' : '') : ob.label, was = S.shown = S.shown || new Map(); if (was.get(ob.id) === key) return; was.set(ob.id, key);
+  const box = $('seen'), el = document.createElement(lib ? 'img' : 'span'); if (lib){ el.src = SIGNLIB.file(lib); el.alt = ob.label || 'Sign'; if (ob.flip) el.className = 'flip'; } else el.textContent = ob.label;
+  box.prepend(el); while (box.children.length > 3) box.lastChild.remove(); setTimeout(() => el.classList.add('bye'), 7000); setTimeout(() => el.remove(), 7600);
+}
+// The speed limit in force: the last such sign passed that faced the car, until the car turns off that road.
+function limitNow(b){
+  let L = S.limit; if (L && Math.cos(L.hd - b.hd) < 0.3) L = null;
+  if (S.running && set.mode !== 'walk') for (const ob of W.objs){ const m = ob.sure && /^R02-01_(\d+)$/.exec(ob.lib || ''); if (!m || L && L.id === ob.id) continue;
+    const de = ob.e - b.e, dn = ob.n - b.n, along = de*Math.sin(b.hd) + dn*Math.cos(b.hd), across = de*Math.cos(b.hd) - dn*Math.sin(b.hd); if (along < 12 && along > -40 && Math.abs(across) < 25 && (ob.hd == null || Math.cos(ob.hd - b.hd) < -0.5) && !(L && along < L.along)) L = {id: ob.id, n: m[1], hd: b.hd, along}; }
+  if (L){ const ob = W.objs.find(o => o.id === L.id); if (ob){ L.along = (ob.e - b.e)*Math.sin(b.hd) + (ob.n - b.n)*Math.cos(b.hd); const m = /^R02-01_(\d+)$/.exec(ob.lib || ''); if (m) L.n = m[1]; } }
+  S.limit = L; const n = S.running && L ? L.n : '', im = $('limit'); if (im.dataset.n === n) return; im.dataset.n = n; im.hidden = !n; if (n){ im.src = SIGNLIB.file('R02-01_' + n); im.alt = 'Speed limit ' + n; }
 }
 
 
@@ -969,6 +984,7 @@ function integrate(pic, r, cam, pose, base, canMap){
         pts.push([wq.e, wq.n, Math.max(0, q.up), col[0], col[1], col[2]]);
       }
     }
+    if (V.slOk && /sign|tlight/.test(b.o)) continue;                 // the sign finder boxes those itself
     marks.push({u, v: b.o==='sign' ? (b.y1+1)*sy : v, x0:b.x0*sx, y0:b.y0*sy, x1:(b.x1+1)*sx, y1:(b.y1+1)*sy, text:`${label} · ${gp.dist.toFixed(1)} m`, o:b.o, at: anchor(gp, base, cam, wpx, (b.y1-b.y0+1)*sy)});
   }
   if (pts.length) M3.addPoints(pts);
@@ -983,14 +999,17 @@ function integrateSL(pic, dets, cam, pose, base, canMap){
     if (V.pillars && V.pillars[Math.max(0, Math.min(63, Math.floor(cx/cam.vw*64)))]) continue;          // behind a windshield pillar
     if (V.isFrozen(b.x, b.y, b.x+b.w, b.y+b.h, cam)) continue;                                    // stays put while driving: in the car
     if (set.mode!=='walk' && b.y + b.h > V.dashAt(cx, cam) - 0.04*cam.vh) continue;                 // on the dash edge
-    const look = lookAt(b.x, b.y, b.w, b.h, b.o, base, pose, cam), it = {b, o: b.o, look, hd: base.hd + Math.PI, px: b.w, snap: () => V.snap(pic, b.x, b.y, b.w, b.h)};
+    const look = lookAt(b.x, b.y, b.w, b.h, b.o, base, pose, cam), it = {b, o: b.o, look, hd: base.hd + Math.PI, px: b.w, asp: b.w/b.h, snap: () => V.snap(pic, b.x, b.y, b.w, b.h)};
+    it.ipx = b.x > 2 && b.y > 2 && b.x + b.w < cam.vw - 2 && b.y + b.h < cam.vh - 2 ? b.w : b.w*0.4;   // a picture with a part missing is only better than none
     if (b.o === 'sign'){
-      if (b.s < (night ? 0.28 : 0.2) || dets.some(q => q.o === 'tlight' && q.s > b.s*0.8 && Math.max(0, Math.min(q.x+q.w, b.x+b.w) - Math.max(q.x, b.x))*Math.max(0, Math.min(q.y+q.h, b.y+b.h) - Math.max(q.y, b.y)) > 0.5*Math.min(q.w*q.h, b.w*b.h))) continue;   // a signal head is not a sign
-      it.ev = b.s >= (night ? 0.4 : 0.33) ? 1 : 0.4;   // several weak looks that agree on one spot are as good as a clear one
+      // with the matcher's answer (V.matchSigns) even an unsure find can count, and one that looks like nothing in the catalogue does not
+      const m = b.fit ? b.p : null, one = m >= 0.4 ? SIGNLIB.best(b.fit) : null, clear = one && SIGNLIB.sure(one);
+      if (m != null ? m < 0.12 : b.s < (night ? 0.28 : 0.2)) continue;
+      if (!clear && dets.some(q => q.o === 'tlight' && q.s > b.s*0.8 && (m == null || q.s > 0.3) && Math.max(0, Math.min(q.x+q.w, b.x+b.w) - Math.max(q.x, b.x))*Math.max(0, Math.min(q.y+q.h, b.y+b.h) - Math.max(q.y, b.y)) > 0.5*Math.min(q.w*q.h, b.w*b.h))) continue;   // a signal head is not a sign
+      it.ev = m != null ? Math.max(0.15, Math.min(1, m*1.4)) : b.s >= (night ? 0.4 : 0.33) ? 1 : 0.4; it.fit = b.fit;   // several weak looks that agree on one spot are as good as a clear one
       const P = V.patch(pic, b.x, b.y, b.w, b.h);
-      if (P.lum < (night ? 28 : 40)) continue;
-      if (night && P.red > 0.3 && P.white < 0.06) continue;                                         // glowing red, no letters: a tail light
-      const K = V.signKind(P), d = cam.f*K.w/b.w; if (d < 2.5) continue;
+      if (!clear && (P.lum < (night ? 28 : 40) || night && P.red > 0.3 && P.white < 0.06)) continue;  // too dark for a sign; glowing red without letters: a tail light
+      const size = clear && SIGNLIB.size(one.id), K = size ? {kind: SIGNLIB.kind(one.id), label: SIGNLIB.kind(one.id) === 'warning' ? 'Warning sign' : 'Sign', w: size[0]} : V.signKind(P), d = cam.f*K.w/b.w; if (d < 2.5) continue;
       if (d < 8 && cy > hv + 0.04*cam.vh) continue;                                                  // close and low: in the car
       if (pose.h + look.te*d < 0.7 - d*0.012) continue;                                              // signs stand up off the road
       it.cat = K.kind; it.label = K.label; it.d = d;
@@ -1011,8 +1030,9 @@ function integrateSL(pic, dets, cam, pose, base, canMap){
     const m = w*0.8 + cam.vw*0.02; if (!tiles.some(t => q.u > t.x + m && q.u < t.x + t.w - m && q.v > t.y + m && q.v < t.y + t.h - m)) return 0; const c = V.CLASSES[S.seg.lab[V.cell(S.seg, cam, q.u, q.v)]]; return c && c.kind === 'veh' ? 0 : w < 22 ? 0.5 : 1; };
   const obs = canMap ? W.sightAll(L, 's' + Math.round(base.t || 0), {e: base.e, n: base.n, ch: pose.h}, seen) : [];
   L.forEach((it, i) => { const b = it.b, ob = obs[i]; if (it.veto) return; let d = it.d, at;
-    if (ob){ ob.byModel = true; if (b.o === 'sign') SR.offer(ob, pic, b.x, b.y, b.w, b.h, signRead); d = Math.hypot(ob.e - base.e, ob.n - base.n); at = {e: ob.e, n: ob.n, up: ob.up, w: b.w*d/cam.f, h: b.h*d/cam.f}; }
+    if (ob){ ob.byModel = true; showSign(ob); if (b.o === 'sign') SR.offer(ob, pic, b.x, b.y, b.w, b.h, signRead); d = Math.hypot(ob.e - base.e, ob.n - base.n); at = {e: ob.e, n: ob.n, up: ob.up, w: b.w*d/cam.f, h: b.h*d/cam.f}; }
     else at = anchor(V.atDistance(b.x + b.w/2, b.y + b.h/2, d, cam, pose), base, cam, b.w, b.h);
+    if (!set.debugOv && !(ob && ob.sure) && !(b.o === 'sign' ? (b.fit ? b.p >= 0.45 : it.ev === 1) : b.s >= 0.5)) return;   // an unsure look counts for the map, but is not shown as if it were a sign
     marks.push({u: b.x + b.w/2, v: b.y + b.h, x0: b.x, y0: b.y, x1: b.x+b.w, y1: b.y+b.h, text: `${ob && ob.label || it.label} · ${d.toFixed(0)} m`, o: b.o, at}); });
   return marks;
 }
@@ -1135,9 +1155,6 @@ function draw(t){
     g.strokeStyle=c; g.lineWidth=2.5*dpr; corners(X(q.x), Y(q.y), q.w*R.s, q.h*R.s);
     label(d.text, X(q.x), Y(q.y)-6*dpr, c, d.kind==='stop'?'#fff':'#05100a');
   }
-  // signs just read: their words, briefly, under the tabs
-  if (S.readLog){ let yy = 64*dpr; for (const r of S.readLog){ const age = performance.now() - r.t; if (age > 5000 || !r.text) continue;
-    g.globalAlpha = Math.min(1, (5000-age)/800); label('Sign reads: ' + r.text, 14*dpr, yy, 'rgba(5,13,9,.8)', '#fff'); yy += 26*dpr; } g.globalAlpha = 1; }
   const cal = set.mode==='car' && S.calH ? ` <span>· cam</span> <b>${S.calH.toFixed(1)} m</b>` : '';
   const lr = S.running && mode().lanes && S.laneMs ? ` <span>· lanes</span> <b>${Math.round(Math.min(S.camFps||60, 1000/Math.max(set.mode==='walk'?60:12, S.laneMs*2)))}/s</b>` : '';
   const rate = (kind, what, ms) => ` <span>· ${what}${Engine.on(kind) === 'gpu' ? '*' : ''}</span> <b>${Engine.ready(kind) ? (ms ? (1000/ms).toFixed(1)+'/s' : 'ready') : 'loading'}</b>`;   // * = on the graphics chip
@@ -1335,7 +1352,7 @@ function status(){
   $('gpsChip').hidden = !S.running || !live;
   $('gpsChip').className = 'chip glass ' + (fresh && !weak ? 'ok' : 'wait');
   $('gpsTxt').textContent = !fresh ? 'Finding GPS' : weak ? 'Weak GPS' : set.mode==='walk' ? 'GPS' : `${Math.round(S.speed*2.237)} mph`;
-  const b = S.source ? baseNow() : S.pos; M3.setPose(b.e, b.n, travelHeading());
+  const b = S.source ? baseNow() : S.pos; M3.setPose(b.e, b.n, travelHeading()); limitNow(b);
   if (M3.visible) renderCounts();
   $('idSigns').hidden = !signObjs().length;
   $('mapEmpty').hidden = W.path.length > 1 || W.objs.length > 0 || S.running;
@@ -1469,7 +1486,7 @@ requestAnimationFrame(draw);
   const full = /[?&]full\b/.test(location.search);     // ?full: the old 104 MB EgoLanes, to compare
   if (!await Engine.load('ego', {full})) await Engine.load('lane');
   const phone = /iPhone|iPad|Android/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
-  await Promise.all([Engine.load('cars'), Engine.skipSigns || Engine.load('signs')]);
+  await Promise.all([Engine.load('cars'), Engine.skipSigns || Engine.load('signs').then(ok => ok && Promise.all([Engine.load('match'), SIGNLIB.learn()]))]);
   if (!phone) await Engine.load('op');                 // openpilot (~500 MB in use): only on computers
   V.allLoaded = true;
   Engine.upgrade();

@@ -1,0 +1,2 @@
+Car and person finder: COCO-SSD (lite MobileNet v2) from TensorFlow.js models (https://github.com/tensorflow/tfjs-models), Apache License 2.0.
+Modified: converted to ONNX with the same weights by tools/det2onnx.py, without the graph's own resize step.

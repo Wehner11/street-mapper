@@ -1,3 +1,7 @@
 Traffic sign and traffic light detector (D-FINE, base size) by tinylens, Apache License 2.0, trained on Open Images.
 Source: https://huggingface.co/tinylens/traffic-sign-light-detector-base (ONNX export).
 Modified: weights stored as float16 (computed in float32).
+
+match1.onnx, match1.json: the sign matcher, made for this app (tools/signs). Trained from scratch on the official drawings of US road signs
+(FHWA, public domain; vector files from https://github.com/whizy76/mutcd-svg, CC0 1.0) placed on pieces of road pictures from comma10k
+(https://github.com/commaai/comma10k, MIT License, Copyright (c) 2020 comma.ai).

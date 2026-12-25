@@ -376,3 +376,14 @@ Not checked: new lane paint on a real walk video (the upload has stills only).
 - Open: at night none of the test drive's 6 signs is found (the finder scores them too low), by day 3 of 6. The right curb is drawn 20-40 cm too far in: the
   lane AI sees the seam of the concrete gutter. Driving a street a second time still draws it beside the first when GPS is off (lock.js is not switched on).
 - Not tried on a real iPhone yet.
+
+## Signs are recognised, not only found (Dec 25)
+- New: an own sign matcher (match1.onnx, 3.6 MB, about 50 ms a picture on this machine). It compares a cut-out sign with all 1,085 official drawings and also says
+  "no sign", "other sign", "back of a sign" or "light". All looks at a sign are added up, the sharp ones count more; the words read off it have a say too.
+- Because it can tell a sign from a tree, unsure finds of the sign finder may now count. Whole-app test drive: at night 5 of 6 signs (before 0), by day 6 of 6
+  (before 3), all speed limits right. On 71 hand-marked road pictures: 70% of the signs found with 26 false ones; the finder alone 57% with 29.
+- A sign that is in no catalogue wears its own photo in the 3D map, cut to its outline, with an amber rim. Its picture is kept up to 224 pixels wide (before 112).
+- Camera view: a recognised sign shows up as its official drawing for some seconds; the speed limit in force stands beside the speed. Unsure looks are no longer boxed.
+- Checked: tests/signmatch.js, signmatch_page.js (18 signs, 16 to 44 pixels, mirrored ones too: all right), saving.js, things.js; whole app in Safari's engine for a minute
+  (1.2 GB). README rewritten; licence notes for the scene and car models added (the scene model may not be used commercially).
+- Not tried on a real iPhone yet.

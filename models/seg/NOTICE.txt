@@ -1,0 +1,2 @@
+Scene model: SegFormer-B0 fine-tuned on Cityscapes, by NVIDIA (https://huggingface.co/nvidia/segformer-b0-finetuned-cityscapes-512-1024),
+as an ONNX file. NVIDIA Source Code License for SegFormer (LICENSE-SegFormer.txt): for research or evaluation only, not for commercial use.

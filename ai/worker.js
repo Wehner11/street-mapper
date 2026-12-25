@@ -6,7 +6,7 @@
 //  processor:     lib/     (ONNX Runtime Web 1.18, the plain build)
 // Never load ONNX Runtime's "jsep" or "asyncify" builds: Safari's compiler never finishes with them and eats memory
 // until the tab is killed (measured in WebKit: 4 to 6 GB within two minutes; the two builds used here stay flat).
-const RANK = {ego: 0, lane: 1, seg: 2, cars: 3, op: 4, signs: 5, ocr: 6};
+const RANK = {ego: 0, lane: 1, seg: 2, cars: 3, op: 4, match: 5, signs: 6, ocr: 7};
 const AI = {}, jobs = [];
 let base = '', ver = 'v1', tag = '', gpu = false, up = false, busy = false, checks = null;
 const say = (kind, m, t) => postMessage({kind, m}, t || []);
