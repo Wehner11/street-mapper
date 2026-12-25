@@ -467,6 +467,10 @@ function shotT(){
   SHOT.age = Math.max(0, Math.min(400, d - off)); SHOT.ts = ts; return now - SHOT.age;
 }
 V.shotT = shotT;
+// A picture and its time belong together, but the camera may bring a new picture between drawing one and asking for its time: then the picture would be laid a camera frame
+// too far back, a metre and more on a fast road, and every arrow gets a ghost. So the clock is read before and after, and if it moved, the picture is taken once more. Returns the time
+function shoot(draw){ let t = shotT(), a = SHOT.ts; for (let k=0;k<4;k++){ draw(); if (S.source !== 'live' || SHOT.bad > 4 || a == null) break; const u = shotT(); if (SHOT.ts === a) break; a = SHOT.ts; t = u; } return t; }
+V.shoot = shoot;
 const median = a => { const s = [...a].sort((x,y)=>x-y); return s[s.length>>1]; };
 function imageLines(dots, cam){
   let pool = dots.map(d=>({u:d.u, v:d.v})); const out = [], tol = Math.max(3, cam.vw*0.008);
@@ -651,12 +655,12 @@ const photos = {};
 function freeze(who){
   if (S.source !== 'live') return video;
   const F = photos[who] || (photos[who] = {i: 0, c: [0, 1].map(() => document.createElement('canvas'))}), c = F.c[F.i ^= 1], w = video.videoWidth, h = video.videoHeight;
-  if (c.width !== w || c.height !== h){ c.width = w; c.height = h; } c.getContext('2d').drawImage(video, 0, 0, w, h); return c;
+  if (c.width !== w || c.height !== h){ c.width = w; c.height = h; } c.t = shoot(() => c.getContext('2d').drawImage(video, 0, 0, w, h)); return c;   // (c.t: when it was taken)
 }
 async function loop(){
   if (!S.running) return;
   if (video.readyState < 2 || !V.segOk){ setTimeout(loop, 150); return; }
-  const pic = freeze('scene'), tPic = shotT(), cam = camModel(), pose = poseNow(tPic), base = baseNow(tPic), canMap = !!S.fix; base.t = tPic; base.vt = video.currentTime;
+  const pic = freeze('scene'), tPic = S.source === 'live' ? pic.t : shotT(), cam = camModel(), pose = poseNow(tPic), base = baseNow(tPic), canMap = !!S.fix; base.t = tPic; base.vt = video.currentTime;
   const doDet = set.useDet && V.detOk && (S.iter++ % mode().det === 0);
   try {
     const detP = doDet ? (async()=>{ const t0=performance.now(); const hv = V.horizonV(cam, pose), dash = V.dashV > 0 ? V.dashV : cam.vh;

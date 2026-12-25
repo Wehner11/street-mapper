@@ -38,7 +38,7 @@ const SignWatch = (() => {
     if (app.video.readyState < 2 || Engine.skipSigns) return;
     const now = performance.now(), b = app.baseNow(), idle = !busy && V.slOk; V.slWide = mode() === 'walk';
     if (due(b, now)){ last = {...b, t: now}; P.stats.taken++;
-      const pic = app.freeze('signs' + (idle ? '' : 'Later')), t = V.shotT(), j = {org: org(), cam: app.camModel(), pose: app.poseNow(t), base: {...app.baseNow(t), t, v: S.speed||0, night: V.night.on}, map: !!S.fix, pic};   // everything for the moment the picture was taken
+      const pic = app.freeze('signs' + (idle ? '' : 'Later')), t = pic.t ?? V.shotT(), j = {org: org(), cam: app.camModel(), pose: app.poseNow(t), base: {...app.baseNow(t), t, v: S.speed||0, night: V.night.on}, map: !!S.fix, pic};   // everything for the moment the picture was taken
       if (idle) look(j, true); else if (S.fix) keep(j); }
     else if (idle && P.queue.length && ((S.speed||0) < 1 || ms < 350)) look(P.queue.pop(), false);
   }

@@ -1,7 +1,7 @@
 // Map post-processing worker: lane-marking fusion, road photo mosaic, forward speed from the road texture,
 // keyframe storage, and the detailed "Improve map" pass with road common sense. Runs off the main thread.
 'use strict';
-try { importScripts('store.js' + self.location.search, 'markings.js' + self.location.search); } catch(e){}
+try { importScripts('store.js' + self.location.search, 'markings.js' + self.location.search, 'carpet.js' + self.location.search); } catch(e){}
 
 // ---------------- storage (same IndexedDB as the app) ----------------
 const DB = STORE('street-mapper', 'map');
@@ -363,6 +363,25 @@ function byType(L){
   const out = []; let i = 0; while (i < P.length){ const ty = (P[i] && P[i].ty) || first.ty; let j = i; while (j + 1 < P.length && (!P[j+1] || !P[j+1].ty || P[j+1].ty === ty)) j++;
     const end = Math.min(P.length, j + 2); if (end - i >= 2 || !out.length) out.push(of(ty, {pts: P.slice(i, end), paint: L.paint && L.paint.slice(i, end), id: out.length && L.id != null ? L.id + '-' + out.length : L.id, bare0: i ? false : L.bare0, bare1: end < P.length ? false : L.bare1})); i = j + 1; }
   return out; }
+// ---- the road laid out flat (carpet.js) ----
+// Its strokes lie beside the way driven: s metres along it, x to the right. SK.T says when the car passed s; from the finished route follows where that was.
+const SK = {C: null, T: [], L: [], N: [], last: 0};
+function carpetReset(){ SK.C = typeof CARPET !== 'undefined' ? CARPET.make() : null; SK.T = SK.C ? SK.C.T : []; SK.L = []; SK.N = []; SK.last = 0;
+  if (SK.C) SK.C.known = (i, N) => { if (i % 4) return; const a = new Uint8Array(49); for (let k=0;k<49;k++) a[k] = N[Math.min(480, k*10)]; SK.N.push([i*CARPET.DS, a]); }; }   // (how many looks saw it: every 80 cm along, 50 cm across)
+function carpetLook(q){ if (!SK.C) return; const u = SK.C.lay(q); SK.last = q.r0 + q.n; SK.L.push(...SK.C.done(u)); }
+// The lines of one stretch, put right by the strokes. R: the road's own line there; F, poses: the looks and where they were taken, i0 to i1
+function onCarpet(R, lines, F, poses, i0, i1, stats){
+  const T = SK.T; if (!SK.L.length || T.length < 2 || i1 - i0 < 3) return lines; const Q = []; let k = 0;   // Q: [s, e, n, heading, d of the car itself] along this stretch
+  for (let i=i0;i<i1;i++){ const t = F[i].t*1000; if (t < T[0][0] - 50 || t > T[T.length-1][0] + 50) continue; while (k < T.length - 2 && T[k+1][0] <= t) k++; const a = T[k], b = T[k+1], s = a[1] + (b[1] - a[1])*Math.max(0, Math.min(1, (t - a[0])/((b[0] - a[0]) || 1))), p = poses[i]; if (Q.length && s <= Q[Q.length-1][0]) continue; Q.push([s, p.e, p.n, p.hd]); }
+  if (Q.length < 3) return lines; const S0 = Q[0][0], S1 = Q[Q.length-1][0]; const lie = (s, x) => { let lo = 0, hi = Q.length - 1; while (hi - lo > 1){ const m = (lo + hi) >> 1; if (Q[m][0] <= s) lo = m; else hi = m; } const a = Q[lo], b = Q[hi], u = (s - a[0])/(b[0] - a[0]), h = a[3] + (b[3] - a[3])*Math.max(0, Math.min(1, u)); return refProj(R, a[1] + (b[1] - a[1])*u + Math.cos(h)*x, a[2] + (b[2] - a[2])*u - Math.sin(h)*x); };
+  const strokes = []; for (const q of SK.L){ const n = q.p.length/2; if (q.p[0] > S1 + 20 || q.p[n*2-2] < S0) continue; const p = []; for (let i=0;i<n;i++){ const s = q.p[i*2], x = q.p[i*2+1]; if (s < S0 || s > S1 + 20) continue; const z = lie(s, x); if (z.dd < 900) p.push([z.s, z.d, x]); } if (p.length >= 3){ p.sort((a, b) => a[0] - b[0]); strokes.push({k: q.k, y: q.y, w: q.w, v: q.v, p}); } }
+  const car = new Map(), saw = new Map(); for (const [s, a] of SK.N){ if (s < S0 || s > S1 + 20) continue; const z = lie(s, 0), m = Math.round(z.s); if (!car.has(m)){ car.set(m, z.d); saw.set(m, a); } } const pick = (M, s) => M.get(s) ?? M.get(s - 1) ?? M.get(s + 1);
+  const seen = {x: (s, d) => { const c = pick(car, s); return c == null ? null : d - c; }, n: (s, d) => { const c = pick(car, s), a = pick(saw, s); if (c == null) return 0; const j = Math.round((d - c + 12)*2); return j < 1 || j > 47 ? 0 : Math.min(a[j-1], a[j], a[j+1]); }};
+  const M = toRoad(R, lines), {lines: N, stats: st} = CARPET.lines(strokes, M, seen); if (stats) stats.carpet = {strokes: strokes.length, ...st};
+  return N.map(m => { const K = [...m.st.keys()].sort((a, b) => a - b), pts = K.map(s => { const p = m.st.get(s), q = refPoint(R, s, p.d); return {s: s + 0.5, e: q.e, n: q.n, r: p.r, inf: !!p.inf, ty: p.ty}; }); if (m.curb) return {...m, pts, paint: K.map(s => m.st.get(s).paint)};
+    // solid, dashed or dotted, by what lies there
+    const mine = pts.filter((p, i) => m.st.get(K[i]).c && !p.ty); let ph; if (mine.length){ let on = 0; for (const s of K) if (m.known.get(s) === 1) on++; ph = typesOf({known: m.known}, mine, on > mine.length*0.7 ? 's' : 'd'); } const base = m.dashed ? 'd' : 's'; for (const p of pts) if (!p.ty) p.ty = base;
+    let nd = 0; for (const p of pts) nd += p.ty === 's' ? 0 : 1; return {...m, tid: m.id, dashed: nd > pts.length/2, measured: true, pts, paint: pts.map((p, i) => { const q = m.st.get(K[i]); return p.ty !== 'd' ? 1 : q.c ? q.paint : ph != null ? stylized(p.s, ph) : q.paint; })}; }); }
 // A track's samples → smooth polyline(s) at 1 m steps, split where nothing was seen for a while.
 function buildTrack(T, sigma, minObs, minLen){
   if (T.nObs < minObs) return null;
@@ -685,7 +704,7 @@ async function improve(m){
   const t0 = performance.now(), stats = {frames: S.frames.length, joined: 0, added: 0, extended: 0, mirrored: 0, absorbed: 0, observed: 0}, video = S.source === 'video';
   const prog = (f, msg) => postMessage({type:'progress', f: 0.3 + f*0.7, msg});
   prog(0, 'Improving map: smoothing the route');
-  await paintPending(true);
+  await paintPending(true); if (SK.C && SK.last){ SK.L.push(...SK.C.done(SK.last, true)); SK.last = 0; }
   const F = S.frames, poses = refineRoute(), sEnd = poses.length ? poses[poses.length-1].s : 0; stats.routeLen = Math.round(sEnd);
   if (!poses.length && !S.kf.length) return {lines: null, absorbed: [], stats};
   // 1. a recorded video: paint the road photo again along the refined route (refined views out-weigh live ones). A live drive was painted with its final poses already
@@ -712,10 +731,10 @@ async function improve(m){
     const i0 = from(lo), i1 = Math.min(poses.length, from(hi) + 1), P = poses.slice(i0, i1); if (P.length < 2 && nSec > 1) continue;
     // fuse every look again along the refined route, stricter than live
     let tracks = []; for (let i=i0;i<i1;i++) addFrame(tracks, F[i], poses[i]);
-    const openings = tracks.open; tracks = mergeTracks(tracks, null, 0.9); const lines = [];
+    const openings = tracks.open; tracks = mergeTracks(tracks, null, 0.9); let lines = [];
     for (const T of tracks){ const b = buildTrack(T, 3, 5, 12); if (b) for (const L of b) lines.push(L); }
     stats.observed += lines.length; if (!P.length) continue;
-    const R = makeRef(P), cutAt = s => { const j = Math.min(poses.length - 1, from(s)); return refProj(R, poses[j].e, poses[j].n).s; }, a = k && !B0 ? Math.round(cutAt(c0)) : -1e9, b = k < nSec - 1 && !B1 ? Math.round(cutAt(c1)) : 1e9;
+    const R = makeRef(P), cutAt = s => { const j = Math.min(poses.length - 1, from(s)); return refProj(R, poses[j].e, poses[j].n).s; }, a = k && !B0 ? Math.round(cutAt(c0)) : -1e9, b = k < nSec - 1 && !B1 ? Math.round(cutAt(c1)) : 1e9; if (P.length > 2) lines = onCarpet(R, lines, F, poses, i0, i1, stats);
     if (B0){ took(prev); prev = ends = []; } const busy = absorb(olds, lines, R, a, b, stats);
     // common sense
     const vs = []; for (let i=Math.max(1, from(c0)); i<Math.min(F.length, from(c1)); i++){ const dt = F[i].t - F[i-1].t, v = (poses[i].s - poses[i-1].s)/dt; if (dt > 0 && dt < 3 && v > 1) vs.push(v); }
@@ -834,7 +853,7 @@ async function handle(m){
       await paintPending(true); await flushTiles(null, true);
       statD = null; prevLg = null; statN = 0; beam = null; S.touched = new Set();
       S.key = m.key; S.source = m.source || 'video'; S.show = !!m.show; S.frames = []; S.speeds = []; S.tracks = []; S.pending = []; S.prevBev = null; S.vHist = []; S.v = null; S.dirty = false; S.refined = false;
-      await delRange('kf:'+S.key+':'); S.kf = []; kfIdx = 0; lastKfT = -1e9;
+      await delRange('kf:'+S.key+':'); S.kf = []; kfIdx = 0; lastKfT = -1e9; carpetReset();
       break;
     case 'frame': {
       const lines = m.lines.filter(L => !L.gap), last = S.frames[S.frames.length-1];
@@ -855,6 +874,7 @@ async function handle(m){
       const n = S.tracks.length; S.tracks = S.tracks.filter(T => !(T.keys.size && [...T.keys].every(k => ids.has(k)))); if (S.tracks.length < n){ S.dirty = true; emitLive(false); }
       break; }
     case 'img': await onImg(m); break;
+    case 'carpet': carpetLook(m); break;   // one answer of the lane model, once the car has driven through what it showed
     case 'kfLines': { const F = S.frames.find(f => Math.abs(f.t - m.t) < 1e-6); if (F) F.lines = m.lines; break; }
     case 'kfList': postMessage({type:'reply', id: m.id, list: S.kf.map(k => ({t: k.t}))}); break;
     case 'kfGet': { const r = S.kf[m.i] ? await get(S.kf[m.i].k) : null; postMessage({type:'reply', id: m.id, blob: r && r.blob, meta: r && {...r.meta, grid: undefined}}); break; }

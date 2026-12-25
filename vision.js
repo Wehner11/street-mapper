@@ -97,8 +97,7 @@ const ecv = document.createElement('canvas'); ecv.width = 640; ecv.height = 320;
 V.egoAI = null; const ering = [0,1,2].map(() => new Uint8ClampedArray(640*320*4)); let ern = 0;
 V.runEgo = async (src, cam, pose) => {
   if (!V.egoOk) return null;
-  const c = viewCrop(VIEWS[0], cam, pose), vt = V.vidT(), t = V.shotT();
-  ecx.drawImage(src, c.x, c.y, c.w, c.h, 0, 0, 640, 320);
+  const c = viewCrop(VIEWS[0], cam, pose), vt = V.vidT(), t = V.shoot(() => ecx.drawImage(src, c.x, c.y, c.w, c.h, 0, 0, 640, 320));
   const im = ecx.getImageData(0, 0, 640, 320).data, keep = ering[ern = (ern+1) % 3]; keep.set(im);   // the tracker (road.js) reads paint, dashes and colour off this same picture
   const px = im.buffer, r = await Engine.run('ego', {px}, [px]);
   V.egoAI = {maps: r.maps, crop: c, t, done: performance.now(), vt, ms: r.ms, px: keep, stride: 4};
@@ -188,6 +187,7 @@ V.cell = (seg, cam, u, v) => { was(seg, u, v); return Math.max(0, Math.min(seg.H
 // age goes by the video's own time (a slow phone would otherwise call the look at this very frame out of date).
 V.vidT = () => null;   // the app gives the video's time here while one is playing
 V.shotT = () => performance.now();   // ... and here the moment the camera's present picture was taken
+V.shoot = draw => { draw(); return V.shotT(); };   // draws a picture, and says when it was taken
 const lookFresh = (A, ms, now=performance.now()) => { if (!A) return false; const t = V.vidT();
   return t != null && A.vt != null ? Math.abs(t - A.vt)*1000 < ms*0.5 : now - A.t < ms; };
 const egoFresh = () => lookFresh(V.egoAI, EGO_FRESH);
