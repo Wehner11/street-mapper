@@ -173,11 +173,11 @@ const ROAD = (() => {
     // the camera's height and tilt with what the dashes taught (once that is surer than the guess it came with)
     T.metric = true;   // false: the speed is only a guess (a video without GPS), so nothing measured with it may set the height
     // T.first: the height learned on the last drive (the holder is mostly the same), used until then, unless the width of the lanes says it is another car
-    T.first = null; T.better = p => { const H = T.metric ? T.height() : null; const q = {...p, yaw: aim == null ? p.yaw : aim}; if (H && H.k >= 10 && H.sd < H.h*0.012 && H.h > 0.6 && H.h < 3.5){ q.h = H.h; q.pitch = p.pitch - H.tilt; T.first = null; } else if (T.first){ if (Math.abs(p.h/T.first - 1) > 0.2) T.first = null; else q.h = T.first; } return q; };
+    T.first = null; T.better = p => { const q = {...p, yaw: aim == null ? p.yaw : aim}; if (p.known){ T.first = null; return q; } const H = T.metric ? T.height() : null;   /* (known: measured on the road's surface, plane.js; the length of dashes differs from place to place) */ if (H && H.k >= 10 && H.sd < H.h*0.012 && H.h > 0.6 && H.h < 3.5){ q.h = H.h; q.pitch = p.pitch - H.tilt; T.first = null; } else if (T.first){ if (Math.abs(p.h/T.first - 1) > 0.2) T.first = null; else q.h = T.first; } return q; };
     // every distance so far was measured with another height: put them in the new scale
     function rescale(k){ const m = i => i === 0 || i >= H ? k : i === 1 || i === IA ? 1 : 1/k; for (let i=0;i<N;i++){ X[i] *= m(i); for (let j=0;j<N;j++) P[i*N+j] *= m(i)*m(j); } for (const [i, L] of lines.entries()){ L.d = X[H+i]; if (L.off) L.off *= k; } for (const M of [RIM.l, RIM.r]) for (const q of M.values()){ for (let i=0;i<q.d.length;i++) q.d[i] *= k; if (q.open != null) q.open *= k; for (let i=0;i<q.od.length;i++) q.od[i] *= k; q.m = null; } }
 
-    function addLine(d, sd){ const L = {id: nextId++, d, born: looks, seen: 0, n: 0, s0: s, s1: s, bins: new Map(), miss: new Map(), ok: false, own: [0, 0, 0], lastSeen: looks, lastS: s, leg}; const keep = []; for (let i=0;i<N;i++) keep.push(i); lines.push(L); resize(keep, [[sd*sd, d]]); return L; }
+    function addLine(d, sd){ const L = {id: nextId++, d, born: looks, seen: 0, n: 0, s0: s, s1: s, bins: new Map(), miss: new Map(), pb: new Map(), ok: false, own: [0, 0, 0], lastSeen: looks, lastS: s, leg}; const keep = []; for (let i=0;i<N;i++) keep.push(i); lines.push(L); resize(keep, [[sd*sd, d]]); return L; }
     function dropLine(i){ takeBack(lines[i], true); const keep = []; for (let k=0;k<N;k++) if (k !== H + i) keep.push(k); lines.splice(i, 1); resize(keep, []); }
 
     // how sure is the road's shape f metres ahead (metres, sideways)? every 4 m
@@ -187,8 +187,8 @@ const ROAD = (() => {
     // after a look: which lines were seen and where; points nobody claimed may be a new line
     function learn(pts, dp, h, tilt, cam){
       const S = shape(); for (const [i, L] of lines.entries()) L.d = X[H+i];
-      const got = new Map(); for (const p of pts) if (p.L && p.w){ let q = got.get(p.L); if (!q) got.set(p.L, q = {n: 0, m: 0, bins: new Set(), f0: 99, f1: 0, ch: [0, 0, 0]}); q.n++; q.m += p.m; q.ch[p.ch]++; q.f0 = Math.min(q.f0, p.f); q.f1 = Math.max(q.f1, p.f); q.bins.add(Math.floor(s + p.u1)); }
-      for (const L of lines){ const q = got.get(L); L.now = null; if (!q || q.n < 2) continue; L.now = q; L.seen++; L.n += q.n; L.m = (L.m||0)*0.95 + q.m/q.n*0.05; L.mw = (L.mw||0)*0.95 + 0.05; L.lastSeen = looks; L.lastT = tLook; L.lastS = s; for (const b of q.bins) L.bins.set(b, (L.bins.get(b)||0) + 1); const t = q.ch[0] + q.ch[1] + q.ch[2]; for (let c=0;c<3;c++) L.own[c] = L.own[c]*0.9 + q.ch[c]/t*0.1; }
+      const got = new Map(); for (const p of pts) if (p.L && p.w){ let q = got.get(p.L); if (!q) got.set(p.L, q = {n: 0, m: 0, bins: new Set(), pb: new Set(), f0: 99, f1: 0, ch: [0, 0, 0]}); q.n++; q.m += p.m; q.ch[p.ch]++; q.f0 = Math.min(q.f0, p.f); q.f1 = Math.max(q.f1, p.f); q.bins.add(Math.floor(s + p.u1)); if (p.ch === 2) q.pb.add(Math.floor(s + p.u1)); }
+      for (const L of lines){ const q = got.get(L); L.now = null; if (!q || q.n < 2) continue; L.now = q; L.seen++; L.n += q.n; L.m = (L.m||0)*0.95 + q.m/q.n*0.05; L.mw = (L.mw||0)*0.95 + 0.05; L.lastSeen = looks; L.lastT = tLook; L.lastS = s; for (const b of q.bins) L.bins.set(b, (L.bins.get(b)||0) + 1); for (const b of q.pb) L.pb.set(b, (L.pb.get(b)||0) + 1); const t = q.ch[0] + q.ch[1] + q.ch[2]; for (let c=0;c<3;c++) L.own[c] = L.own[c]*0.9 + q.ch[c]/t*0.1; }
       // new lines: leftover points, each as its own distance d from the middle; a real line piles up at one d
       const left = [], sure = shapeSd(); for (const p of pts){ if (p.L) continue; const un = sure(p.f); if (un > 0.4 || lines.length && p.e != null && Math.abs(p.e) < (p.ch === 3 ? 0.4 : 0.7) + 2*un) continue; const a = lineAt(S, 0, p.f), sl = a[1], r = p.r - dp*(p.r/p.f - sl)*p.f*p.f/h, d0 = (r - a[0])*Math.cos(Math.atan(sl)); left.push({p, d: d0, sd: Math.hypot(2.2*p.f*Math.hypot(h, d0)/(cam.f*h), 0.05 + p.f*0.006), b: Math.floor(s + a[2] - d0*Math.sin(Math.atan(sl)))}); }
       const every = left.sort((a, b) => a.d - b.d); for (const edge of [false, true]){ const left = every.filter(q => (q.p.ch === 3) === edge), used = new Set();   // (paint and the edges of the road are kept apart)
@@ -202,7 +202,7 @@ const ROAD = (() => {
         const mine = L.now && L.own[0] + L.own[1] > 0.08 && L.now.ch[0] + L.now.ch[1] >= 10 && L.now.bins.size >= 8; if (!L.ok && L.seen >= (close ? 12 : mine ? 2 : 3) && L.good >= (close ? 10 : mine ? 1.3 : 2) && L.bins.size >= (close ? 25 : 6) && L.seen >= (looks - L.born)*(close ? 0.7 : 0.3)) L.ok = true; }
       for (let i=lines.length-1;i>=0;i--){ const L = lines[i], gone = s - L.lastS, idle = looks - L.lastSeen; if (L.ok ? gone > (L.edge ? 40 : 60) : idle > 6 || gone > 14) dropLine(i); }
       // two tracks of one line
-      for (let i=lines.length-1;i>0;i--) for (let j=0;j<i;j++) if (!lines[i].edge === !lines[j].edge && Math.abs(lines[i].d - lines[j].d) < (lines[i].edge ? 0.4 : 0.7)){ const a = lines[i].seen > lines[j].seen ? j : i, A = lines[a], B = lines[a === i ? j : i]; for (const [b, c] of A.bins) B.bins.set(b, (B.bins.get(b)||0) + c); B.seen += A.seen; B.ok = B.ok || A.ok; dropLine(a); break; }
+      for (let i=lines.length-1;i>0;i--) for (let j=0;j<i;j++) if (!lines[i].edge === !lines[j].edge && Math.abs(lines[i].d - lines[j].d) < (lines[i].edge ? 0.4 : 0.7)){ const a = lines[i].seen > lines[j].seen ? j : i, A = lines[a], B = lines[a === i ? j : i]; for (const [b, c] of A.bins) B.bins.set(b, (B.bins.get(b)||0) + c); for (const [b, c] of A.pb) B.pb.set(b, (B.pb.get(b)||0) + c); B.seen += A.seen; B.ok = B.ok || A.ok; dropLine(a); break; }
     }
     // ---- the road's edge, from the lane model (its maps: 3 = edge of the road, 4 = road, 5 = vehicles) ----
     // Every metre ahead is walked outwards from the car until the road stops. Where that is, is noted for that metre of road (d again:
@@ -310,18 +310,23 @@ const ROAD = (() => {
           if (!ok) continue; const w = 1/(1 + (u/8)**3); let A = Z.get(b); if (!A) Z.set(b, A = {w: 0, n: 0, p: new Float32Array(SN*3)}); A.w += w; A.n++; for (let k=0;k<SN*3;k++) A.p[k] += prof[k]*w; } } }
     // one piece of a strip: {rel: how much brighter than the asphalt on BOTH sides (paint is; the edge of the road is not),
     // step: how different the two sides are, at: where across, y: how yellow, two: [left, right] stripes or null}
+    // Yellow paint on pale concrete is no brighter than the road, but it is yellow: whatever stands out more counts, the light or the colour.
     function judge(A){ const p = A.p, w = A.w, lum = new Float32Array(SN), side = (a, b) => [0,1,2].map(q => { const v = []; for (let k=a;k<=b;k++) v.push(p[k*3+q]/w); v.sort((x, y) => x-y); return v[v.length>>1]; }), Lm = c => c[0]*0.4 + c[1]*0.5 + c[2]*0.1;
       const BL = side(0, 4), BR = side(SN-5, SN-1), bl = Lm(BL), br = Lm(BR), base = BL.map((v, q) => (v + BR[q])/2), bm = (bl + br)/2, raw = k => (p[k*3]*0.4 + p[k*3+1]*0.5 + p[k*3+2]*0.1)/w; for (let k=0;k<SN;k++) lum[k] = (raw(Math.max(0, k-1)) + 2*raw(k) + raw(Math.min(SN-1, k+1)))/4;
-      let m = 4; for (let k=4;k<SN-4;k++) if (lum[k] > lum[m]) m = k; const v = lum[m] - Math.max(bl, br), vm = lum[m] - bm;
-      let two = null, bv = 0; for (let k=3;k<SN-3;k++){ const gap = Math.abs(k - m)*SW, z = lum[k] - bm; if (gap < 0.14 || gap > 0.5 || lum[k] < lum[k-1] || lum[k] < lum[k+1] || z < vm*0.4) continue; let dip = 1e9; for (let j=Math.min(k, m)+1;j<Math.max(k, m);j++) dip = Math.min(dip, lum[j] - bm); if (dip < z*0.8 && z > bv){ bv = z; two = k < m ? [k, m] : [m, k]; } }
-      const col = [0,1,2].map(q => p[m*3+q]/w), ys = c => { const a = (c[0]+c[1])/2; return a < 8 ? 0 : (a - c[2])/a; }, tint = ys(base), y = ys(col) - (tint < 0 ? tint*Math.min(1, (base[0] + base[1])/120) : tint);
-      let i = m, j = m; while (i > 0 && lum[i-1] - bm > vm/2) i--; while (j < SN-1 && lum[j+1] - bm > vm/2) j++;
-      const con = new Float32Array(SN); for (let k=0;k<SN;k++) con[k] = (lum[k] - bm)/(bm + 14);
-      return {rel: v/(bm + 14), step: (br - bl)/(bm + 14), at: (m - (SN-1)/2)*SW, y, two: two && two.map(k => (k - (SN-1)/2)*SW), wide: (j - i + 1)*SW, n: A.n, w: A.w, con}; }
+      const ys = c => { const a = (c[0]+c[1])/2; return a < 8 ? 0 : (a - c[2])/a; }, tone = new Float32Array(SN), yl = ys(BL), yr = ys(BR); for (let k=0;k<SN;k++){ const c = [0,1,2].map(q => (p[Math.max(0, k-1)*3+q] + 2*p[k*3+q] + p[Math.min(SN-1, k+1)*3+q])/(4*w)); tone[k] = ys(c)*Math.min(1, (c[0] + c[1])/100); }
+      let m = 4, mc = 4; for (let k=4;k<SN-4;k++){ if (lum[k] > lum[m]) m = k; if (tone[k] > tone[mc]) mc = k; }
+      const v = (lum[m] - Math.max(bl, br))/(bm + 14), vc = tone[mc] - Math.max(yl, yr, 0), hue = vc > v && vc > 0.12, Q = hue ? tone : lum, qb = hue ? (yl + yr)/2 : bm; if (hue) m = mc; const vm = Q[m] - qb;
+      let two = null, bv = 0; for (let k=3;k<SN-3;k++){ const gap = Math.abs(k - m)*SW, z = Q[k] - qb; if (gap < 0.14 || gap > 0.5 || Q[k] < Q[k-1] || Q[k] < Q[k+1] || z < vm*0.4) continue; let dip = 1e9; for (let j=Math.min(k, m)+1;j<Math.max(k, m);j++) dip = Math.min(dip, Q[j] - qb); if (dip < z*0.8 && z > bv){ bv = z; two = k < m ? [k, m] : [m, k]; } }
+      const col = [0,1,2].map(q => p[m*3+q]/w), tint = ys(base), y = ys(col) - (tint < 0 ? tint*Math.min(1, (base[0] + base[1])/120) : tint);
+      let i = m, j = m; while (i > 0 && Q[i-1] - qb > vm/2) i--; while (j < SN-1 && Q[j+1] - qb > vm/2) j++;
+      const con = new Float32Array(SN); for (let k=0;k<SN;k++) con[k] = hue ? tone[k] - qb : (lum[k] - bm)/(bm + 14);
+      return {rel: hue ? vc : v, bm, hue, step: (br - bl)/(bm + 14), at: (m - (SN-1)/2)*SW, y, two: two && two.map(k => (k - (SN-1)/2)*SW), wide: (j - i + 1)*SW, n: A.n, w: A.w, con}; }
     // the finished pieces of a line behind (and just ahead of) the car: L.kind, and L.dash, L.yellow, L.dbl, L.paint (is it paint at all?)
-    function kinds(){ for (const L of lines){ const Z = L.strip; if (!Z) continue; const J = L.J || (L.J = new Map());
+    function kinds(){ for (const L of lines){ const Z = L.strip; if (!Z) continue; const J = L.J || (L.J = new Map()), need = q => Math.max(0.06, 0.38*Math.min(L.typ, q.hue || L.lp == null ? 9 : Math.max(0.16, (L.lp - q.bm)/(q.bm + 14))));
         for (const [b, A] of Z){ if (b*BIN > s + 9) continue; J.set(b, judge(A)); if (b*BIN < s + 3.5) Z.delete(b); }
-        const all = [...J.keys()].sort((a, b) => a-b).filter(b => b*BIN > s - 75), rs = all.map(b => J.get(b).rel).sort((a, b) => a-b); if (rs.length < 10) continue; const typ = Math.max(rs[Math.floor(rs.length*0.92)], (L.typ||0)*0.6), on = b => J.get(b).rel > Math.max(0.06, typ*0.38); L.typ = typ;
+        const all = [...J.keys()].sort((a, b) => a-b).filter(b => b*BIN > s - 75), rs = all.map(b => J.get(b).rel).sort((a, b) => a-b); if (rs.length < 10) continue; const typ = Math.max(rs[Math.floor(rs.length*0.92)], (L.typ||0)*0.6), on = b => { const q = J.get(b); return q.rel > need(q); }; L.typ = typ;
+        // How light the paint is, from the pieces that show it: on pale concrete (a bridge, a new stretch of road) the same paint stands out far less than on dark asphalt, so less is asked of it there
+        const lit = all.map(b => J.get(b)).filter(q => !q.hue && q.rel > typ*0.6).map(q => q.bm + q.rel*(q.bm + 14)).sort((a, b) => a-b); if (lit.length > 3) L.lp = lit[lit.length>>1];
         // bare for more than 15 m: that is not a dashed line, the line stops there (a junction) and goes on later
         const bs = []; { let run = []; for (const b of all){ if (on(b)){ if (run.length*BIN < 15) bs.push(...run); run = []; bs.push(b); } else if (bs.length) run.push(b); } if (run.length*BIN < 10) bs.push(...run); }
         if (bs.length < 6){ const n = bs.filter(on).length; if (typ > 0.09 && n >= 2) L.paint = 1; else if (typ < 0.05 && L.seen > 8 && all.length >= 24) L.paint = 0; else if (L.paint == null) L.paint = typ > 0.09 ? null : 0.5; continue; }   // too little seen (cars in the way) to say more
@@ -335,14 +340,16 @@ const ROAD = (() => {
           const br = F.map(q => q.fr < 0.72 && q.g >= 1); L.sideV = (L.sideV||0)*0.9 + (br[0] && F[1].fr > 0.8 ? -1 : br[1] && F[0].fr > 0.8 ? 1 : 0)*0.1; L.side = Math.abs(L.sideV) > 0.4 ? Math.sign(L.sideV) : 0; }
         // where the paint is, metre by metre, behind the car and as far ahead as it can be told: [from, to] along the road
         // (bare: known to be without paint for longer than a dash gap or a worn spot; blind: a car stood there, or not looked at yet)
-        const R = [], B = [], D = [], thr = Math.max(0.06, typ*0.38), long = L.dash ? 15 : 6; let r = null, gap = null, pb = null;
-        const piece = (b, v) => { const u = b*BIN, see = L.dash ? 0 : L.bins.get(Math.floor(u))||0; if (pb != null && b - pb > 2) D.push([(pb+1)*BIN, u]); pb = b;
-          if (v > thr || see >= 2){ if (gap && u - gap >= long) B.push([gap, u]); gap = u + BIN; if (r && u - r[1] < (L.dash ? 0.6 : 2.1)) r[1] = u + BIN; else R.push(r = [u, u + BIN]); } else if (gap == null) gap = u; };
-        for (const b of all) if (b*BIN > s - 40) piece(b, J.get(b).rel);
-        for (const [b, A] of [...Z.entries()].filter(([b]) => b*BIN > s + 9).sort((a, b) => a[0]-b[0])){ if (!A.J || A.Jn !== A.n){ A.J = judge(A); A.Jn = A.n; } piece(b, A.J.rel); }
+        const R = [], B = [], D = [], long = L.dash ? 15 : 6; let r = null, gap = null, pb = null;
+        // The picture has the last word. The lane model runs its own lane's lines on across a junction, as a person would, though nothing is painted there: what it says (its answer for ALL paint, L.pb)
+        // only counts where the picture shows at least something (worn paint, poor light), or where the strip never showed this line's paint at all (it lies beside it: far lines at night).
+        const piece = (b, q) => { const u = b*BIN, v = q.rel, thr = need(q), see = L.dash ? 0 : L.pb.get(Math.floor(u))||0; if (pb != null && b - pb > 2) D.push([(pb+1)*BIN, u]); pb = b;
+          if (v > thr || see >= 2 && (typ < 0.09 || v > thr*0.35)){ if (gap && u - gap >= long) B.push([gap, u]); gap = u + BIN; if (r && u - r[1] < (L.dash ? 0.6 : 2.1)) r[1] = u + BIN; else R.push(r = [u, u + BIN]); } else if (gap == null) gap = u; };
+        for (const b of all) if (b*BIN > s - 40) piece(b, J.get(b));
+        for (const [b, A] of [...Z.entries()].filter(([b]) => b*BIN > s + 9).sort((a, b) => a[0]-b[0])){ if (!A.J || A.Jn !== A.n){ A.J = judge(A); A.Jn = A.n; } piece(b, A.J); }
         if (gap != null && pb != null && (pb+1)*BIN - gap >= long) B.push([gap, (pb+1)*BIN]);
         L.runs = R.filter(q => q[1] - q[0] >= 1); L.bare = B; L.blind = D; L.known = pb == null ? null : [all.length ? Math.max(all[0]*BIN, s - 40) : s, (pb+1)*BIN];
-        if (J.size > 400) for (const b of J.keys()) if (b*BIN < s - 120) J.delete(b); if (L.bins.size > 400) for (const b of L.bins.keys()) if (b < s - 150) L.bins.delete(b); } }
+        if (J.size > 400) for (const b of J.keys()) if (b*BIN < s - 120) J.delete(b); for (const M of [L.bins, L.pb]) if (M.size > 400) for (const b of M.keys()) if (b < s - 150) M.delete(b); } }
 
     // Lines that are followed but not shown: no paint after all, or faint marks beside a clear line, which are its own echo
     const hidden = L => !L.ok || L.out || L.paint === 0 || L.paint < 1 && lines.some(M => M !== L && M.ok && M.paint === 1 && Math.abs(M.d - L.d) < 2.6);
@@ -357,7 +364,8 @@ const ROAD = (() => {
     // Clear paint has the last word over a short piece of edge (a dark patch, a wet spot); a long one shows that the "paint" is not on the road.
     function sortEdges(){ for (const L of lines) L.out = !!L.outE; edgeSort(); for (const L of lines){ if (L.edge){ L.out = true; continue; } L.outE = !!L.out; if (L.rdN >= 3 && L.rd < 0.35) L.out = true;
         // a light strip half a metre wide is a concrete gutter, not paint; and a faint line close to a much clearer one is its echo (a bike lane has clear paint on both sides)
-        const k = L.kind; if (k && k.wide > 0.5 && k.two < 0.3 && k.len > 6) L.out = true;
+        // (real lines measure up to 0.35 m even ten metres to the side; so three metres of a strip clearly wider than that are enough: after a stop at a light little more has been judged)
+        const k = L.kind; if (k && k.wide > 0.5 && k.two < 0.3 && k.len > (k.wide > 0.52 ? 3 : 6)) L.out = true;
         // paint is what the lane model is sure about (200 of 255 on real drives, rarely under 160). (Far to the side, at night, real ones go down to 120; beside the own lane none does.) Where it wavers and the picture shows hardly any light stripe, it is a tar joint or a
         // seam; where it wavers and the stripe is as wide as a gutter, it is one
         const m = L.mw ? L.m/L.mw : 255; L.faint = L.seen >= 5 && (m < (L.faint ? 165 : 155) && ((L.typ||0) < 0.25 || L.seen >= 8 && Math.abs(L.d - X[0]) < 4.5) || m < 160 && !!k && k.wide >= 0.35 && k.two < 0.3); if (L.faint) L.out = true; }

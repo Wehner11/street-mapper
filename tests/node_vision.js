@@ -1,0 +1,5 @@
+// vision.js outside a browser, for the tests: only its geometry and what it does with finished answers (V.project, V.toGround, V.atDistance, V.blobs ...); nothing that draws or loads.
+const fs = require('fs'), path = require('path');
+module.exports = () => { const any = new Proxy(function(){}, {get: (t, k) => k === Symbol.toPrimitive ? () => 0 : k === 'then' ? undefined : any, set: () => true, apply: () => any, construct: () => any}), el = () => any, keep = {};
+  const put = {window: global, self: global, document: {createElement: el, getElementById: el, querySelector: el, addEventListener(){}}, localStorage: {getItem: () => null, setItem(){}}, addEventListener(){}}; for (const k in put){ keep[k] = Object.getOwnPropertyDescriptor(global, k); Object.defineProperty(global, k, {value: put[k], configurable: true, writable: true}); }
+  try { (0, eval)(fs.readFileSync(path.join(__dirname, '../vision.js'), 'utf8')); return global.Vision; } finally { delete global.Vision; for (const k in keep) if (keep[k]) Object.defineProperty(global, k, keep[k]); else delete global[k]; } };

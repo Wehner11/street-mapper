@@ -278,10 +278,10 @@ V.segment = async (src, blend, cutV, square=false, band=null) => {
   const full = (lab, MW, MH) => { const FH = Math.max(MH, Math.round(MH*vh/keep)), lum = square ? cellLum(MW, MH, FH) : null; if (FH===MH) return {lab, W:MW, H:MH, lum};
     const L = new Uint8Array(MW*FH).fill(255); L.set(lab); return {lab:L, W:MW, H:FH, lum}; };
   const buf = d.buffer.slice(0), r = await Engine.run('seg', {px: buf, w, h}, [buf]);   // a copy: the picture is still needed for cellLum
-  const more = {soft: {f: r.soft, W: r.W, H: r.H, top, bot: top + span}, ms: performance.now()-t0, run: r.ms, night, inW:w, inH:h};
+  const more = {pic: night && blend ? null : {d, n: 4, w, h, top, span}, soft: {f: r.soft, W: r.W, H: r.H, top, bot: top + span}, ms: performance.now()-t0, run: r.ms, night, inW:w, inH:h};
   if (band){ const O = V.whole, W0 = r.W, L = new Uint8Array(W0*rows).fill(255); if (O) for (let y=0;y<rows;y++){ if (y >= row0 && y < row0 + r.H) continue; const o = Math.min(O.H - 1, Math.floor((y + 0.5)/rows*O.H))*O.W; for (let x=0;x<W0;x++) L[y*W0+x] = O.lab[o + Math.floor((x + 0.5)/W0*O.W)]; }
     L.set(r.lab, row0*W0); return {lab: L, W: W0, H: rows, y0: row0, y1: row0 + r.H, ...more}; }
-  const all = {...full(r.lab, r.W, r.H), ...more}; V.whole = square ? null : all; return all;
+  const all = {...full(r.lab, r.W, r.H), ...more}; V.whole = square ? null : {...all, pic: null}; return all;
 };
 
 // Lane lines: thin bright stripes on the road, found row by row (a "top-hat" filter).
@@ -922,10 +922,6 @@ V.project = (fwd, right, cam, pose, up=0) => {   // up: metres above the road
   const xr = x*cr - y*sr, yr = x*sr + y*cr, [xd, yd] = distN(xr, yr, cam.k1||0);
   return {u: cam.vw/2 + xd*cam.f, v: cam.vh/2 + yd*cam.f};
 };
-
-// The same for many spots of one picture: gives a function (fwd, right, o) that puts u and v into o, or says false for a spot behind the camera
-V.projector = (cam, pose, up=0) => { const c = Math.cos(pose.pitch), s = Math.sin(pose.pitch), cr = Math.cos(-pose.roll), sr = Math.sin(-pose.roll), cy = Math.cos(pose.yaw||0), sy = Math.sin(pose.yaw||0), down = pose.h - up, k1 = cam.k1||0, u0 = cam.vw/2, v0 = cam.vh/2;
-  return (fwd, right, o) => { const f = fwd*cy - right*sy, z = f*c + down*s; if (z < 0.2) return false; const x = (right*cy + fwd*sy)/z, y = (down*c - f*s)/z; let a = x*cr - y*sr, b = x*sr + y*cr; if (k1) [a, b] = distN(a, b, k1); o[0] = u0 + a*cam.f; o[1] = v0 + b*cam.f; return true; }; };
 
 // Connected blobs of object classes in the mask.
 V.blobs = (lab, W, H) => {

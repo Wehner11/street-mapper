@@ -76,6 +76,7 @@ function startWorker(){
   worker.onerror = (e) => { console.warn('postproc worker', e.message); };
 }
 P.post = (msg, tr) => { if (worker) worker.postMessage(msg, tr || []); };
+P.strips = on => ask({type: 'strips', on}).then(r => r && r.strips || []);   // (for the tests: the straightened pictures of the road the marks were looked for in)
 const ask = (msg) => new Promise(res => { if (!worker) return res(null); const id = reqId++; waiters.set(id, res); worker.postMessage({...msg, id}); });
 
 // A new mapping run begins. start = where the route begins, hd = vehicle heading (radians clockwise from north).
@@ -270,7 +271,7 @@ const improve = async () => {
     if (r && r.route && P.source === 'video' && r.route.length > 1) W.setRoute(r.route);
     if (r && r.marks){
       // read the words and shields painted on the road (PaddleOCR), then put every marking on the map
-      const out = [], toRead = r.marks.filter(k => k.crop), night = !!(window.Vision && Vision.night && Vision.night.on);
+      const out = [], toRead = r.marks.filter(k => k.crop);
       for (let i=0;i<r.marks.length;i++){ const k = r.marks[i];
         if (k.crop){ progress(0.97 + 0.03*(toRead.indexOf(k)+1)/toRead.length, 'Improving map: reading words on the road');
           let L = null; try { L = typeof SR !== 'undefined' ? await SR.readPixels(k.crop.px, k.crop.W, k.crop.H) : null; } catch(e){}
@@ -279,8 +280,6 @@ const improve = async () => {
           if (mean){ k.kind = mean.kind; k.text = mean.text; k.raw = text.slice(0, 40); }
           else continue;   // an unreadable blob of paint (or a shield with no number) isn't worth drawing
         }
-        // at night the headlight beam is a bright patch that rides along in your own lane: no shapes trusted there
-        else if (night && Math.abs(k.d) < 1.2) continue;
         out.push(k); }
       W.setMarks(out);
     }

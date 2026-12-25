@@ -22,10 +22,13 @@
   const fix = ok => { const t = L.time(), p = T.car(t), when = Date.now(); ge += -ge*0.017 + gs()*0.25; gn += -gn*0.017 + gs()*0.25; const e = p.e + (ge + gs()*0.2)*bias, n = p.n + (gn + gs()*0.2)*bias; L.gps.push([t, e, n]);
     const c = {latitude: LAT + n/mN, longitude: LON + e/mE, accuracy: 4.7, speed: Math.max(0, p.v + gs()*0.1*bias), heading: p.v > 0.8 ? ((p.h + gs()*(10/Math.max(3, p.v))*T.D*bias)/T.D + 720) % 360 : null, altitude: 1800 + (p.z||0), altitudeAccuracy: 6};
     setTimeout(() => ok({coords: c, timestamp: when}), 350 + rnd()*250); };
-  Object.defineProperty(navigator, 'geolocation', {configurable: true, value: {watchPosition: ok => { fix(ok); return setInterval(() => fix(ok), 1000); }, clearWatch: id => clearInterval(id), getCurrentPosition: ok => fix(ok)}});
+  // (a real road has its own fixes: each comes a little after its time, like the made-up ones)
+  if (T.fixes){ const late = ok => { let i = 0; return setInterval(() => { if (L.t0 == null) return; const t = L.time(); while (i < T.fixes.length && T.fixes[i].t + 0.45 <= t){ const f = T.fixes[i++]; L.gps.push([f.t, f.e, f.n]); ok({coords: {latitude: LAT + f.n/mN, longitude: LON + f.e/mE, accuracy: 4.7, speed: f.v, heading: f.v > 0.8 ? (f.c/T.D + 720) % 360 : null, altitude: 1800, altitudeAccuracy: 6}, timestamp: Date.now() - (t - f.t)*1000}); } }, 50); };
+    Object.defineProperty(navigator, 'geolocation', {configurable: true, value: {watchPosition: late, clearWatch: id => clearInterval(id), getCurrentPosition: late}}); }
+  else Object.defineProperty(navigator, 'geolocation', {configurable: true, value: {watchPosition: ok => { fix(ok); return setInterval(() => fix(ok), 1000); }, clearWatch: id => clearInterval(id), getCurrentPosition: ok => fix(ok)}});
   const fire = (name, o) => { const e = new Event(name); for (const k in o) Object.defineProperty(e, k, {value: o[k]}); dispatchEvent(e); };
   const comp = gs()*0.2, ph = PHONE({roll: T.cam.roll, lean: +(q.get('lean') || 15), noise: gs}); L.tilts = [];
-  if (!q.has('nosensors')) setInterval(() => { if (L.t0 == null) return; const t = L.time(), p = T.pose(t), o = ph(t, {hd: p.hd, ch: p.h, down: p.down, rate: T.rate(t), dip: T.dip(t), v: p.v, a: p.a}); if (!o) return;
+  if (!q.has('nosensors')) setInterval(() => { if (L.t0 == null) return; const t = L.time(), p = T.pose(t), o = ph(t, {hd: p.hd, ch: p.h, down: p.down, rate: T.rate(t), dip: T.dip(t), v: p.v, a: p.a, roll: p.roll, imu: p.imu}); if (!o) return;
     L.tilts.push([t, p.down, o.beta, o.gamma]); if (L.tilts.length > 4000) L.tilts.shift();
     fire('deviceorientation', {alpha: o.alpha, beta: o.beta, gamma: o.gamma, absolute: false, webkitCompassHeading: ((p.hd + comp)/T.D + 720) % 360, webkitCompassAccuracy: 20});
     const xyz = v => ({x: v[0], y: v[1], z: v[2]}); fire('devicemotion', {acceleration: xyz(o.user), accelerationIncludingGravity: xyz(o.total), rotationRate: {alpha: o.rot[0], beta: o.rot[1], gamma: o.rot[2]}, interval: 16}); }, 16);

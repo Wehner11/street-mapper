@@ -41,7 +41,11 @@ class Ground {
   judge(B, c){ const v = B.v, o = c*NK; let s = 0, m = 0, k = -1; for (let q=0;q<NK;q++){ const x = v[o+q]; s += x; if (x > m){ m = x; k = q; } } const t = s >= 1.2*VOTE ? k + 1 : 0, was = B.t[c]; B.c[c] = m; if (t !== was){ if (was) this.count[was-1]--; if (t) this.count[t-1]++; B.t[c] = t; } }
   whole(x){ this.r = (this.r*1103515245 + 12345) & 0x7fffffff; return Math.floor(x + this.r/0x80000000); }   // small votes count too, on average
   vote(i, j, g, w){ const a = this.whole(w*VOTE); if (!a) return; const B = this.at(i, j, true), c = (j & 15)*BS + (i & 15), o = c*NK, v = this.open(B); if (v[o+g] + a > 255) for (let q=0;q<NK;q++) v[o+q] >>= 1; v[o+g] = Math.min(255, v[o+g] + a); this.judge(B, c); this.fresh.add(B); }   // (a full byte halves all kinds of its square, so new looks still count)
-  wall(i, j, w){ const a = this.whole(w*VOTE); if (!a) return; const B = this.at(i, j, true), c = (j & 15)*BS + (i & 15); if (!B.w) B.w = new Uint8Array(BS*BS); B.w[c] = Math.min(255, B.w[c] + a); this.fresh.add(B); }
+  // f: it looks like a fence (a guardrail) rather than a wall; h: how high it is (metres; null: not seen)
+  wall(i, j, w, f, h){ const a = this.whole(w*VOTE); if (!a) return; const B = this.at(i, j, true), c = (j & 15)*BS + (i & 15); if (!B.w) B.w = new Uint8Array(BS*BS); const was = B.w[c]; B.w[c] = Math.min(255, was + a); if (f){ if (!B.f) B.f = new Uint8Array(BS*BS); B.f[c] = Math.min(255, B.f[c] + a); }
+    if (h > 0){ if (!B.h) B.h = new Uint8Array(BS*BS); const z = Math.max(1, Math.min(255, h*25)); B.h[c] = Math.round(B.h[c] ? (B.h[c]*was + z*a)/(was + a) : z); } this.fresh.add(B); }
+  high(i, j){ const B = this.at(i, j); return B && B.h ? B.h[(j & 15)*BS + (i & 15)]/25 : 0; }   // (0: not known)
+  fences(i, j){ const B = this.at(i, j); return B && B.f ? B.f[(j & 15)*BS + (i & 15)]/VOTE : 0; }
   walls(i, j){ const B = this.at(i, j); return B && B.w ? B.w[(j & 15)*BS + (i & 15)]/VOTE : 0; }
   kind(i, j){ const B = this.at(i, j); return B ? B.t[(j & 15)*BS + (i & 15)] - 1 : -1; }   // a number (GTYPES), or -1: not known
   // How much of each square's votes say one kind (0..255), for a whole block; null: no square is in doubt. A strip of sidewalk far off is thinner than the scene AI's
@@ -60,8 +64,8 @@ class Ground {
   put(i, j, k, c = 4*VOTE){ const B = this.at(i, j, true), q = (j & 15)*BS + (i & 15); if (B.v){ B.v.fill(0, q*NK, q*NK + NK); B.v[q*NK + k] = c; } if (B.a) B.a[q] = k === GI.sidewalk ? 255 : 0; if (B.b) B.b[q] = k === GI.road ? 255 : 0; if (B.t[q]) this.count[B.t[q]-1]--; B.t[q] = k + 1; B.c[q] = c; this.count[k]++; this.fresh.add(B); }   // known from elsewhere
   // for saving: pages of 8 x 8 blocks (64 m), only those that changed since the last time (or all of them)
   pages(all){ const P = new Map(); for (const B of all ? this.b.values() : this.fresh) P.set((B.i >> 3) + ',' + (B.j >> 3), null); this.fresh.clear(); const n = BS*BS;
-    for (const p of P.keys()){ const [a, b] = split(p), L = []; for (let x=0;x<8;x++) for (let y=0;y<8;y++){ const B = this.at((a*8 + x)*BS, (b*8 + y)*BS); if (B) L.push(B); } const r = {ij: new Int32Array(L.length*2), t: new Uint8Array(L.length*n), c: new Uint8Array(L.length*n), w: L.map(B => B.w && B.w.slice()), a: L.map(B => copy(this.shares(B, GI.sidewalk))), b: L.map(B => copy(this.shares(B, GI.road)))}; L.forEach((B, k) => { r.ij[k*2] = B.i; r.ij[k*2+1] = B.j; r.t.set(B.t, k*n); r.c.set(B.c, k*n); }); P.set(p, r); } return P; }
-  page(r){ const n = BS*BS; for (let k=0;k<r.ij.length/2;k++){ const B = this.at(r.ij[k*2]*BS, r.ij[k*2+1]*BS, true); for (const t of B.t) if (t) this.count[t-1]--; B.v = null; this.wide.delete(B); B.t.set(r.t.subarray(k*n, k*n + n)); B.c.set(r.c.subarray(k*n, k*n + n)); if (r.w && r.w[k]) B.w = Uint8Array.from(r.w[k]); B.a = copy(r.a && r.a[k]); B.b = copy(r.b && r.b[k]); for (const t of B.t) if (t) this.count[t-1]++; } }
+    for (const p of P.keys()){ const [a, b] = split(p), L = []; for (let x=0;x<8;x++) for (let y=0;y<8;y++){ const B = this.at((a*8 + x)*BS, (b*8 + y)*BS); if (B) L.push(B); } const r = {ij: new Int32Array(L.length*2), t: new Uint8Array(L.length*n), c: new Uint8Array(L.length*n), w: L.map(B => B.w && B.w.slice()), f: L.map(B => B.f && B.f.slice()), h: L.map(B => B.h && B.h.slice()), a: L.map(B => copy(this.shares(B, GI.sidewalk))), b: L.map(B => copy(this.shares(B, GI.road)))}; L.forEach((B, k) => { r.ij[k*2] = B.i; r.ij[k*2+1] = B.j; r.t.set(B.t, k*n); r.c.set(B.c, k*n); }); P.set(p, r); } return P; }
+  page(r){ const n = BS*BS; for (let k=0;k<r.ij.length/2;k++){ const B = this.at(r.ij[k*2]*BS, r.ij[k*2+1]*BS, true); for (const t of B.t) if (t) this.count[t-1]--; B.v = null; this.wide.delete(B); B.t.set(r.t.subarray(k*n, k*n + n)); B.c.set(r.c.subarray(k*n, k*n + n)); if (r.w && r.w[k]) B.w = Uint8Array.from(r.w[k]); if (r.f && r.f[k]) B.f = Uint8Array.from(r.f[k]); if (r.h && r.h[k]) B.h = Uint8Array.from(r.h[k]); B.a = copy(r.a && r.a[k]); B.b = copy(r.b && r.b[k]); for (const t of B.t) if (t) this.count[t-1]++; } }
   // the kinds in all blocks (8 m), or in those within `rad` blocks of the places in `at` ([e, n, ...] in metres), for the walking worker
   blocks(at, rad = 6){ let L; if (!at) L = [...this.b.values()]; else { const want = new Set(), done = new Set(); L = []; for (const p of at){ const i = Math.floor(p[0]/CELL/BS), j = Math.floor(p[1]/CELL/BS), k = i*100003 + j; if (done.has(k)) continue; done.add(k); for (let a=-rad;a<=rad;a++) for (let b=-rad;b<=rad;b++) want.add((i + a) + ',' + (j + b)); } for (const B of this.b.values()) if (want.has(B.i + ',' + B.j)) L.push(B); }
     const r = {ij: new Int32Array(L.length*2), t: new Uint8Array(L.length*BS*BS)}; L.forEach((B, k) => { r.ij[k*2] = B.i; r.ij[k*2+1] = B.j; r.t.set(B.t, k*BS*BS); }); return r; }
@@ -355,6 +359,11 @@ const middle = a => { const b = a.slice().sort((x, y) => x - y); return b[b.leng
 // how far out the lane lines reach on each side at every second metre of a route
 function linesOut(X, P, n){ const at = Array.from({length: n}, () => null); for (const L of W.lines){ if (L.curb) continue; const p = L.pts; for (let q=0;q<p.length;q+=4){ const z = X.project(P, p[q], p[q+1]); if (z.dist > 26 || z.s < 0) continue; const k = Math.round(z.s/2); if (k < 0 || k >= n) continue; (at[k] = at[k] || []).push(z.d); } }
   return (k, side) => { const D = []; for (let j=Math.max(0, k-3);j<=Math.min(n-1, k+3);j++) if (at[j]) for (const d of at[j]) if (d*side > 0) D.push(d*side); D.sort((x, y) => x - y); let r = 0; for (const d of D) if (d - r < 5) r = d; else break; return r; }; }
+// the same line measured exactly at every station, between its points (linesOut gives the outermost value within 6 m, which moves in steps where the car changes lanes)
+function outerLine(X, P, n, side, reach){ const D = new Float32Array(n).fill(NaN), R = Float32Array.from({length: n}, (_, k) => reach(k, side));
+  for (const L of W.lines){ if (L.curb) continue; const p = L.pts; let a = null; for (let q=0;q<p.length;q+=2){ const z = X.project(P, p[q], p[q+1]); if (z.dist > 26 || z.s < 0){ a = null; continue; } if (a && Math.abs(z.s - a.s) < 6 && z.s !== a.s) for (let k=Math.max(0, Math.ceil(Math.min(a.s, z.s)/2));k<n && k*2<=Math.max(a.s, z.s);k++){ const d = (a.d + (z.d - a.d)*(k*2 - a.s)/(z.s - a.s))*side, o = Math.abs(d - R[k]); if (R[k] && o < 1 && !(Math.abs(D[k] - R[k]) <= o)) D[k] = d; } a = z; } }
+  let last = -1; for (let k=0;k<n;k++) if (D[k] === D[k]){ if (last >= 0 && k - last > 1 && k - last <= 8 && Math.abs(D[k] - D[last]) < 1) for (let j=last+1;j<k;j++) D[j] = D[last] + (D[k] - D[last])*(j - last)/(k - last); last = k; }
+  return k => D[k] === D[k] ? D[k] : R[k]; }
 // one side of a route: what each square half a metre further out says, every 2 m (known, road, sidewalk; 0..255)
 const over = (p, side, d) => [p.e + Math.cos(p.hd)*side*d, p.n - Math.sin(p.hd)*side*d];
 function sideRead(P, n, side){ const T = new Uint8Array(n*SIDE_N*3), r = [0, 0]; for (let k=0;k<n;k++) for (let q=2;q<SIDE_N;q++){ const [e, no] = over(P[k*2], side, q/2), w = W.cells.look(Math.floor(e/CELL), Math.floor(no/CELL), r); if (w){ const o = (k*SIDE_N + q)*3; T[o] = w*255; T[o+1] = w*r[0]*255; T[o+2] = w*r[1]*255; } } return T; }
@@ -375,6 +384,32 @@ W.findSideStreets = () => { const out = []; roadsides((P, n, side, T, from) => {
     for (let k=0;k<n;k++){ if (open[k] < 0.5) continue; let j = k; while (j + 1 < n && (open[j+1] >= 0.5 || j + 2 < n && open[j+2] >= 0.5)) j++; const m = (j - k + 1)*2, before = open.slice(Math.max(0, k-8), Math.max(0, k-3)), after = open.slice(j+4, j+9), low = a => a.length > 2 && a.reduce((x, y) => x + y, 0)/a.length < 0.35;
       if (m >= 6 && m <= 40 && low(before) && low(after)){ const c = (k + j)/2, p = P[Math.min(P.length-1, Math.round(c*2))], [e, no] = over(p, side, 0); out.push({e: +e.toFixed(2), n: +no.toFixed(2), hd: +(p.hd + side*Math.PI/2).toFixed(4), w: m, sure: +Math.max(...open.slice(k, j+1)).toFixed(2)}); } k = j; } });
   return W.sideStreets = out; };
+// Sidewalks from the cross-sections of a drive (ground.js: T.walks): at every metre, how far behind the road's edge each look saw a sidewalk begin and end, or that there is none, or that the
+// road went on (then what a few other looks took for its edge was a shadow).
+// One metre says little (a concrete drive looks like sidewalk to the garage door, a parked car hides it), 25 m of them say it well: the middle value of where it begins and how
+// wide it is. It is laid along the curb of the finished map, where there is one. V: [{e, n, hd, l: [edge, begin, end, distance, ...], r}], one a metre
+function layWalks(V){ const out = [], H = new Map(), key = (i, j) => i*100003 + j, mid = (A, part = 0.5) => { if (!A.length) return NaN; A.sort((x, y) => x[0] - y[0]); let s = 0, t = 0; for (const v of A) s += v[1]; for (const v of A){ t += v[1]; if (t >= s*part) return v[0]; } return NaN; };
+  for (const L of W.lines) if (L.curb && !L.ground){ const p = L.pts; for (let i=2;i<p.length;i+=2){ const q = [p[i-2], p[i-1], p[i], p[i+1]], a = Math.floor(Math.min(q[0], q[2])/4), b = Math.floor(Math.max(q[0], q[2])/4), c = Math.floor(Math.min(q[1], q[3])/4), d = Math.floor(Math.max(q[1], q[3])/4); for (let x=a;x<=b;x++) for (let y=c;y<=d;y++){ const k = key(x, y), B = H.get(k); if (B) B.push(q); else H.set(k, [q]); } } }
+  // where the curb crosses the line to the side of a place of the way, nearest to d metres out
+  const curbAt = (v, g, d, reach) => { const ue = Math.cos(v.hd)*g, un = -Math.sin(v.hd)*g, x = Math.floor((v.e + ue*d)/4), y = Math.floor((v.n + un*d)/4); let best = NaN; for (let i=-1;i<=1;i++) for (let j=-1;j<=1;j++) for (const q of H.get(key(x+i, y+j)) || []){ const se = q[2]-q[0], sn = q[3]-q[1], D = ue*sn - un*se; if (Math.abs(D) < 1e-6) continue; const re = q[0]-v.e, rn = q[1]-v.n, t = (re*sn - rn*se)/D, k = (re*un - rn*ue)/D; if (k < -0.02 || k > 1.02) continue; if (Math.abs(t - d) < reach && !(Math.abs(best - d) <= Math.abs(t - d))) best = t; } return best; };
+  const legs = []; for (let i=0,a=0;i<=V.length;i++) if (i === V.length || i > a && Math.hypot(V[i].e - V[i-1].e, V[i].n - V[i-1].n) > 4){ if (i - a > 8) legs.push(V.slice(a, i)); a = i; }
+  for (const P of legs) for (const [side, g] of [['l', -1], ['r', 1]]){ const n = P.length, all = P.map(v => { const s = v[side], o = []; for (let i=0;i<s.length;i+=4) o.push([s[i], s[i+1], s[i+2], 1/(1 + (s[i+3]/18)**4)]); return o; });
+    const near = (Q, i, r, f) => { const A = []; for (let j=Math.max(0, i-r);j<=Math.min(n-1, i+r);j++) for (const q of Q[j]){ const v = f(q, j); if (v) A.push(v); } return A; };
+    // the road's edge as all looks around see it, the curb there, and then only the looks that saw the edge where it is
+    const rough = P.map((_, i) => { const m = mid(near(all, i, 9, q => q[1] > -1.5 && [q[0], q[3]])); let on = 0, end = 0; if (m === m) for (const q of near(all, i, 9, q => q)){ if (q[1] < -1.5 ? q[0] > m + 0.8 : q[0] > m + 1.5) on += q[3]; else if (q[1] > -1.5) end += q[3]; } return on > end ? NaN : m; }), curb = P.map((v, i) => rough[i] === rough[i] ? curbAt(v, g, rough[i], 2.2) : NaN), want = P.map((_, i) => curb[i] === curb[i] ? curb[i] : rough[i]), R = all.map((A, i) => A.filter(q => q[1] > -1.5 && Math.abs(q[0] - want[i]) < 1 + 0.06*want[i])), edge = P.map((_, i) => mid(near(R, i, 3, q => [q[0], q[3]])));
+    const wt = (q, i, j) => q[3]/(1 + Math.abs(i - j)/6), flat = (A, i, r, f) => { const B = []; for (let j=Math.max(0, i-r);j<=Math.min(n-1, i+r);j++) if (A[j] === A[j]) B.push([f(j), 1]); return mid(B); }, off = P.map((_, i) => flat(curb.map((c, j) => c - edge[j]), i, 12, j => curb[j] - edge[j]));
+    // a: where it begins behind the road's edge (a little more than the middle value: a drive joins curb and sidewalk, and far off the AI lets a narrow strip of grass between them vanish), wd: how wide it is, at: where the road's edge is; open: a street leaves here
+    const a = P.map((_, i) => mid(near(R, i, 12, (q, j) => q[1] >= 0 && [q[1], wt(q, i, j)]), 0.7)), width = (i, r) => mid(near(R, i, r, (q, j) => q[1] >= 0 && q[2] === q[2] && q[2] - q[1] < 6 && [q[2] - q[1], wt(q, i, j)]), 0.6), wd = P.map((_, i) => { const v = width(i, 12); if (v === v) return v; const x = width(i, 40); return x === x ? Math.min(2, x) : 1.5; });
+    const far = P.map((_, i) => flat(want, i, 18, j => want[j])), at = P.map((_, i) => curb[i] === curb[i] ? curb[i] : edge[i] === edge[i] && edge[i] - far[i] < 2.5 ? edge[i] + (off[i] || 0) : NaN), open = P.map((v, i) => !!(W.inIntersection && W.inIntersection(v.e, v.n)) || rough[i] - far[i] > 2.5 && curb[i] !== curb[i]);
+    const good = P.map((_, i) => { if (open[i] || !(a[i] >= 0)) return false; let yes = 0, no = 0; for (let j=Math.max(0, i-5);j<=Math.min(n-1, i+5);j++) for (const q of R[j]) if (q[1] >= 0) yes += q[3]; else no += q[3]; return yes >= 1 && yes > no; });
+    let run = []; const flush = () => { if (run.length && run[run.length-1] - run[0] >= 16){ const i0 = run[0], i1 = run[run.length-1], C = at.slice(i0, i1 + 1), w = [], pts = [];
+        let last = -1; for (let k=0;k<C.length;k++) if (C[k] === C[k]){ if (last < 0) for (let j=0;j<k;j++) C[j] = C[k]; else for (let j=last+1;j<k;j++) C[j] = C[last] + (C[k] - C[last])*(j - last)/(k - last); last = k; } if (last < 0){ run = []; return; } for (let j=last+1;j<C.length;j++) C[j] = C[last];
+        const soft = (f, i, r) => { let s = 0, t = 0; for (let j=Math.max(0, i-r);j<=Math.min(C.length-1, i+r);j++){ const v = f(j); if (v !== v) continue; const q = 1 - Math.abs(i - j)/(r + 1); s += q*v; t += q; } return s/t; };
+        for (let k=0;k<C.length;k+=2){ const v = P[i0+k], wk = Math.max(1.2, Math.min(5, soft(j => wd[i0+j], k, 6))), d = soft(j => C[j], k, 2) + soft(j => a[i0+j], k, 6) + 0.2 + wk/2; pts.push(+(v.e + Math.cos(v.hd)*g*d).toFixed(2), +(v.n - Math.sin(v.hd)*g*d).toFixed(2)); w.push(+wk.toFixed(2)); }
+        out.push({id: 'S' + (W.nextId++), side: g > 0 ? 'right' : 'left', pts, w, curb: +(soft(j => C[j], C.length >> 1, 9)).toFixed(1), len: i1 - i0}); } run = []; };
+    for (let i=0;i<n;i++){ if (open[i]){ let j = i; while (j + 1 < n && open[j+1]) j++; if (j - i >= 4) flush(); i = j; continue; } if (!good[i]) continue; if (run.length && i - run[run.length-1] > 14) flush(); run.push(i); } flush(); }
+  return out; }
+W.walkSeen = [];   // cross-sections of the drives since the last clean-up
 W.findSidewalks = (opt) => {
   if (opt && opt.walk){ const X = (typeof IX !== 'undefined') ? IX : (self.IX || null); return X ? walkSidewalks(X) : W.sidewalks; }
   const out = [], edges = [];
@@ -391,6 +426,7 @@ W.findSidewalks = (opt) => {
       // the pavement's edge, the same way
       let line = []; const done = () => { if (line.length*2 >= 16){ const pts = []; for (const q of line){ const N = line.filter(z => Math.abs(z.k - q.k) <= 5), [e, no] = at(q, middle(N.map(z => z.edge))); pts.push(+e.toFixed(2), +no.toFixed(2)); } edges.push({side: side > 0 ? 'right' : 'left', pts}); } line = []; };
       for (const q of st){ const l = line[line.length-1]; if (q.stop || l && q.k - l.k > 7) done(); if (q.edge == null) continue; const z = line[line.length-1]; if (z && Math.abs(q.edge - z.edge) > 0.6 + 0.2*(q.k - z.k)) continue; line.push(q); } done(); })) return W.sidewalks;
+  if (W.walkSeen.length){ out.length = 0; out.push(...layWalks(W.walkSeen)); W.walkSeen = []; }   // measured exactly: better than what the half-metre squares say
   // a later drive replaces the sidewalks along its own route, keeps those elsewhere
   const beside = besideFresh(); W.roadEdges = edges; W.sidewalks = W.sidewalks.flatMap(a => restOf(a, beside)).concat(out); W.dirty.sidewalks = true; return W.sidewalks;
 };
@@ -452,11 +488,37 @@ function walkSidewalks(X){
 
 // ---- dividers between the two directions (and barriers along the road edge) ----
 // The ground grid also counts where walls / barriers meet the ground. After a drive, each side of the route is searched for
-//  - a concrete barrier: a line of barrier votes parallel to the route,
+//  - a concrete barrier or a guardrail: a line of barrier votes that runs along with the route,
 //  - a raised median: a strip of grass / plants / rock / concrete with road again beyond it (the other direction).
 // Painted dividers (double yellow, hatched areas) are already lane lines and road markings.
-W.voteBarrier = (e, n, w) => W.cells.wall(Math.floor(e/CELL), Math.floor(n/CELL), w);
-W.barAt = (e, n) => { let s = 0; for (let a=-1;a<=1;a++) for (let b=-1;b<=1;b++) s += W.cells.walls(Math.floor(e/CELL) + a, Math.floor(n/CELL) + b); return s; };
+W.voteBarrier = (e, n, w, f, h) => W.cells.wall(Math.floor(e/CELL), Math.floor(n/CELL), w, f, h);
+// The wall or guardrail along one side of a way (P: a point every metre), station by station (every 2 m). The votes (feet.js, trace) say from how many tens of metres of driving a wall was seen in a
+// square, those from near counting more: from 50 m away it is seen up to a metre off. Looked for is the one track that gathers most of them, moving sideways no faster than a car changes lanes; where too
+// little speaks for it there is none. Only what stands at the road counts (from: how far out its lines reach there, 0: there are none; edge: where the pavement ends): not the fences of the gardens.
+// Answer: [[{k: station, d: how far out its foot is}, ...], ...] with .fence = how much of it looked like a fence, .h = its height (0: not known), .ragged = how much the height changes along the way
+const WALL_ND = 48, WALL_MIN = 0.16, WALL_START = 1.6; function traceWalls(P, n, side, from, edge, shut){ const ND = WALL_ND, V = new Float32Array(n*ND), G = new Float32Array(n*ND), H = new Float32Array(n*ND), s = new Float32Array(n*ND).fill(-3), lay = new Float32Array(n);
+  for (let k=0;k<n;k++){ lay[k] = from(k); if (shut(k)) continue; const p = P[k*2], sh = Math.sin(p.hd), ch = Math.cos(p.hd); for (let q=1;q<ND;q++){ let v = 0, g = 0, h = 0; for (let z=-1;z<=2;z++){ const [e, no] = over(p, side, q/2), i = Math.floor((e + (z/2 - 0.25)*sh)/CELL), j = Math.floor((no + (z/2 - 0.25)*ch)/CELL), x = W.cells.walls(i, j); if (x){ v += x; g += W.cells.fences(i, j); h += x*W.cells.high(i, j); } } V[k*ND + q] = v/4; G[k*ND + q] = g/4; H[k*ND + q] = h/4; } }
+  const sum = (k, q) => 0.8*V[k*ND + q - 1] + V[k*ND + q] + 0.8*(q + 1 < ND ? V[k*ND + q + 1] : 0);
+  for (let k=0;k<n;k++){ if (shut(k)) continue; const a = lay[k], b = edge(k), lo = Math.max(1, (a || 1.5) - 0.7), hi = Math.max(a, b || 0) + (a || b ? 5 : 11); for (let q=Math.ceil(lo*2);q<=Math.min(ND - 1, hi*2);q++) s[k*ND + q] = Math.min(0.8, sum(k, q)) - WALL_MIN; }
+  // the best track (the sum of s along it), and the best way to have none
+  const B = new Float32Array(n*ND).fill(-1e9), back = new Int16Array(n*ND).fill(-1), none = new Float32Array(n), end = new Int16Array(n).fill(-1);
+  for (let k=0;k<n;k++){ let m = -1e9, mq = -1; const free = k ? none[k-1] : 0; none[k] = free; for (let q=1;q<ND;q++){ let b = free - WALL_START, w = -1; if (k) for (let z=-1;z<=1;z++) if (q + z > 0 && q + z < ND){ const x = B[(k-1)*ND + q + z] - 0.05*Math.abs(z); if (x > b){ b = x; w = q + z; } } b += s[k*ND + q]; B[k*ND + q] = b; back[k*ND + q] = w; if (b > m){ m = b; mq = q; } } if (m > free){ none[k] = m; end[k] = mq; } }
+  const R = []; for (let k=n-1;k>=0;){ if (end[k] < 0){ k--; continue; } const T = []; for (let q=end[k];q>0;){ T.push({k, q}); q = back[k*ND + q]; k--; if (k < 0) break; } T.reverse(); const at = t => s[t.k*ND + t.q];
+    while (T.length && at(T[0]) < 0) T.shift(); while (T.length && at(T[T.length-1]) < 0) T.pop(); if (T.length < 12) continue;   // (it begins and ends where it was seen, and is no shorter than 24 m)
+    let f = 0, v = 0; for (const t of T){ t.w = t.d = t.h = 0; for (let q=Math.max(1, t.q-2);q<=Math.min(ND - 1, t.q+2);q++){ const x = V[t.k*ND + q]; t.w += x; t.d += x*q/2; f += G[t.k*ND + q]; v += x; t.h += H[t.k*ND + q]; } t.h = t.w > 0.02 ? t.h/t.w : 0; t.d = t.w > 0.02 ? t.d/t.w : (t.w = 0, t.q/2); t.o = t.d - lay[t.k]; }
+    const hs = T.map(t => t.h).filter(h => h > 0), h = hs.length*2 > T.length ? middle(hs) : 0; R.unshift({T, f, v, h, m: T.length, rough: h ? middle(hs.map(x => Math.abs(x - h)))/h : 0}); }
+  // Trucks beside you hide a wall for hundreds of metres. It goes on between two pieces that stand alike beside the road's outermost line, when no ground was ever seen behind that line: where a wall ends one sees the ground behind it (over some 25 m it goes on in any case)
+  const mean = L => { let a = 0, b = 0; for (const t of L){ a += t.w; b += t.w*t.o; } return a ? b/a : 0; }, rail = x => x.f > 0.08*x.v;
+  for (let i=1;i<R.length;i++){ const A = R[i-1], B = R[i], a = A.T[A.T.length-1].k, b = B.T[0].k, n0 = b - a, oa = mean(A.T.slice(-30)), ob = mean(B.T.slice(0, 30)); if (n0 > 170 || !lay[a] || !lay[b] || Math.abs(oa - ob) > 1.2 || A.h && B.h && Math.abs(A.h - B.h) > 0.4 || rail(A) !== rail(B)) continue;
+    const M = []; let free = 0, bad = 0; for (let k=a+1;k<b;k++){ const o = oa + (ob - oa)*(k - a)/n0; if (!lay[k] || shut(k)) bad++; let c = 0; for (let z=1.2;z<4.5;z+=0.5) if (W.cellAt(...over(P[k*2], side, lay[k] + o + z))) c++; if (c >= 3) free++; M.push({k, o, w: 0.03, inf: true}); }
+    if (bad > M.length*0.1 || n0 > 13 && free > M.length*0.2) continue; const all = A.m + B.m, mix = (x, y) => (x*A.m + y*B.m)/all; R.splice(i - 1, 2, {T: A.T.concat(M, B.T), f: A.f + B.f, v: A.v + B.v, h: A.h && B.h ? mix(A.h, B.h) : A.h || B.h, m: all, rough: mix(A.rough, B.rough)}); i--; }
+  // Smooth beside the road's outermost line, which is known to a hand's breadth; without one, along the way driven. The phone's tilt is off by a tenth of a degree now for one second, now for another, and
+  // the wall wanders half a metre to and fro with it; really it runs along with the road for hundreds of metres. So a long piece of it says where it stands, and a shorter one only where it clearly leaves that
+  return R.map(r => { const T = r.T; let g = 0; T.forEach((t, i) => { const a = lay[t.k], b = i ? lay[T[i-1].k] : a; if (!a !== !b || Math.abs(a - b) > 0.6) g++; t.g = g; });
+    const fit = (i, N) => { let w0 = 0, w1 = 0, w2 = 0, y0 = 0, y1 = 0; for (let j=Math.max(0, i-N);j<=Math.min(T.length-1, i+N);j++){ const u = T[j]; if (u.g !== T[i].g) continue; const x = (j - i)/(N + 1), w = Math.max(u.w, 0.002)*(1 - Math.abs(x)**3)**3; w0 += w; w1 += w*x; w2 += w*x*x; y0 += w*u.o; y1 += w*u.o*x; } const D = w0*(w2 + 0.3*w0) - w1*w1; return {o: (y0*(w2 + 0.3*w0) - y1*w1)/D, b: (w0*y1 - w1*y0)/D/(N + 1), w: w0}; };
+    const at = (i, N) => { const f = fit(i, N); if (N <= 22) return f.o; let a = 0, b = 0; for (let j=Math.max(0, i-12);j<=Math.min(T.length-1, i+12);j++) if (T[j].g === T[i].g){ a += T[j].w; b += T[j].w*(T[j].o - f.o - f.b*(j - i)); } const off = a > 0.5 ? Math.abs(b/a) : 0, p = Math.max(0, Math.min(1, (1.2 - off)/0.5)); return p === 1 ? f.o : p*f.o + (1 - p)*at(i, N === 90 ? 45 : 22); };
+    const L = T.map((t, i) => { const o = at(i, lay[t.k] ? 90 : 6); return {k: t.k, d: lay[t.k] + (lay[t.k] ? Math.max(0.2, o) : o), inf: t.inf}; });
+    L.fence = r.f/Math.max(0.01, r.v); L.h = r.h; L.ragged = r.rough; return L; }); }
 W.dividers = [];
 W.findDividers = () => {
   const X = (typeof IX !== 'undefined') ? IX : (self.IX || null); if (!X) return W.dividers;
@@ -467,10 +529,6 @@ W.findDividers = () => {
       const st = [];
       for (let i=0;i<P.length;i+=2){ const p = P[i], ce = Math.cos(p.hd)*side, cn = -Math.sin(p.hd)*side;
         if (W.inIntersection && W.inIntersection(p.e, p.n)){ st.push(null); continue; }
-        let bar = null, best = 0;
-        { let sw = 0, sd = 0, inRun = false;   // the first cluster of barrier votes out from the route: its weighted centre
-          for (let d=0.5; d<=20; d+=0.25){ const v = W.barAt(p.e + ce*d, p.n + cn*d); if (v >= 1.2){ inRun = true; sw += v; sd += v*d; best = Math.max(best, v); } else if (inRun) break; }
-          if (sw) bar = sd/sw; }
         // median: walk out over road, then a non-road strip, then road again
         let d = 1, t = null; while (d <= 22 && ((t = W.cellAt(p.e + ce*d, p.n + cn*d)) === 'road' || t == null)) d += 0.5;
         let m0 = null, m1 = null, fill = {}, beyond = false;
@@ -478,26 +536,34 @@ W.findDividers = () => {
           for (; d <= 50; d += 0.5){ const u = W.cellAt(p.e + ce*d, p.n + cn*d); if (u === 'road'){ let k = 0; for (let z=d; z<d+3; z+=0.5) if (W.cellAt(p.e + ce*z, p.n + cn*z) === 'road') k++; if (k >= 4){ beyond = true; break; } }
             if (u && u !== 'road'){ m1 = d; fill[u] = (fill[u] || 0) + 1; } } }
         const median = side < 0 && beyond && m1 != null && m1 - m0 >= 0.8 && m1 - m0 <= 30 ? {m0, m1, fill: Object.entries(fill).sort((a, b) => b[1] - a[1])[0][0]} : null;
-        // a barrier on the road's edge with road beyond it too is a centre barrier; with nothing beyond, an edge barrier
-        let barKind = null; if (bar != null){ let k = 0, r = 0; for (let z=bar+1; z<bar+8; z+=0.5){ const u = W.cellAt(p.e + ce*z, p.n + cn*z); if (u){ k++; if (u === 'road') r++; } } barKind = k >= 4 && r/k > 0.6 ? 'concrete barrier' : 'edge barrier'; }
-        st.push({s: p.s, i, bar, barKind, median}); }
+        st.push({s: p.s, i, median}); }
       // link stations into lines: barriers by their offset, medians by their near edge; short gaps (cars) bridged
       const build = (kind, get, w) => { let run = [], last = null;
         const flush = () => { if (run.length >= 6 && run[run.length-1].s - run[0].s >= 12){
             const offs = run.map(q => get(q)), m = med(offs), keep = run.filter((q, k) => Math.abs(offs[k] - m) < 1.5); if (keep.length < 5) { run = []; return; }
-            const pts = [], ws = []; for (const q of keep){ const p = P[q.i], ce = Math.cos(p.hd)*side, cn = -Math.sin(p.hd)*side, o = get(q) + (kind === 'median' ? w(q)/2 : 0); pts.push(+(p.e + ce*o).toFixed(2), +(p.n + cn*o).toFixed(2)); ws.push(+w(q).toFixed(2)); }
+            const pts = [], ws = []; for (const q of keep){ const p = P[q.i], ce = Math.cos(p.hd)*side, cn = -Math.sin(p.hd)*side, o = get(q) + w(q)/2; pts.push(+(p.e + ce*o).toFixed(2), +(p.n + cn*o).toFixed(2)); ws.push(+w(q).toFixed(2)); }
             const fills = {}; for (const q of keep) if (q.median) fills[q.median.fill] = (fills[q.median.fill] || 0) + 1;
-            const k2 = kind === 'barrier' ? (keep.filter(q => q.barKind === 'concrete barrier').length > keep.length/2 ? 'concrete barrier' : 'edge barrier') : 'median';
-            out.push({id: 'D' + (W.nextId++), kind: k2, fill: kind === 'median' ? Object.entries(fills).sort((a, b) => b[1] - a[1])[0][0] : 'concrete', side: side > 0 ? 'right' : 'left', pts, w: ws, offset: +m.toFixed(1), len: Math.round(keep[keep.length-1].s - keep[0].s)}); }
+            out.push({id: 'D' + (W.nextId++), kind, fill: Object.entries(fills).sort((a, b) => b[1] - a[1])[0][0], side: side > 0 ? 'right' : 'left', pts, w: ws, offset: +m.toFixed(1), len: Math.round(keep[keep.length-1].s - keep[0].s)}); }
           run = []; };
         for (const q of st){ const v = q && get(q); if (v == null) continue; if (last && (q.s - last.s > 16 || Math.abs(v - get(last)) > 1.5)) flush(); run.push(q); last = q; }
         flush(); };
-      build('barrier', q => q.bar, () => 0.6);
       build('median', q => q.median ? q.median.m0 : null, q => q.median.m1 - q.median.m0 + 0.5);
+      // walls and guardrails. Road on the far side of it as well: it parts the two directions
+      const N = Math.floor(P.length/2), reach = N >= 10 && linesOut(X, P, N), E = new Float32Array(N).fill(NaN); if (N < 10) continue; sideSums(sideRead(P, N, side), N, 4, (k, A) => { const q = edgeAt(A, Math.max(2, Math.ceil(reach(k, side)*2))); if (q != null) E[k] = q/2; });
+      for (const T of traceWalls(P, N, side, outerLine(X, P, N, side, reach), k => E[k] === E[k] ? E[k] : 0, k => !!(W.inIntersection && W.inIntersection(P[k*2].e, P[k*2].n)))){ let a = 0, b = 0; for (const t of T) for (let z=t.d+1;z<t.d+8;z+=0.5){ const u = W.cellAt(...over(P[t.k*2], side, z)); if (u){ a++; if (u === 'road') b++; } }
+        // walls beyond a sidewalk belong to the houses; what is only a hand high, or as ragged on top as a slope with dry grass (the AI takes those for walls), is none
+        let walk = 0; for (const t of T){ let c = 0; for (let z=Math.max(1, E[t.k] || reach(t.k, side));z<t.d-0.4;z+=0.5) if (W.cellAt(...over(P[t.k*2], side, z)) === 'sidewalk') c++; if (c >= 2) walk++; } // (a guardrail: now and then called a fence, or low, uneven, and called one at least sometimes. The AI calls most of them walls)
+        const rail = T.h < 1.4 && (T.fence > 0.08 || T.fence > 0.02 && T.h && T.h < 0.7 && T.ragged > 0.25); if (walk > T.length*0.4 || T.h && (T.h < 0.35 || T.ragged > (rail ? 0.5 : 0.3))) continue;
+        const beyond = a > T.length*4 && b/a > 0.6, kind = rail ? 'guardrail' : beyond ? 'concrete barrier' : T.h > 1.6 ? 'wall' : 'edge barrier', half = kind === 'guardrail' ? 0.1 : kind === 'wall' ? 0.15 : 0.3, pts = []; for (const t of T){ const [e, n] = over(P[t.k*2], side, t.d + half); pts.push(+e.toFixed(2), +n.toFixed(2)); }   /* (its foot was seen, drawn is its middle) */
+        out.push({id: 'D' + (W.nextId++), kind, fill: kind === 'guardrail' ? 'steel' : 'concrete', side: side > 0 ? 'right' : 'left', h: +Math.max(kind === 'wall' ? 1.6 : 0.7, Math.min(kind === 'wall' ? 6 : 1.4, T.h || 0.81)).toFixed(2), pts, w: T.map(() => half*2), ...(T.some(t => t.inf) ? {inf: T.map(t => t.inf ? 1 : 0)} : {}), offset: +(middle(T.map(t => t.d)) + half).toFixed(1), len: (T[T.length-1].k - T[0].k)*2}); }
     } }
   // a median and a barrier at the same place: the barrier stands in the median (keep both, the barrier drawn on top)
-  const beside = besideFresh(); W.dividers = W.dividers.flatMap(a => restOf(a, beside)).concat(out); W.dirty.dividers = true; return W.dividers;
+  const beside = besideFresh(); W.dividers = W.dividers.flatMap(a => restOf(a, beside)).concat(out); W.dirty.dividers = true; noCurbs(out.filter(d => d.kind === 'concrete barrier' || d.kind === 'edge barrier' || d.kind === 'wall')); return W.dividers;
 };
+// the foot of a concrete wall looks like a curb: where a wall was found, no curb is drawn along it as well
+function noCurbs(walls){ if (!walls.length) return; const H = new Map(), key = (a, b) => a*100003 + b; for (const d of walls) for (let i=2;i<d.pts.length;i+=2){ const a = d.pts[i-2], b = d.pts[i-1], de = d.pts[i] - a, dn = d.pts[i+1] - b, l = Math.hypot(de, dn); if (l < 0.01) continue; const q = [a, b, de/l, dn/l, l], k = key(Math.floor(a/8), Math.floor(b/8)), B = H.get(k); if (B) B.push(q); else H.set(k, [q]); }
+  const at = (e, n, te, tn) => { const i = Math.floor(e/8), j = Math.floor(n/8); for (let a=-1;a<=1;a++) for (let b=-1;b<=1;b++) for (const q of H.get(key(i + a, j + b)) || []){ const u = (e - q[0])*q[2] + (n - q[1])*q[3], v = (e - q[0])*q[3] - (n - q[1])*q[2]; if (u > -1 && u < q[4] + 1 && Math.abs(v) < 1.3 && Math.abs(q[2]*te + q[3]*tn) > 0.9) return true; } return false; };
+  let cut = false; const L2 = W.lines.flatMap(L => { if (!L.curb) return [L]; const r = restOf(L, at); if (r.length === 1 && r[0] === L) return [L]; cut = true; return r.map(plainLine); }); if (cut){ W.lines = L2; frozen = W.lines.slice(); done = []; liveL.clear(); W.dirty.lines = true; } }
 
 // Walking round a cul-de-sac you usually cover only part of the bulb, on the sidewalk outside its curb. A steady
 // turn of 70°+ on a circle of 8-25 m with road on the inside is a bulb: the curb circle is where the sidewalk
@@ -757,7 +823,7 @@ W.restore = (d, parts) => {
     if (parts){ W.cells.fresh.clear(); kept = {key: mapKey(), lines: new Set(L), nl: P.l.length, path: P.p.reduce((a, q) => a + q.length, 0), np: P.p.length, imgs: new Map(W.objs.filter(o => o.img).map(o => [o.id, o.img]))}; } else kept = null;
     W.dirty={cells:true,objs:true,path:true,terrain:true,lanes:true,lines:true,tiles:true,marks:true,ix:true,sidewalks:true,dividers:true}; W.rebucket();
 };
-const empty = () => { W.lines=[]; frozen=[]; done=[]; liveL.clear(); pathStart=0; W.worked=0; kept=null; W.marks=[]; W.ix=[]; W.sidewalks=[]; W.dividers=[]; W.medians=[]; W.culs=[]; W.cells.clear(); W.lanes.clear(); W.objs=[]; W.path=[]; W.alts=[]; altGrid.clear(); W.origin=null; W.nextId=1; offset=null; above.length=0; base0=null; baseSure=false; rSrc=null; hRev++; culSeen={P:null};
+const empty = () => { W.lines=[]; frozen=[]; done=[]; liveL.clear(); pathStart=0; W.worked=0; kept=null; W.marks=[]; W.ix=[]; W.sidewalks=[]; W.dividers=[]; W.medians=[]; W.culs=[]; W.walkSeen=[]; W.cells.clear(); W.lanes.clear(); W.objs=[]; W.path=[]; W.alts=[]; altGrid.clear(); W.origin=null; W.nextId=1; offset=null; above.length=0; base0=null; baseSure=false; rSrc=null; hRev++; culSeen={P:null};
   for (const t of W.tiles.values()) t.bm?.close?.(); W.tiles.clear(); W.tileQ=null; W.clearTiles=true; W.dirty={cells:true,objs:true,path:true,terrain:true,lanes:true,lines:true,marks:true,ix:true,sidewalks:true,dividers:true}; };
 W.load = () => lastLoad = (async () => { const no = loading = ++loadNo, key = mapKey();
   try { empty(); if (!DB) return false;

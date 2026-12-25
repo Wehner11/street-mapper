@@ -6,23 +6,22 @@ const M = {exag: 2, follow: true, top: false, visible: false, mode: 'walk', onFr
   inferred: true,       // show lines filled in by road common sense (drawn fainter)
   roadPhoto: false};    // the road photo mosaic (off: the map draws the road itself, clean, from the lines and curbs)
 let renderer, scene, cam, ctl, el;
-let squareGroup, tileGroup, terrain, groundTex, gctx, gcan, ccan, cctx, cpix, sky, pts, agentsG, wayMesh, walker, carIcon, walkIcon, ring, objGroup, labelGroup, medGroup;
+let squareGroup, tileGroup, terrain, groundTex, gctx, gcan, fillTex, sky, pts, agentsG, wayMesh, walker, carIcon, walkIcon, ring, objGroup, labelGroup, medGroup;
 const TER = {N: 121, size: 360, step: 3, k: -1, cx: 0, cn: 0, y: null, next: null, t: 0, at: null}, TEX = {k: -1, cx: 0, cn: 0, t: -1e9, med: -1e9};
 const UP = (e,n) => W.elev(e,n) * M.exag;
 const pos = {e:0, n:0, hd:0};
-const COL = {road:'#30363d', sidewalk:'#9a9ea4', grass:'#2f6b3a', mulch:'#5e4632', rock:'#6f716f', plants:'#24583a'};
 const ASPHALT = 0x3d434b, BG = 0x15181d;
 
 // ---- terrain shader: height-tinted green ground, contour lines, a fine grid, and the painted map layer ----
 const terrainMat = () => new THREE.ShaderMaterial({
   extensions:{derivatives:true},
-  uniforms:{ uTex:{value:null}, uL:{value:Array.from({length:24},()=>new THREE.Vector3(0,0,0))}, uOrigin:{value:new THREE.Vector2()}, uSize:{value:TER.size}, uExag:{value:2},
+  uniforms:{ uTex:{value:null}, uFill:{value:null}, uFo:{value:new THREE.Vector2()}, uFs:{value:1}, uWalk:{value:0}, uL:{value:Array.from({length:24},()=>new THREE.Vector3(0,0,0))}, uOrigin:{value:new THREE.Vector2()}, uSize:{value:TER.size}, uExag:{value:2},
     uLo:{value:0}, uHi:{value:1}, uFar:{value:1}, uBack:{value:0.3}, uFog:{value:new THREE.Color(BG)}, uCam:{value:new THREE.Vector3()}, uTime:{value:0}, uMe:{value:new THREE.Vector2()} },
   vertexShader:`
     varying vec3 vW; uniform float uBack;   // the mesh is coarser than the road on it: it counts as lying a little further away, so it never cuts through the asphalt
     void main(){ vW = (modelMatrix*vec4(position,1.0)).xyz; vec4 mv = modelViewMatrix*vec4(position,1.0), p = projectionMatrix*mv, q = projectionMatrix*vec4(mv.xy, mv.z - uBack, 1.0); gl_Position = vec4(p.xy, q.z/q.w*p.w, p.w); }`,
   fragmentShader:`
-    uniform sampler2D uTex; uniform vec3 uL[24]; uniform vec2 uOrigin; uniform float uSize, uExag, uLo, uHi, uTime, uFar; uniform vec3 uFog, uCam; uniform vec2 uMe;
+    uniform sampler2D uTex, uFill; uniform vec2 uFo; uniform float uFs, uWalk; uniform vec3 uL[24]; uniform vec2 uOrigin; uniform float uSize, uExag, uLo, uHi, uTime, uFar; uniform vec3 uFog, uCam; uniform vec2 uMe;
     varying vec3 vW;
     float line(float v, float w){ float fw = fwidth(v); if (fw < 1e-5) return 0.0; float d = abs(fract(v-0.5)-0.5)/fw; return (1.0 - clamp(d/w, 0.0, 1.0))*(1.0 - smoothstep(0.2, 0.5, fw)); }   // (too fine to tell apart from up here: no lines)
     void main(){
@@ -38,7 +37,14 @@ const terrainMat = () => new THREE.ShaderMaterial({
       // contour lines every 1 m of height, brighter every 5 m
       float c1 = line(hm, 1.0), c5 = line(hm/5.0, 1.4);
       col += vec3(0.34,0.38,0.42)*(c1*0.03 + c5*0.07);
-      // painted map layer (sidewalks, road, fills, lane lines)
+      // grass, pavement and road beside the drawn road surface: clean shapes cut out of smooth fields (fields.js), their edges one pixel soft at every zoom
+      vec2 fv = vec2((vW.x-uFo.x)/uFs + 0.5, (-vW.z-uFo.y)/uFs + 0.5);
+      if (fv.x>0.002 && fv.x<0.998 && fv.y>0.002 && fv.y<0.998){ vec4 q = texture2D(uFill, fv); float p = q.g*1.4/(q.g*1.4 + q.r + 0.004), at = mix(0.72, 0.5, uWalk), ea = max(fwidth(q.a), 0.004), ep = max(fwidth(p), 0.01), er = max(fwidth(q.b), 0.01);
+        vec3 g = mix(vec3(0.184,0.42,0.227), mix(vec3(0.40,0.425,0.455), vec3(0.604,0.62,0.643), uWalk), clamp((p-0.5)/ep + 0.5, 0.0, 1.0)); float rd = clamp((q.b-at)/er + 0.5, 0.0, 1.0);
+        g = mix(g, vec3(0.62,0.64,0.61), uWalk*(1.0 - smoothstep(0.7, 1.5, abs(q.b-at)/er))*step(0.5, p));   // walking: the curb between sidewalk and road
+        g = mix(g*(0.8 + 0.2*lit), vec3(0.239,0.263,0.294), rd);   // (the colour of the drawn road, ASPHALT, so that both are one surface)
+        col = mix(col, g, mix(0.86, 1.0, rd)*clamp((q.a-0.48)/ea + 0.5, 0.0, 1.0)); }
+      // painted map layer (single dots of paint, where no lines are known)
       vec2 uv = vec2((vW.x-uOrigin.x)/uSize + 0.5, (-vW.z-uOrigin.y)/uSize + 0.5);
       if (uv.x>0.0 && uv.x<1.0 && uv.y>0.0 && uv.y<1.0){ vec4 t = texture2D(uTex, uv); col = mix(col, t.rgb, t.a); }
       // warm pools of light under streetlights
@@ -75,13 +81,12 @@ M.init = (container) => {
         gl_FragColor = vec4(c, 1.0); }`}));
   sky.renderOrder = -10; scene.add(sky);
 
-  // painted map layer: fills at one pixel per cell (smoothed when scaled up), lane lines and curbs on top
-  gcan = document.createElement('canvas'); gcan.width = gcan.height = 1440; gctx = gcan.getContext('2d');
-  ccan = document.createElement('canvas'); ccan.width = ccan.height = 720; cctx = ccan.getContext('2d'); cpix = cctx.createImageData(720, 720);
-  groundTex = new THREE.CanvasTexture(gcan); groundTex.minFilter = THREE.LinearMipmapLinearFilter; groundTex.anisotropy = 4;
+  // the ground beside the road (fillWork), and a layer for single dots of paint, made only when there are any (paintDots)
+  fillTex = new THREE.DataTexture(new Uint8Array(FILL.n*FILL.n*4), FILL.n, FILL.n, THREE.RGBAFormat); fillTex.minFilter = fillTex.magFilter = THREE.LinearFilter; fillTex.generateMipmaps = false; fillTex.needsUpdate = true;
+  groundTex = new THREE.DataTexture(new Uint8Array(4), 1, 1, THREE.RGBAFormat); groundTex.needsUpdate = true;
 
   const g = new THREE.PlaneGeometry(TER.size, TER.size, TER.N - 1, TER.N - 1); g.rotateX(-Math.PI/2);
-  terrain = new THREE.Mesh(g, terrainMat()); terrain.material.uniforms.uTex.value = groundTex; scene.add(terrain);
+  terrain = new THREE.Mesh(g, terrainMat()); terrain.material.uniforms.uTex.value = groundTex; terrain.material.uniforms.uFill.value = fillTex; scene.add(terrain);
 
   wayMesh = new THREE.Mesh(new THREE.BufferGeometry(), WAYMAT); wayMesh.frustumCulled = false; wayMesh.renderOrder = 9; wayMesh.visible = false; scene.add(wayMesh);
 
@@ -166,34 +171,31 @@ function terrainWork(t, until){
   Object.assign(TER, {k: q.k, step: q.step, size: half*2, cx: q.cx, cn: q.cn, y: q.y, next: null, t, at: [pos.e, pos.n]}); W.dirty.objs = true; if (M.roadPhoto) updateTiles(true); return false;
 }
 
-// Paint sidewalks, grass and the road squares seen beside no line onto the ground
-const INK = W.GTYPES.map(t => { const c = parseInt(COL[t] ? COL[t].slice(1) : '0', 16), a = t === 'road' ? 217 : t === 'sidewalk' ? 242 : 204; return COL[t] ? ((a << 24) | ((c & 255) << 16) | (c & 0xff00) | (c >> 16)) >>> 0 : 0; }), KIND = Object.fromEntries(W.GTYPES.map((t, i) => [t, i]));
-function paintGround(t){
-  const px = gcan.width, cp = ccan.width, size = TER.size, k = px/size, x0 = TER.cx - size/2, n1 = TER.cn + size/2, C = W.CELL, cs = C*k, f = cp/size;
-  TEX.k = TER.k; TEX.cx = TER.cx; TEX.cn = TER.cn; TEX.t = t; W.dirty.cells = W.dirty.lanes = false; gctx.clearRect(0, 0, px, px);
-  if (TER.k < 3){
-    const D = new Uint32Array(cpix.data.buffer), rim = [], i0 = Math.floor(x0/C), j0 = Math.floor((n1 - size)/C), i1 = Math.floor((x0 + size)/C), j1 = Math.floor(n1/C); D.fill(0); let sa = null, sb = null, paved = false;
-    W.cells.each((i, j, g) => { const x = Math.floor((i*C - x0)*f + 1e-6), y = Math.floor((n1 - (j+1)*C)*f + 1e-6); if (x < 0 || y < 0 || x >= cp || y >= cp) return;
-      if (g === KIND.road){ const a = Math.floor(i*C/CH), b = Math.floor(j*C/CH); if (a !== sa || b !== sb){ sa = a; sb = b; const c = sqHas(a, b); paved = !!(c && c.m.road && c.m.road.list.length); } if (paved) return; }   // the drawn road surface covers it, edge to edge
-      D[y*cp + x] = INK[g];
-      // a curb between sidewalk and road gets a grey concrete rim
-      if (g === KIND.sidewalk && TER.k === 0) for (let d=0;d<4;d++){ const a = d === 0 ? 1 : d === 1 ? -1 : 0, b = d === 2 ? 1 : d === 3 ? -1 : 0; if (W.cells.kind(i + a, j + b) === KIND.road) rim.push(i, j, a, b); }
-    }, i0, j0, i1, j1);
-    cctx.putImageData(cpix, 0, 0); gctx.imageSmoothingEnabled = true; gctx.imageSmoothingQuality = 'high';
-    try { gctx.filter = 'blur(1.5px)'; } catch(e){}   // soft-edged patches rather than half-metre squares
-    gctx.drawImage(ccan, 0, 0, px, px); try { gctx.filter = 'none'; } catch(e){}
-    gctx.fillStyle = '#9da29c'; for (let q=0;q<rim.length;q+=4){ const a = rim[q+2], b = rim[q+3], x = (rim[q]*C - x0)*k, y = (n1 - (rim[q+1]+1)*C)*k;
-      if (a === 1) gctx.fillRect(x+cs-1, y, 1.2, cs); else if (a === -1) gctx.fillRect(x, y, 1.2, cs); else if (b === 1) gctx.fillRect(x, y, cs, 1.2); else gctx.fillRect(x, y+cs-1, cs, 1.2); }
-    const ls = W.LANE*k; if (!W.lines.length || M.laneDots) for (const [key, v] of W.lanes){ const g = W.laneType(v); if (!g) continue; const c = key.indexOf(','), x = (+key.slice(0, c)*W.LANE - x0)*k, y = (n1 - (+key.slice(c+1)+1)*W.LANE)*k; if (x < -2 || y < -2 || x > px || y > px) continue; gctx.fillStyle = g === 'yellow' ? '#ffd23c' : '#ffffff'; gctx.fillRect(x-0.2, y-0.2, ls+0.4, ls+0.4); }
-    if (TER.k === 0){ if (t - TEX.med > 6000){ TEX.med = t; W.findMedians([x0, n1 - size, x0 + size, n1]); rebuildMedianLabels(); }
-      const fill = g => g >= 0 && g !== KIND.road && g !== KIND.sidewalk && g !== KIND.water; gctx.strokeStyle = '#5fe3ee'; gctx.lineWidth = 1.5; gctx.globalAlpha = 0.9; gctx.beginPath();
-      for (const m of W.medians){ if (Math.abs(m.e - TER.cx) > size/2 || Math.abs(m.n - TER.cn) > size/2) continue; for (let q=0;q<m.cells.length;q+=2){ const i = m.cells[q], j = m.cells[q+1], x = (i*C - x0)*k, y = (n1 - (j+1)*C)*k;
-        if (!fill(W.cells.kind(i+1, j))){ gctx.moveTo(x+cs, y); gctx.lineTo(x+cs, y+cs); } if (!fill(W.cells.kind(i-1, j))){ gctx.moveTo(x, y); gctx.lineTo(x, y+cs); } if (!fill(W.cells.kind(i, j+1))){ gctx.moveTo(x, y); gctx.lineTo(x+cs, y); } if (!fill(W.cells.kind(i, j-1))){ gctx.moveTo(x, y+cs); gctx.lineTo(x+cs, y+cs); } } }
-      gctx.stroke(); gctx.globalAlpha = 1; }
-    // cul-de-sac bulbs: the round end of the street is paved, edge to edge (its curb is drawn as a raised curb line)
-    gctx.fillStyle = COL.road; gctx.globalAlpha = 0.85; for (const c of W.findCulDeSacs()){ gctx.beginPath(); gctx.arc((c.e - x0)*k, (n1 - c.n)*k, c.r*k, 0, Math.PI*2); gctx.fill(); } gctx.globalAlpha = 1;
-  }
-  const u = terrain.material.uniforms; u.uOrigin.value.set(TEX.cx, TEX.cn); u.uSize.value = size; groundTex.needsUpdate = true;
+// Grass, sidewalks and other pavement beside the road, and road where no road surface is drawn: the ground votes blurred into smooth shapes (fields.js), a small step
+// per picture. A texel is 1 m by car, half a metre on foot; further out it grows with the view.
+const FILL = {n: 360, k: -1, e: 0, no: 0, size: 0, t: -1e9, med: -1e9, job: null, walk: false};
+function fillWork(t, until){
+  const u = terrain.material.uniforms, walk = M.mode === 'walk' && TER.k === 0;
+  if (!FILL.job){
+    const size = walk ? 180 : TER.size, off = Math.hypot(look.e - FILL.e, look.n - FILL.no), moved = FILL.k !== TER.k || FILL.walk !== walk || off > size*0.13;
+    if (TER.k > 2){ if (FILL.k !== TER.k){ FILL.k = TER.k; u.uFs.value = 1e-3; } return false; }
+    if (!moved && !(W.dirty.cells && t - FILL.t > (walk ? 1500 : 3000))) return false;
+    const m = size/FILL.n, e = Math.round(look.e/m)*m, no = Math.round(look.n/m)*m; W.dirty.cells = false;
+    FILL.next = {k: TER.k, e, no, size, walk, t}; FILL.job = FIELDS.job(W.cells, W.CELL, e - size/2, no - size/2, m, FILL.n, {band: walk ? 25 : 12, soft: walk ? 0.8 : 2, discs: W.findCulDeSacs()}); return true; }
+  let q; do q = FILL.job.next(); while (!q.done && performance.now() < until);
+  if (!q.done) return true;
+  fillTex.image.data.set(q.value); fillTex.needsUpdate = true; Object.assign(FILL, FILL.next, {job: null}); u.uFo.value.set(FILL.e, FILL.no); u.uFs.value = FILL.size; u.uWalk.value = FILL.walk ? 1 : 0;
+  if (FILL.k === 0 && t - FILL.med > 6000){ FILL.med = t; const h = FILL.size/2; W.findMedians([FILL.e - h, FILL.no - h, FILL.e + h, FILL.no + h]); rebuildMedianLabels(); }
+  return true;
+}
+// Paint seen as single dots, where it makes no lines (on foot): a layer of its own, made when the first ones appear
+function paintDots(t){
+  TEX.k = TER.k; TEX.cx = TER.cx; TEX.cn = TER.cn; TEX.t = t; W.dirty.lanes = false; const u = terrain.material.uniforms, size = TER.size;
+  if (TER.k > 2 || !W.lanes.size || W.lines.length && !M.laneDots){ if (u.uTex.value !== groundTex){ u.uTex.value.dispose(); u.uTex.value = groundTex; gcan = gctx = null; } return; }
+  if (!gcan){ gcan = document.createElement('canvas'); gcan.width = gcan.height = 1440; gctx = gcan.getContext('2d'); const q = u.uTex.value = new THREE.CanvasTexture(gcan); q.minFilter = THREE.LinearMipmapLinearFilter; q.anisotropy = 4; }
+  const px = gcan.width, k = px/size, x0 = TER.cx - size/2, n1 = TER.cn + size/2, ls = W.LANE*k; gctx.clearRect(0, 0, px, px);
+  for (const [key, v] of W.lanes){ const g = W.laneType(v); if (!g) continue; const c = key.indexOf(','), x = (+key.slice(0, c)*W.LANE - x0)*k, y = (n1 - (+key.slice(c+1)+1)*W.LANE)*k; if (x < -2 || y < -2 || x > px || y > px) continue; gctx.fillStyle = g === 'yellow' ? '#ffd23c' : '#ffffff'; gctx.fillRect(x-0.2, y-0.2, ls+0.4, ls+0.4); }
+  u.uOrigin.value.set(TEX.cx, TEX.cn); u.uSize.value = size; u.uTex.value.needsUpdate = true;
 }
 
 // ---- the map in squares ----
@@ -647,14 +649,7 @@ function drawWalk(c){ const P = W.path, v = [], idx = []; const point = i => { c
 function markShapes(k){
   const P = [], L = Math.max(0.6, Math.min(k.kind === 'arrow' ? 9 : 80, k.ls || 7.3)), Wd = Math.max(0.6, Math.min(40, k.ld || 1));
   const rect = (a0, b0, a1, b1) => P.push([[a0,b0],[a1,b0],[a1,b1],[a0,b1]]);
-  const tri = (a, b, dir, len=1.4, half=0.5) => { const [da, db] = dir, pa = -db, pb = da;   // tip at (a,b)+dir*len
-    P.push([[a + pa*half, b + pb*half], [a + da*len, b + db*len], [a - pa*half, b - pb*half]]); };
-  if (k.kind === 'arrow'){
-    const sub = k.sub || 'straight', b0 = -L/2, sh = 0.13, st = sub.includes('straight'), lt = sub.includes('left'), rt = sub.includes('right');
-    if (st || (!lt && !rt)){ rect(-sh, b0, sh, L/2 - 1.4); tri(0, L/2 - 1.4, [0, 1]); }
-    else rect(-sh, b0, sh, L/2 - 1.6);
-    for (const [on, sg] of [[lt, -1], [rt, 1]]) if (on){ const bt = st ? L/2 - 2.6 : L/2 - 1.0, reach = Math.min(1.1, Math.max(0.6, Wd/2 - 0.2));
-      rect(Math.min(0, sg*reach), bt - sh, Math.max(0, sg*reach), bt + sh); if (!st) rect(-sh, L/2 - 1.6, sh, bt + sh); tri(sg*reach, bt, [sg, 0], 1.0, 0.45); }
+  if (k.kind === 'arrow'){ P.push(...Marks.shape(k.sub || 'straight', L, Wd));
   } else if (k.kind === 'stop line'){ rect(-Wd/2, -0.3, Wd/2, 0.3); }
   else if (k.kind === 'crosswalk'){
     if (k.sub === 'two lines'){ rect(-Wd/2, -L/2, Wd/2, -L/2 + 0.3); rect(-Wd/2, L/2 - 0.3, Wd/2, L/2); }
@@ -707,7 +702,7 @@ function drawWalks(c, list){
   for (const w of list){ const n = w.pts.length/2; if (n < 2) continue; const base = top.length/3; let prev = null, sAcc = 0, nextJ = 1.5;
     for (let i=0;i<n;i++){ const a = Math.max(0, i-1), b = Math.min(n-1, i+1), de = w.pts[b*2] - w.pts[a*2], dn = w.pts[b*2+1] - w.pts[a*2+1], L = Math.hypot(de, dn) || 1;
       const pe = dn/L, pn = -de/L, hw = (w.w[i] || 1.5)/2, e = w.pts[i*2], nn = w.pts[i*2+1];
-      const l = [e - pe*hw, nn - pn*hw], r = [e + pe*hw, nn + pn*hw], yl = UP(l[0], l[1]) + 0.15, yr = UP(r[0], r[1]) + 0.15;
+      const l = [e - pe*hw, nn - pn*hw], r = [e + pe*hw, nn + pn*hw], yl = UP(l[0], l[1]) + 0.165, yr = UP(r[0], r[1]) + 0.165;   /* a centimetre above the top of a curb, so that the two never flicker */
       top.push(l[0], yl, -l[1], r[0], yr, -r[1]);
       if (i){ const k = base + i*2; ti.push(k-2, k, k-1, k-1, k, k+1);
         // curb faces: toward the road for a sidewalk seen from the car; both edges for the one you walked
@@ -721,7 +716,7 @@ function drawWalks(c, list){
   for (const [v, idx, mat] of [[top, ti, SWMAT.top], [face, fi, SWMAT.face], [jv, ji, SWMAT.joint]]){ const m = put(c, 'walks', v, idx, mat, 0); if (m) m.geometry.computeVertexNormals(); }
 }
 // ---- dividers: concrete (Jersey) barriers swept along their line; raised medians as a curbed strip in their fill ----
-const DVMAT = {conc: new THREE.MeshLambertMaterial({color: 0xb9bbb5, side: THREE.DoubleSide}), curb: new THREE.MeshLambertMaterial({color: 0xd6d8d2, side: THREE.DoubleSide}),
+const DVMAT = {steel: new THREE.MeshLambertMaterial({color: 0xaab1b6, side: THREE.DoubleSide}), conc: new THREE.MeshLambertMaterial({color: 0xb9bbb5, side: THREE.DoubleSide}), curb: new THREE.MeshLambertMaterial({color: 0xd6d8d2, side: THREE.DoubleSide}),
   grass: new THREE.MeshLambertMaterial({color: 0x4f9a46, side: THREE.DoubleSide}), plants: new THREE.MeshLambertMaterial({color: 0x2f7a3c, side: THREE.DoubleSide}),
   mulch: new THREE.MeshLambertMaterial({color: 0x7a5236, side: THREE.DoubleSide}), rock: new THREE.MeshLambertMaterial({color: 0x9a978f, side: THREE.DoubleSide}), sidewalk: new THREE.MeshLambertMaterial({color: 0xcdb995, side: THREE.DoubleSide})};
 // Jersey barrier cross-section (across, up), 0.6 m base, 0.81 m tall
@@ -734,10 +729,15 @@ function sweep(pts, prof, widthAt){
   for (let i=1;i<n;i++) for (let k=0;k<P-1;k++){ const a = (i-1)*P + k, b = i*P + k; idx.push(a, b, a+1, a+1, b, b+1); }
   return [v, idx];
 }
+// a steel guardrail: a beam folded like a flat W on posts every 1.9 m
+const BEAM = [[-0.05,0.42], [0.04,0.47], [0.04,0.52], [-0.03,0.58], [0.04,0.64], [0.04,0.69], [-0.05,0.74]];
+function posts(pts, h, v, idx){ let left = 0.5; for (let i=2;i<pts.length;i+=2){ const a = pts[i-2], b = pts[i-1], de = pts[i] - a, dn = pts[i+1] - b, L = Math.hypot(de, dn); if (L < 0.01) continue; const te = de/L, tn = dn/L; for (;left<L;left+=1.9){ const e = a + te*left, n = b + tn*left, y = UP(e, n), k = v.length/3;
+    for (const [p, q] of [[-0.07,-0.06], [0.07,-0.06], [0.07,0.06], [-0.07,0.06]]){ const x = e + te*p + tn*q, z = n + tn*p - te*q; v.push(x, y, -z, x, y + h, -z); } for (let s=0;s<4;s++){ const m = k + s*2, o = k + (s + 1)%4*2; idx.push(m, o, m + 1, m + 1, o, o + 1); } idx.push(k + 1, k + 3, k + 5, k + 1, k + 5, k + 7); } left -= L; } }
+const barrier = d => { const h = d.h || 0.81; if (d.kind === 'guardrail'){ const [v, idx] = sweep(d.pts, BEAM.map(([x, y]) => [x, y*h/0.76])); posts(d.pts, h*0.95, v, idx); return [v, idx]; } return sweep(d.pts, d.kind === 'wall' ? [[-0.15,0], [-0.15,h], [0.15,h], [0.15,0]] : JERSEY.map(([x, y]) => [x, y*h/0.81])); };
 function drawDividers(c, list){
   for (const d of list){ if (d.pts.length < 4) continue; const med = d.kind === 'median';
     // a median: a curbed strip 15 cm high, filled with what grows on it; its width follows the measured width
-    const m = put(c, 'dividers', ...(med ? sweep(d.pts, [[-0.5,0], [-0.5,0.15], [0.5,0.15], [0.5,0]], i => d.w[i] || 2) : sweep(d.pts, JERSEY)), med ? DVMAT[d.fill] || DVMAT.grass : DVMAT.conc, 0); if (m) m.geometry.computeVertexNormals(); }
+    const m = put(c, 'dividers', ...(med ? sweep(d.pts, [[-0.5,0], [-0.5,0.15], [0.5,0.15], [0.5,0]], i => d.w[i] || 2) : barrier(d)), med ? DVMAT[d.fill] || DVMAT.grass : d.kind === 'guardrail' ? DVMAT.steel : DVMAT.conc, 0); if (m) m.geometry.computeVertexNormals(); }
 }
 // ---- intersections and roundabouts: the paved junction area with its curb corners, a ring road with its island,
 // and a label (shape and what controls it). Sits just under the road photo, so painted lines show on top.
@@ -842,8 +842,8 @@ function loop(t){
   // Drawing work: a few milliseconds for each picture, the nearest things first; the rest waits for the next picture
   const t0 = performance.now(); aim(); const bare = TER.k < 0 || waiting(), until = t0 + (bare ? 11 : 4);
   terrainWork(t, t0 + (bare ? 5 : 2.5));
-  if (TER.k >= 0 && (TEX.k !== TER.k || TEX.cx !== TER.cx || TEX.cn !== TER.cn || ((W.dirty.cells || W.dirty.lanes) && t - TEX.t > (M.mode === 'walk' ? 1500 : 3000)))) paintGround(t);
-  else { squareWork(t, until);
+  if (TER.k >= 0 && (TEX.k !== TER.k || TEX.cx !== TER.cx || TEX.cn !== TER.cn || W.dirty.lanes && t - TEX.t > (M.mode === 'walk' ? 1500 : 3000))) paintDots(t);
+  else if (!(TER.k >= 0 && fillWork(t, t0 + (bare ? 6 : 3))) || bare){ squareWork(t, until);
     if ((W.dirty.objs && t - lastObj > 1000) || !objAt || Math.hypot(look.e - objAt[0], look.n - objAt[1]) > 40 || Math.abs(look.d - objAt[2]) > 0.3*objAt[2] + 10){ lastObj = t; objAt = [look.e, look.n, look.d]; W.dirty.objs = false; rebuildObjs(); }
     else if (W.dirty.tiles){ W.dirty.tiles = false; if (M.roadPhoto) updateTiles(false); } }
   const high = Math.max(0, Math.min(1, (look.d - 160)/200))*(M.follow && !M.top ? 0 : 1); wayMesh.visible = high > 0; if (high){ if (t - wayT > 1000){ wayT = t; extendWay(); } WAYMAT.uniforms.uA.value = 0.9*high; WAYMAT.uniforms.uPx.value = 2.4*Math.tan(cam.fov*Math.PI/360)/el.clientHeight; }

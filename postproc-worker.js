@@ -95,10 +95,18 @@ function linesAt(t){
   let best = F[lo]; if (lo > 0 && Math.abs(F[lo-1].t - t) < Math.abs(best.t - t)) best = F[lo-1];
   return Math.abs(best.t - t) < 0.35 ? best.lines : null;
 }
+// At night the headlights throw a pool of light that rides along in front of the car. Every picture is bright in the same place and dark in the others, and the photo put together from them is full of bright
+// patches, among which an arrow is hard to make out. How bright each square metre of road ahead usually is gets learned while driving (the middle of nine points, so paint does not count), and is taken out again.
+const LF0 = 5, LFN = 23, LR0 = -9, LRN = 19; let beam = null;
+function evenOut(job){ if (!job.night) return null; const {cam, pose, sc, px, iw, ih, grid} = job, gain = job.gain || 1, proj = projector(cam, pose), o = {u: 0, v: 0}, B = beam || (beam = {v: new Float32Array(LFN*LRN), n: new Uint16Array(LFN*LRN)}), K = new Float32Array(LFN*LRN);
+  for (let i=0;i<LFN;i++) for (let j=0;j<LRN;j++){ const L = [], q = i*LRN + j; for (let a=-1;a<=1;a++) for (let b=-1;b<=1;b++){ if (!proj(LF0 + i + a/3, LR0 + j + b/3, o) || o.u < 1 || o.v < 1 || o.u >= cam.vw-1 || o.v >= cam.vh-1 || grid[Math.floor(o.v/cam.vh*GH)*GW + Math.floor(o.u/cam.vw*GW)]) continue; const p = (Math.min(ih-1, Math.floor(o.v*sc))*iw + Math.min(iw-1, Math.floor(o.u*sc)))*4; L.push(px[p]*0.3 + px[p+1]*0.59 + px[p+2]*0.11); }
+    if (L.length >= 5){ B.n[q] = Math.min(20, B.n[q] + 1); B.v[q] += (median(L)*gain - B.v[q])/B.n[q]; } K[q] = B.n[q] ? Math.max(0.4, Math.min(5, 75/Math.max(8, B.v[q]))) : 0; }
+  for (let i=0;i<LFN;i++) for (const d of [1, -1]){ let k = 0; for (let j=d > 0 ? 0 : LRN-1;j>=0 && j<LRN;j+=d){ const q = i*LRN + j; if (K[q]) k = K[q]; else if (k) K[q] = k; } }   // (where nothing was seen yet: like its neighbour)
+  return (f, r) => { const y = Math.max(0, Math.min(LFN - 1.001, f - LF0)), x = Math.max(0, Math.min(LRN - 1.001, r - LR0)), i = y|0, j = x|0, a = y - i, b = x - j, q = i*LRN + j; return ((K[q] || 1)*(1-b) + (K[q+1] || 1)*b)*(1-a) + ((K[q+LRN] || 1)*(1-b) + (K[q+LRN+1] || 1)*b)*a; }; }
 async function paint(job, base){
   const {cam, pose, sc, px, iw, ih, grid} = job, proj = projector(cam, pose), o = {u:0, v:0}, cor = corridor(job.lines);
   const corT = []; for (let f=0; f<=27; f++) corT.push(cor(f));
-  const sn = Math.sin(base.hd), cs = Math.cos(base.hd), FMIN = 5.5, FMAX = 26, RMAX = 9, gain = job.gain || 1;
+  const sn = Math.sin(base.hd), cs = Math.cos(base.hd), FMIN = 5.5, FMAX = 26, RMAX = 9, gain0 = job.gain || 1, even = evenOut(job);
   let e0 = 1e9, e1 = -1e9, n0 = 1e9, n1 = -1e9;
   for (const [f, r] of [[FMIN,-RMAX],[FMIN,RMAX],[FMAX,-RMAX],[FMAX,RMAX]]){ const e = base.e + f*sn + r*cs, n = base.n + f*cs - r*sn; e0 = Math.min(e0, e); e1 = Math.max(e1, e); n0 = Math.min(n0, n); n1 = Math.max(n1, n); }
   const vw = cam.vw, vh = cam.vh, gx = GW/vw, gy = GH/vh;
@@ -115,7 +123,7 @@ async function paint(job, base){
         if (!proj(fwd, right, o)) continue;
         const u = o.u, v = o.v; if (u < 1 || v < 1 || u >= vw-1 || v >= vh-1) continue;
         if (grid[Math.floor(v*gy)*GW + Math.floor(u*gx)]) continue;
-        const su = u*sc - 0.5, sv = v*sc - 0.5, ix = Math.max(0, Math.min(iw-2, su|0)), iy = Math.max(0, Math.min(ih-2, sv|0)), fx = Math.min(1, Math.max(0, su-ix)), fy = Math.min(1, Math.max(0, sv-iy));
+        const gain = even ? gain0*even(fwd, right) : gain0, su = u*sc - 0.5, sv = v*sc - 0.5, ix = Math.max(0, Math.min(iw-2, su|0)), iy = Math.max(0, Math.min(ih-2, sv|0)), fx = Math.min(1, Math.max(0, su-ix)), fy = Math.min(1, Math.max(0, sv-iy));
         const p0 = (iy*iw+ix)*4, p1 = p0+4, p2 = p0+iw*4, p3 = p2+4, a = (1-fx)*(1-fy), b = fx*(1-fy), c = (1-fx)*fy, d = fx*fy;
         const R = (px[p0]*a + px[p1]*b + px[p2]*c + px[p3]*d)*gain, G = (px[p0+1]*a + px[p1+1]*b + px[p2+1]*c + px[p3+1]*d)*gain, B = (px[p0+2]*a + px[p1+2]*b + px[p2+2]*c + px[p3+2]*d)*gain;
         if (R > 110 && B > 110 && G < Math.min(R, B)*0.62) continue;   // glowing magenta/purple: a phone screen, never road paint
@@ -210,14 +218,14 @@ async function onImg(m){
   const c = new OffscreenCanvas(iw, ih), x = c.getContext('2d', {willReadFrequently:true}); x.drawImage(bm, 0, 0); bm.close();
   const px = x.getImageData(0, 0, iw, ih).data, grid = badGrid(m);
   staticMask(px, iw, ih, grid);
-  const job = {t: m.t, cam: m.cam, pose: m.pose, sc: m.sc, px, iw, ih, grid, base: m.base, yaw: m.yaw||0};
+  const job = {t: m.t, cam: m.cam, pose: m.pose, sc: m.sc, px, iw, ih, grid, base: m.base, yaw: m.yaw||0, night: !!m.night};
   job.gain = roadGain(job);
   speedFrom(job);
   // keep a keyframe for the detailed pass after the drive (about two a second)
   if (S.source === 'video' && m.t - lastKfT >= 0.38){   // (a live drive is painted with its final poses already)
     lastKfT = m.t;
     const blob = await c.convertToBlob({type:'image/jpeg', quality:0.8});
-    const meta = {t: m.t, cam: m.cam, pose: m.pose, sc: m.sc, base: m.base, yaw: m.yaw||0, grid, gain: job.gain, iw, ih};
+    const meta = {t: m.t, cam: m.cam, pose: m.pose, sc: m.sc, base: m.base, yaw: m.yaw||0, grid, gain: job.gain, night: job.night, iw, ih};
     const k = 'kf:'+S.key+':'+String(kfIdx++).padStart(6, '0');
     S.kf.push({k, t: m.t}); put(k, {blob, meta});
   }
@@ -501,23 +509,31 @@ function endSlope(m, atEnd){
 // to the side by 30 cm), but how far they lie from each other hardly changes. So the road's shape (c: how far it swings away from the way driven) is taken from what was seen from close by, and each line
 // keeps its distance from it (O), averaged over as long a stretch as fits: a line that really moves over (a turn lane opens, a ramp leaves) differs from that average by more than its uncertainty; there
 // it is followed closely. Returns the shape, for the gaps: at(s) -> how far the road swings there, null where no line was seen.
+// The shape is added up from metre to metre, each step the common step of the lines that are there before AND after it. So it makes no jump where lines begin or end: at a junction, or where the paint
+// stops, the few that go on would otherwise be pulled half a metre aside by those that do not.
 const SCALES = [2, 5, 12, 25, 50];
 function blur(v, w, h){ const n = v.length; let A = new Float64Array(n), B = Float64Array.from(w); for (let i=0;i<n;i++) A[i] = w[i] ? v[i]*w[i] : 0; const pass = X => { const Y = new Float64Array(n); let q = 0; for (let i=0;i<Math.min(n, h);i++) q += X[i]; for (let i=0;i<n;i++){ if (i + h < n) q += X[i+h]; if (i - h - 1 >= 0) q -= X[i-h-1]; Y[i] = q; } return Y; };
   for (let k=0;k<3;k++){ A = pass(A); B = pass(B); } const O = new Float64Array(n); for (let i=0;i<n;i++) O[i] = B[i] > 1e-9 ? A[i]/B[i] : NaN; return O; }
 function steady(M){
   const L = M.filter(m => m.st.size >= 6); if (!L.length) return null; const a = Math.min(...L.map(m => m.s0)), n = Math.max(...L.map(m => m.s1)) - a + 1, K = L.length; if (n > 20000) return null;
   const D = [], G = [], E = []; for (const m of L){ const d = new Float64Array(n), g = new Float64Array(n), e = new Float64Array(n); for (const [s, p] of m.st){ const i = s - a, q = (m.curb ? 0.12 : 0.05) + 0.035*(p.r ?? 3); d[i] = p.d; e[i] = q; g[i] = (p.inf ? 0.02 : 1)/(q*q); } D.push(d); G.push(g); E.push(e); }
-  const c = new Float64Array(n), has = new Uint8Array(n), O = L.map(m => new Float64Array(n).fill(dMed(m)));
-  const shape = robust => { for (let i=0;i<n;i++){ let x = 0, w = 0; for (let k=0;k<K;k++){ let g = G[k][i]; if (!g) continue; const v = D[k][i] - O[k][i]; if (robust){ const u = (v - c[i])/(2.5*E[k][i]); g /= (1 + u*u)**2; } x += g*v; w += g; } if (w > 0) c[i] = x/w; has[i] = w > 0.5 ? 1 : 0; }
-    for (let i=0;i<n;i++) if (!has[i]){ let j = i; while (j < n && !has[j]) j++; const p = i ? c[i-1] : j < n ? c[j] : 0, q = j < n ? c[j] : p; for (let k=i;k<j;k++) c[k] = p + (q - p)*(k - i + 1)/(j - i + 1); i = j; } };
-  // the distances as constants, until they agree with each other
-  for (let it=0;it<25;it++){ shape(it > 3); for (let k=0;k<K;k++){ let x = 0, w = 0; for (let i=0;i<n;i++) if (G[k][i]){ x += G[k][i]*(D[k][i] - c[i]); w += G[k][i]; } if (w) O[k].fill(x/w); } }
-  for (let it=0;it<3;it++){ shape(true);
-    for (let k=0;k<K;k++){ const i0 = L[k].s0 - a, i1 = L[k].s1 - a + 1, v = new Float64Array(i1 - i0), g = G[k].subarray(i0, i1), e = E[k].subarray(i0, i1); for (let i=i0;i<i1;i++) v[i-i0] = D[k][i] - c[i];
+  const c = new Float64Array(n), has = new Uint8Array(n), O = L.map(() => new Float64Array(n)), I0 = L.map(m => m.s0 - a), I1 = L.map(m => m.s1 - a);
+  for (let i=0;i<n;i++){ let w = 0; for (let k=0;k<K;k++) w += G[k][i]; has[i] = w > 0.5 ? 1 : 0; }
+  // the common step: what most lines do counts; one that veers off by itself (a ramp, a turn lane that opens) hardly does
+  { const A = []; for (let i=0;i+1<n;i++){ A.length = 0; let t = 0; for (let k=0;k<K;k++){ const g = Math.min(G[k][i], G[k][i+1]); if (!g) continue; let x = i, y = i + 1; while (x > I0[k] && i - x < 5 && G[k][x-1]) x--; while (y < I1[k] && y - i < 6 && G[k][y+1]) y++; A.push([(D[k][y] - D[k][x])/(y - x), g, D[k][i+1] - D[k][i], E[k][i]]); t += g; }
+      if (!A.length){ c[i+1] = c[i]; continue; } A.sort((p, q) => p[0] - q[0]); let u = 0, q = 0; while (q < A.length - 1 && u + A[q][1] < t/2) u += A[q++][1]; const m = A[q][0]; let x = 0, w = 0; for (const p of A){ const v = (p[0] - m)/(0.01 + 0.12*p[3]), g = p[1]/(1 + v*v)**2; x += g*p[2]; w += g; } c[i+1] = c[i] + x/w; } }
+  // each line's distance from the shape
+  const dist = () => { for (let k=0;k<K;k++){ const i0 = I0[k], i1 = I1[k] + 1, v = new Float64Array(i1 - i0), g = G[k].subarray(i0, i1), e = E[k].subarray(i0, i1); for (let i=i0;i<i1;i++) v[i-i0] = D[k][i] - c[i];
+      if (L[k].curb){ const z = blur(midst(v, g, 25), Float64Array.from(g, x => x ? 1 : 0), 4); for (let i=0;i<z.length;i++) if (z[i] === z[i]) O[k][i0+i] = z[i]; continue; }   // the road's edge moves in real steps (the pavement's end becomes a curb, a bay for buses)
       const S = SCALES.map(h => blur(v, g, h)), pick = new Float64Array(i1 - i0), one = new Float64Array(i1 - i0).fill(1); for (let i=0;i<pick.length;i++){ let b = 0; for (let q=SCALES.length-1;q>0;q--){ let ok = true; for (let z=0;z<q && ok;z++) if (Math.abs(S[q][i] - S[z][i]) > 2*(e[i] || 0.3)) ok = false; if (ok){ b = q; break; } } pick[i] = b; }
-      const P = blur(pick, one, 5); for (let i=0;i<pick.length;i++){ const z = Math.min(SCALES.length - 1, P[i]), q = Math.min(SCALES.length - 2, z|0); O[k][i0+i] = S[q][i] + (S[q+1][i] - S[q][i])*(z - q); } } }
-  shape(true); L.forEach((m, k) => { for (const [s, p] of m.st) p.d = c[s-a] + O[k][s-a]; m.o0 = O[k][m.s0-a]; m.o1 = O[k][m.s1-a]; });
+      const P = blur(pick, one, 5); for (let i=0;i<pick.length;i++){ const z = Math.min(SCALES.length - 1, P[i]), q = Math.min(SCALES.length - 2, z|0); O[k][i0+i] = S[q][i] + (S[q+1][i] - S[q][i])*(z - q); } } };
+  // what all of them still have in common belongs to the shape. A line counts less toward its ends: it comes in and goes out gently
+  const common = () => { for (let i=0;i<n;i++){ let x = 0, w = 0; for (let k=0;k<K;k++){ let g = G[k][i]; if (!g) continue; const v = D[k][i] - O[k][i] - c[i], u = v/(2.5*E[k][i]); g *= Math.min(1, (Math.min(i - I0[k], I1[k] - i) + 1)/25)/(1 + u*u)**2; x += g*v; w += g; } if (w > 0) c[i] += x/w; } };
+  for (let it=0;it<3;it++){ dist(); common(); }
+  L.forEach((m, k) => { for (const [s, p] of m.st) p.d = c[s-a] + O[k][s-a]; m.o0 = O[k][m.s0-a]; m.o1 = O[k][m.s1-a]; });
   return {at: s => s >= a && s < a + n && has[s-a] ? c[s-a] : null}; }
+// the running middle value (by weight) over h metres to each side: unlike an average it leaves a real step as sharp as it is
+function midst(v, w, h){ const n = v.length, O = new Float64Array(n), A = []; for (let i=0;i<n;i++){ A.length = 0; let t = 0; for (let j=Math.max(0, i-h); j<=Math.min(n-1, i+h); j++) if (w[j]){ A.push([v[j], w[j]]); t += w[j]; } if (!A.length){ O[i] = v[i]; continue; } A.sort((a, b) => a[0] - b[0]); let c = 0, k = 0; while (k < A.length - 1 && c + A[k][1] < t/2) c += A[k++][1]; O[i] = A[k][0]; } return O; }
 const slopeAt = (m, s) => { const a = m.st.get(s-3), b = m.st.get(s+3); return a && b ? (b.d - a.d)/6 : null; };
 // Road common sense: join broken lines, put back missing lane lines at the usual spacing, carry lines on where
 // the road obviously continues, and lay out the other direction of a confirmed two-way road.
@@ -759,7 +775,7 @@ async function repaint(poses, prog){
     try {
       const bm = await createImageBitmap(rec.blob), iw = bm.width, ih = bm.height, c = new OffscreenCanvas(iw, ih), x = c.getContext('2d', {willReadFrequently:true}); x.drawImage(bm, 0, 0); bm.close();
       const meta = rec.meta, px = x.getImageData(0, 0, iw, ih).data, p = poseFor(meta.t), base = p ? {e: p.e, n: p.n, hd: p.hd + (meta.yaw||0)} : meta.base;
-      tileClock++; await paint({cam: meta.cam, pose: meta.pose, sc: meta.sc, px, iw, ih, grid: meta.grid, gain: meta.gain, lines: linesAt(meta.t)}, base);
+      tileClock++; await paint({cam: meta.cam, pose: meta.pose, sc: meta.sc, px, iw, ih, grid: meta.grid, gain: meta.gain, night: meta.night, lines: linesAt(meta.t)}, base);
       if (i % 15 === 14) await flushTiles(base, false);
     } catch(e){}
     if (i % 4 === 0) prog(0.02 + 0.66*(i+1)/S.kf.length, `Improving map: repainting the road (${i+1}/${S.kf.length})`);
@@ -777,7 +793,7 @@ async function tileRO(i, j){
 }
 async function findMarks(R, M, from, to){   // from, to: the stretch of the way (metres along R) whose markings are wanted
   const s0 = Math.max(-5, from), s1 = Math.min(R[R.length-1].s - 60, to);
-  const res = RES, DH = 12, Wd = Math.round(2*DH/res), CH = 100, OV = 10, out = [];
+  const res = RES, DH = 12, Wd = Math.round(2*DH/res), CH = 100, OV = 10, out = [], sure = [], maybe = [];
   const lineFns = M.map(m => (s) => { const k = Math.round(s), p = m.st.get(k); if (p) return p.d; const a = m.st.get(Math.floor(s)), b = m.st.get(Math.ceil(s)); return a ? a.d : b ? b.d : null; });
   for (let sA = s0; sA < s1 + 20; sA += CH - OV){
     const Hn = Math.round(CH/res), px = new Uint8ClampedArray(Wd*Hn*4);
@@ -789,17 +805,21 @@ async function findMarks(R, M, from, to){   // from, to: the stretch of the way 
         const q = (iy*TP + ix)*4; if (!T.rgba[q+3]) continue; const o = (y*Wd + x)*4;
         px[o] = T.rgba[q]; px[o+1] = T.rgba[q+1]; px[o+2] = T.rgba[q+2]; px[o+3] = 255; any++; } }
     if (any < 2000) continue;
+    if (S.strips) S.strips.push({W: Wd, H: Hn, res, d0: -DH, s0: sA, px: px.slice().buffer, L: lineFns.map(f => Array.from({length: Hn}, (_, y) => { const d = f(sA + y*res); return d == null ? null : +d.toFixed(2); }))});   // (for the tests)
     const r = Marks.find(px, Wd, Hn, res, {d0: -DH, s0: sA, lines: lineFns});
     for (const k of r.marks){
       if (k.s < sA + (sA > s0 ? OV/2 : -1e9) || k.s > sA + CH - OV/2 || k.s < from || k.s >= to) continue;   // each overlap belongs to one piece
       // US road arrows are white and sit in the middle of a lane: a yellow one, or one lying on a lane line, is the line's own paint
       if (k.kind === 'arrow' && (k.yellow || lineFns.some(f => { const d = f(k.s); return d != null && Math.abs(d - k.d) < 0.7; }))) continue;
-      const c = refPoint(R, k.s, k.d), a = refPoint(R, k.s - 1, k.d), b = refPoint(R, k.s + 1, k.d);
-      const mk = {kind: k.kind, sub: k.sub || null, e: +c.e.toFixed(2), n: +c.n.toFixed(2), hd: +Math.atan2(b.e - a.e, b.n - a.n).toFixed(3), ls: k.ls, ld: k.ld, yellow: k.yellow, s: +k.s.toFixed(1), d: +k.d.toFixed(2)};
+      const place = k => { const c = refPoint(R, k.s, k.d), a = refPoint(R, k.s - 1, k.d), b = refPoint(R, k.s + 1, k.d); return {kind: k.kind, sub: k.sub || null, e: +c.e.toFixed(2), n: +c.n.toFixed(2), hd: +Math.atan2(b.e - a.e, b.n - a.n).toFixed(3), ls: k.ls, ld: k.ld, yellow: k.yellow, s: +k.s.toFixed(1), d: +k.d.toFixed(2)}; }, mk = place(k);
       if (k.read) mk.crop = Marks.crop(px, Wd, Hn, k.box, res);
+      if (k.kind === 'arrow') sure.push(k); else if (k.like && !k.yellow) maybe.push({mk, k: k.like, as: place(k.like)});
       out.push(mk); }
     await sleep0();
   }
+  // Arrows repeat along a lane. What only looks a good deal like one (blurred, half hidden) is one if the same arrow lies for certain in the same lane, no more than 170 m before or after it
+  const beside = (a, b) => { const D = []; for (const f of lineFns){ const p = f(a.s), q = f(b.s); if (p != null && q != null) D.push((a.d - p) - (b.d - q)); } return D.length ? Math.abs(median(D)) : 99; };
+  for (const m of maybe) if (sure.some(a => a.sub === m.k.sub && Math.abs(a.s - m.k.s) < 170 && beside(a, m.k) < 0.9)){ delete m.mk.crop; Object.assign(m.mk, m.as); }
   return out;
 }
 
@@ -812,7 +832,7 @@ async function handle(m){
   switch (m.type){
     case 'reset':
       await paintPending(true); await flushTiles(null, true);
-      statD = null; prevLg = null; statN = 0; S.touched = new Set();
+      statD = null; prevLg = null; statN = 0; beam = null; S.touched = new Set();
       S.key = m.key; S.source = m.source || 'video'; S.show = !!m.show; S.frames = []; S.speeds = []; S.tracks = []; S.pending = []; S.prevBev = null; S.vHist = []; S.v = null; S.dirty = false; S.refined = false;
       await delRange('kf:'+S.key+':'); S.kf = []; kfIdx = 0; lastKfT = -1e9;
       break;
@@ -839,6 +859,7 @@ async function handle(m){
     case 'kfList': postMessage({type:'reply', id: m.id, list: S.kf.map(k => ({t: k.t}))}); break;
     case 'kfGet': { const r = S.kf[m.i] ? await get(S.kf[m.i].k) : null; postMessage({type:'reply', id: m.id, blob: r && r.blob, meta: r && {...r.meta, grid: undefined}}); break; }
     case 'flush': await paintPending(true); emitLive(true); await flushTiles(null, false); break;
+    case 'strips': { if (m.on) S.strips = []; postMessage({type: 'reply', id: m.id, strips: S.strips || []}); break; }
     case 'improve': { await paintPending(true); emitLive(true); const r = await improve(m); if (r) postMessage({type:'reply', id: m.id, ...r}); break; }
     case 'loadTiles': {
       const ks = await keys('tile:'+m.key+':'); const out = [], tr = [];

@@ -7,6 +7,24 @@
 const TRACK = (() => {
   const D = Math.PI/180, wrap = a => Math.atan2(Math.sin(a), Math.cos(a)), T = {};
   const ASKED = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('drive') : typeof process !== 'undefined' ? process.env.ROAD || process.argv[2] : ''; T.name = (/^(hwy|res)/.exec(ASKED || '') || ['town'])[0];
+  // A minute of a real road (real_<name>; its folder holds track.json: where the car and the camera really were, the phone's gyro and accelerometer, the GPS fixes).
+  // What is painted or stands there nobody has written down: the marks stay empty, the map is looked at by laying it over the pictures (tests/live/over.py).
+  if (/^real/.test(ASKED || '')){ T.name = 'real'; let J; if (typeof XMLHttpRequest !== 'undefined'){ const q = new XMLHttpRequest(); q.open('GET', `/.wt/live/${ASKED}/track.json`, false); q.send(); J = JSON.parse(q.responseText); } else J = JSON.parse(require('fs').readFileSync(require('path').join(__dirname, '../../.wt/live', ASKED, 'track.json')));
+    const P = J.P, S = [0], hz = (P.length - 1)/(P[P.length-1][0] - P[0][0]); for (let i=1;i<P.length;i++) S.push(S[i-1] + Math.hypot(P[i][1] - P[i-1][1], P[i][2] - P[i-1][2]));
+    const row = t => { const u = Math.max(0, Math.min(P.length - 1.001, (t - P[0][0])*hz)), i = Math.floor(u), f = u - i; return P[i].map((v, k) => v + (P[i+1][k] - v)*f).concat(S[i] + (S[i+1] - S[i])*f); }, total = S[S.length-1];
+    // the way driven, a point every metre (straight on before its start and after its end): [e, n, way it goes, height]
+    const C = [], at = s => { let a = 0, b = S.length - 1; while (b - a > 1){ const m = (a + b) >> 1; if (S[m] <= s) a = m; else b = m; } const f = S[b] > S[a] ? (s - S[a])/(S[b] - S[a]) : 0; return [1, 2, 6, 3].map(k => P[a][k] + (P[b][k] - P[a][k])*f); }, B0 = 30, B1 = 150, first = at(0), end = at(total), gr = (at(Math.min(total, 15))[3] - first[3])/15, gz = (end[3] - at(Math.max(0, total - 15))[3])/15;
+    for (let s=-B0;s<=total + B1;s++) C.push(s < 0 ? [first[0] + Math.sin(first[2])*s, first[1] + Math.cos(first[2])*s, first[2], first[3] + gr*s] : s > total ? [end[0] + Math.sin(end[2])*(s - total), end[1] + Math.cos(end[2])*(s - total), end[2], end[3] + gz*(s - total)] : at(s));
+    const cl = s => { const u = Math.max(0, Math.min(C.length - 1.001, s + B0)), i = Math.floor(u), f = u - i; return C[i].map((v, k) => v + (C[i+1][k] - v)*f); };
+    T.len = total; T.z = s => cl(s)[3]; T.grade = s => (T.z(s + 4) - T.z(s - 4))/8; T.road = s => { const c = cl(s); return {e: c[0], n: c[1], h: c[2]}; }; T.at = (s, x) => { const c = cl(s); return [c[0] + Math.cos(c[2])*x, c[1] - Math.sin(c[2])*x]; };
+    T.near = (e, n) => { let b = 1e18, j = 0; for (let i=0;i<C.length;i++){ const d = (C[i][0]-e)**2 + (C[i][1]-n)**2; if (d < b){ b = d; j = i; } } const c = C[j], de = e - c[0], dn = n - c[1]; return {s: j - B0 + de*Math.sin(c[2]) + dn*Math.cos(c[2]), x: de*Math.cos(c[2]) - dn*Math.sin(c[2])}; };
+    T.X = (l, s) => typeof l.x === 'function' ? l.x(s) : l.x; T.cam = J.cam; T.dur = P[P.length-1][0]; T.D = D; T.wrap = wrap; T.J = null; T.gap = () => false; T.ground = () => 'any'; for (const k of ['lines', 'edges', 'verges', 'signs', 'lights', 'trees', 'walls', 'walks', 'strips', 'ix', 'marks', 'cars']) T[k] = [];
+    T.sv = t => { const r = row(t); return [r[10], r[4], r[5]]; }; T.car = t => { const r = row(t); return {s: r[10], x: 0, v: r[4], a: r[5], e: r[1], n: r[2], z: r[3], grade: T.grade(r[10]), h: r[6], pitch: 0}; };
+    const held = (A, t) => { let a = 0, b = A.length - 1; while (b - a > 1){ const m = (a + b) >> 1; if (A[m] <= t) a = m; else b = m; } return a; };   // (the newest reading a phone would have then)
+    // (some drives have only ten gyroscope readings a second; a phone gives sixty: there, in between)
+    const spun = t => { let a = held(J.gt, t), b = a; while (b < J.gt.length - 1 && J.gt[b] <= t) b++; const d = J.gt[b] - J.gt[a]; return d > 0.03 ? J.g[a].map((v, i) => v + (J.g[b][i] - v)*Math.max(0, Math.min(1, (t - J.gt[a])/d))) : J.g[a]; };
+    T.pose = t => { const r = row(t); return {...T.car(t), hd: r[7], down: r[8], roll: r[9], imu: {rot: spun(t), acc: J.a[held(J.at, t)]}}; };
+    T.rate = t => (row(t + 0.05)[7] - row(t - 0.05)[7])/0.1; T.dip = t => (row(t + 0.05)[8] - row(t - 0.05)[8])/0.1; T.fixes = J.gps.map(([t, e, n, v, c]) => ({t, e, n, v, c})); return T; }
   const ease = (a, b, s) => { const k = Math.max(0, Math.min(1, (s-a)/(b-a))); return k*k*(3 - 2*k); };
   // the road's centre line: [length, curvature], right bends positive
   const ROAD = {town: [[150, 0], [175, 1/250], [130, 0], [110, -1/180], [260, 0]], hwy: [[220, 0], [330, -1/950], [250, 0], [360, 1/1200], [400, 0]], res: [[95, 0], [70, 1/75], [120, 0], [60, -1/65], [170, 0]]}[T.name], H0 = {town: 20, hwy: 155, res: 275}[T.name]*D;
@@ -22,6 +40,12 @@ const TRACK = (() => {
     const c = C[j], de = e - c[0], dn = n - c[1]; return {s: j + de*Math.sin(c[2]) + dn*Math.cos(c[2]), x: de*Math.cos(c[2]) - dn*Math.sin(c[2])}; };
   // paint: x offset (a number, or a function of s), colour, solid or dashed (dot: short dashes), from s0 to s1; and where it is interrupted (the junction)
   T.X = (l, s) => typeof l.x === 'function' ? l.x(s) : l.x; const ROADS = {};
+  // Arrows on the pavement as the federal manual draws them: straight 2.9 m long, turning 2.44 m, both in one 3.89 m; the head 1.35 m wide, the shaft 0.2 m. Outlines [x, y]: x to the right, y along the lane from the arrow's foot.
+  T.arrow = sub => { const O = [], tip = (y, l) => [[-0.1, 0], [0.1, 0], [0.1, y], [0.675, y], [0, l], [-0.675, y], [-0.1, y]], turn = (k, y) => { const a = []; for (let q=0;q<=90;q+=15) a.push([k*(-0.75 + 0.85*Math.cos(q*T.D)), y + 0.85*Math.sin(q*T.D)]); const i = []; for (let q=90;q>=0;q-=15) i.push([k*(-0.75 + 0.65*Math.cos(q*T.D)), y + 0.65*Math.sin(q*T.D)]);
+      return [[k*0.1, 0], ...a, [-0.75*k, y + 1.425], [-1.8*k, y + 0.75], [-0.75*k, y + 0.075], ...i, [-0.1*k, 0]]; };
+    const mid = /\+/.test(sub) ? (/left/.test(sub) ? -0.56 : 0.56) : /left/.test(sub) ? -0.85 : /right/.test(sub) ? 0.85 : 0; const all = O => O.map(P => P.map(([x, y]) => [x - mid, y]));   // (painted so that the whole arrow, not its shaft, is in the middle of the lane)
+    if (/straight/.test(sub)) O.push(/\+/.test(sub) ? tip(2.82, 3.89) : tip(1.83, 2.9)); if (/left/.test(sub)) O.push(turn(1, 1)); if (/right/.test(sub)) O.push(turn(-1, 1)); return {O: all(O), len: /straight/.test(sub) ? (/\+/.test(sub) ? 3.89 : 2.9) : 2.44}; };
+  const AR = (s, x, sub) => ({kind: 'arrow', sub, s, x});
   ROADS.town = () => {
   T.J = {s0: 640, s1: 660, stop: 634, walk: [636, 639]};
   T.lines = [{x: 0, y: 1, dbl: 1}, {x: 3.6, y: 0, dash: 1}, {x: 7.2, y: 0}, {x: -3.6, y: 0, dash: 1}, {x: -7.2, y: 0}];
@@ -36,6 +60,7 @@ const TRACK = (() => {
   // for the marks: curbs, sidewalks, junctions; where the pavement just ends (a line drawn there is not called wrong); where nothing is marked
   T.edges = [1, -1].map(k => ({x: k*T.curb.x, s0: T.curb.s0, name: `curb ${k > 0 ? '+' : '-'}${T.curb.x}`})); T.verges = [1, -1].map(k => ({x: k*8.4, s0: 0, s1: T.curb.s0 + 5, tol: 0.9})); T.walks = [1, -1].map(k => ({x: k*11.5, w: 1.8, s0: T.curb.s0, name: k > 0 ? 'right' : 'left '})); T.strips = [1, -1].map(k => ({x: k*9.7, w: 3.2, s0: 0, s1: T.curb.s0 + 5}));
   T.ix = [{s: 650, x: 0, name: 'with lights'}]; T.walls = [];
+  T.marks = [AR(300, 1.8, 'straight'), AR(300, 5.4, 'straight'), AR(430, 5.4, 'right'), AR(436, 1.8, 'left'), AR(588, 1.8, 'straight+left'), AR(588, 5.4, 'straight+right'), AR(615, 1.8, 'straight+left'), AR(615, 5.4, 'straight+right'), {kind: 'stop line', s: 634, x: 3.7, w: 7}, {kind: 'crosswalk', s: 637.6, x: 3.7, w: 7}];
   T.gap = s => s > T.J.stop - 1 && s < T.J.s1 + 4;
   };
   // A highway. x = 0 is the concrete wall between the two directions; ours has four lanes of 3.66 m, a fifth opens on the right at s = 640 and leaves
@@ -49,6 +74,7 @@ const TRACK = (() => {
     T.walls = [{x: 0, h: 0.81, w: 0.6, kind: 'jersey', name: 'concrete wall'}, {x: s => T.shoulder(s) + 0.6, h: 0.75, w: 0.1, s0: 250, s1: 560, kind: 'rail', name: 'guardrail'}]; T.walks = []; T.strips = []; T.ix = []; T.gap = () => false; T.J = null; T.curb = null;
     const S = (s, img, w, h, name, more) => ({s, x: T.shoulder(s) + 3.4, img, w, h, y: 2.1 + h/2, kind: name, ...more});
     T.signs = [S(150, 'R02-01_65', 0.91, 1.22, 'Speed limit 65'), S(330, 'R04-16', 0.91, 1.22, 'Keep right except to pass'), S(480, 'guide1', 4.6, 2.1, 'Exit 184 1/2 mile'), S(610, 'W08-13', 1.22, 1.22, 'Bridge ices before road'), S(800, 'guide2', 4.6, 2.4, 'Exit 184 right lane'), {...S(955, 'gore', 1.5, 1.5, 'Exit 184 gore'), x: R + 3.6}, {...S(1180, 'R02-01_75', 0.91, 1.22, 'Speed limit 75'), x: R + 6.4}, {...S(1290, 'shield25', 0.76, 0.76, 'Interstate 25'), x: R + 6.4}];
+    T.marks = [AR(745, R + W/2, 'right'), AR(800, R + W/2, 'right'), AR(860, R + W/2, 'right')];
     T.lights = []; T.trees = []; { let q = 23; const r = () => (q = (q*16807) % 2147483647)/2147483647; for (let s=0;s<T.len+200;s+=16) if (r() < 0.45) T.trees.push({s: s + r()*9, x: 60 + r()*30, h: 4 + r()*6, w: 2.5 + r()*3}); for (let s=0;s<T.len+200;s+=16) if (r() < 0.4) T.trees.push({s: s + r()*9, x: -(36 + r()*30), h: 4 + r()*6, w: 2.5 + r()*3}); }
     T.objs = [];
     const c = i => L0 + W*(i - 0.5); T.laneX = s => c(2) + W*ease(330, 440, s) - W*ease(1080, 1200, s);
@@ -64,7 +90,7 @@ const TRACK = (() => {
     const B = {s: 478, r: 13.5}, wide = s => Math.max(H, Math.abs(s - B.s) < B.r ? Math.sqrt(B.r*B.r - (s-B.s)**2) : 0); T.bulb = B; T.wide = wide; T.end = B.s + B.r;
     T.lines = []; T.edges = [1, -1].map(k => ({x: s => k*wide(s), s0: 0, s1: B.s, name: `curb ${k > 0 ? 'right' : 'left'}`})); T.verges = []; T.walls = []; T.strips = [];
     T.off = s => s < 250 ? 0.95 : 0.95 + 1.6*ease(250, 268, s); T.walks = [1, -1].map(k => ({x: s => k*(H + T.off(s)), w: 1.5, s0: 0, s1: 455, name: k > 0 ? 'right' : 'left '}));
-    T.gap = s => s > J.s0 - J.r - 0.5 && s < J.s1 + J.r + 0.5; T.ix = [{s: J.mid, x: 0, name: 'with a stop sign'}];
+    T.gap = s => s > J.s0 - J.r - 0.5 && s < J.s1 + J.r + 0.5; T.ix = [{s: J.mid, x: 0, name: 'with a stop sign'}]; T.marks = [{kind: 'stop line', s: J.stop, x: 2.4, w: 4.5}];
     // houses with driveways: every 22 m on both sides, not at the junction
     T.houses = []; for (const k of [-1, 1]) for (let s=16;s<448;s+=22) if (Math.abs(s - J.mid) > 24) T.houses.push({s: s + (k > 0 ? 5 : 0), k, x: k*(H + 14.5 + (s*7 % 5)), drive: s + (k > 0 ? 5 : 0) + 6, c: Math.round(s) % 6});
     const S = (s, x, img, w, h, name) => ({s, x, img, w, h, y: 2.1 + h/2, kind: name}); T.signs = [S(48, 7.6, 'R02-01_25', 0.61, 0.76, 'Speed limit 25'), S(J.stop - 1, 6.7, 'R01-01', 0.76, 0.76, 'Stop'), S(243, 7.6, 'W14-01', 0.76, 0.76, 'Dead end'), S(345, 8.9, 'R07-01', 0.3, 0.46, 'No parking'), S(120, 7.6, 'W15-01', 0.76, 0.76, 'Playground')];
@@ -81,14 +107,20 @@ const TRACK = (() => {
   };
   ROADS[T.name](); { const A = T.A; T.dur = A.reduce((a, b) => a + b[0], 0); }
   const A = T.A, V0 = T.V0, sv = t => { let v = V0, s = 6; for (const [d, a] of A){ const u = Math.min(d, Math.max(0, t)); s += v*u + a*u*u/2; v += a*u; t -= u; if (t <= 0) return [s, Math.max(0, v), a]; } return [s, v, 0]; };
-  T.sv = sv;
+  T.sv = sv; const PAGE = typeof process === 'undefined', over = s => { let g = 0; for (let k=-2;k<=2;k++){ const u = s + k, a = T.at(u - 0.5, T.laneX(u - 0.5)), b = T.at(u + 0.5, T.laneX(u + 0.5)); g += Math.hypot(b[0] - a[0], b[1] - a[1])/5; } return g; };
   T.car = t => { const [s, v, a] = sv(t), as = (v - sv(Math.max(0, t - 0.6))[1])/0.6, x = T.laneX(s), dx = T.laneX(s + 0.5) - T.laneX(s - 0.5), r = T.road(s), p = T.at(s, x);
-    return {s, x, v, a, e: p[0], n: p[1], z: T.z(s), grade: T.grade(s), h: r.h + Math.atan(dx), pitch: (0.25*Math.sin(t*9.1) + 0.18*Math.sin(t*14.3 + 1))*D*Math.min(1, v/6) + as*0.25*D}; };
+    // over ground: beside the middle of a bend the way is longer or shorter than the road's own metres (and where a bend begins, that is felt as speeding up)
+    const g = PAGE ? 1 : over(s), dg = PAGE ? 0 : (over(s + 2) - over(s - 2))/4;
+    return {s, x, v: v*g, a: a*g + v*v*dg, e: p[0], n: p[1], z: T.z(s), grade: T.grade(s), h: r.h + Math.atan(dx), pitch: (0.25*Math.sin(t*9.1) + 0.18*Math.sin(t*14.3 + 1))*D*Math.min(1, v/6) + as*0.25*D}; };
   // the phone in its mount: height, tilt down, turned a little to the right
   T.cam = {h: 1.32, down: 4*D, aim: 2*D, roll: 1*D, w: 1080, hpx: 1920, f: 1478};
   T.pose = t => { const c = T.car(t); return {...c, hd: c.h + T.cam.aim, down: T.cam.down - c.pitch - Math.atan(c.grade)}; };
   T.rate = t => wrap(T.pose(t + 0.02).hd - T.pose(t - 0.02).hd)/0.04;
   T.dip = t => (T.pose(t + 0.004).down - T.pose(t - 0.004).down)/0.008;
+  // What the phone's GPS says about time t, once a second (gs: normal noise). Like a real iPhone (measured on 1,800 fixes of a drive, Dec 18): the speed is the mean of about the last two seconds, some 0.13 m/s off and now and
+  // then 0.5; the place wanders by a metre or two over a minute, trembles by 0.2 m, and is a little old. (kind 'sharp': as these tests had it before: the exact speed of that moment, 0.1 m/s off, and the place of that moment)
+  T.gps = (kind = 'iphone') => { let ge = null, gn = null; const sharp = kind === 'sharp'; return (t, gs) => { if (ge == null){ ge = gs()*1.6; gn = gs()*1.6; } ge += -ge*0.017 + gs()*0.25; gn += -gn*0.017 + gs()*0.25; const c = T.car(t), p = sharp ? c : T.car(Math.max(0, t - 0.2)); let v = c.v; if (!sharp){ v = 0; for (let k=0;k<17;k++) v += T.car(Math.max(0, t - 0.05 - k*0.1)).v/17; }
+    return {t, v: Math.max(0, v + gs()*(sharp ? 0.1 : Math.abs(gs()) > 2 ? 0.5 : 0.13)*(v > 0.05 ? 1 : 0)), c: v > 0.8 ? c.h + gs()*(10/Math.max(3, v))*D : null, e: p.e + ge + gs()*0.2, n: p.n + gn + gs()*0.2}; }; };
   // what the ground really is at a spot: road, sidewalk or grass (dirt beside the pavement counts as grass)
   if (!T.ground) T.ground = (s, x) => { const a = Math.abs(x), J = T.J; if (a <= 8.4 || s >= J.s0 && s <= J.s1 && a <= 90) return 'road'; const curb = s >= T.curb.s0 && !(s > J.s0 - 4 && s < J.s1 + 4); if (curb && a <= 9.16) return 'road'; return curb && a >= 10.6 && a <= 12.4 ? 'sidewalk' : 'grass'; };
   T.wrap = wrap; T.D = D;

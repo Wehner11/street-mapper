@@ -1,6 +1,6 @@
 // The app's own files outside a browser, for the tests: a stand-in for the phone's storage, the map (world.js), the 3D drawing (map3d.js with the real three.js, no graphics).
 //   const {makeIDB, page, map3d} = require('./page.js')
-const fs = require('fs'), path = require('path'), DIR = path.join(__dirname, '..');
+const fs = require('fs'), path = require('path'), DIR = process.env.ROOT || path.join(__dirname, '..');
 
 // A small IndexedDB. Transactions of a database run in the order they were made (writing alone, reading may overlap with reading), every request answers later, a transaction is done
 // when no request is waiting (also when the code that made the requests threw), an abort undoes it. opt: disk (Map name -> Map key -> value), lat(what) -> ms, quota(key, value) -> true: no room, fail(what) -> true: the request fails
@@ -23,7 +23,7 @@ function makeIDB(opt = {}){
 
 // the page with these files loaded; the answer is its `window`
 function page(idb, files = ['store.js', 'intersections.js', 'things.js', 'world.js'], extra = {}){
-  const box = {}, names = {window: box, self: box, indexedDB: idb, IDBKeyRange: Range, performance: {now: () => performance.now()}, setTimeout, clearTimeout, Image: class { set src(v){ setImmediate(() => this.onerror && this.onerror()); } }, document: {createElement: () => ({getContext: () => ({})})}, localStorage: {getItem: () => null, setItem: () => 0}, ...extra};
+  const box = {}, names = {process, window: box, self: box, indexedDB: idb, IDBKeyRange: Range, performance: {now: () => performance.now()}, setTimeout, clearTimeout, Image: class { set src(v){ setImmediate(() => this.onerror && this.onerror()); } }, document: {createElement: () => ({getContext: () => ({})})}, localStorage: {getItem: () => null, setItem: () => 0}, ...extra};
   new Function(...Object.keys(names), files.map(f => fs.readFileSync(path.join(DIR, f), 'utf8')).join('\n'))(...Object.values(names)); return box; }
 
 // The 3D map. frame(ms) draws one picture and says how long it took; bad: drawings with numbers that are none; stats: shapes made and given back
@@ -35,7 +35,7 @@ function map3d(extra = {}){
   THREE.WebGLRenderer = class { constructor(){ this.domElement = {style: {}, addEventListener(){}}; this.info = {render: {calls: 0, triangles: 0}, memory: {geometries: 0, textures: 0}}; } setPixelRatio(){} setClearColor(){} setSize(){} getPixelRatio(){ return 2; }
     render(scene, cam){ scene.traverse(o => { const g = o.geometry; if (!g || seen.has(g)) return; seen.add(g); stats.made++; g.addEventListener('dispose', () => stats.back++); for (const k in g.attributes) if (k !== 'born' && g.attributes[k].array.some(x => !Number.isFinite(x))) note(o.type + '/' + k); if (g.index && g.attributes.position){ const n = g.attributes.position.count; if (g.index.array.some(i => i >= n)) note(o.type + ': index past the end'); } }); if (!Number.isFinite(cam.position.x + cam.position.y + cam.position.z)) note('the camera'); } };
   THREE.OrbitControls = class { constructor(c){ this.object = c; this.target = new THREE.Vector3(); } addEventListener(){} update(){} };
-  let raf = null, t = 1000; const names = {window: box, self: box, World: W, THREE, document, devicePixelRatio: 2, ResizeObserver: class { observe(){} }, requestAnimationFrame: f => { raf = f; }, performance: {now: () => performance.now()}, setTimeout: () => 0};
+  let raf = null, t = 1000; const names = {process, window: box, self: box, World: W, FIELDS: require('../fields.js'), THREE, document, devicePixelRatio: 2, ResizeObserver: class { observe(){} }, requestAnimationFrame: f => { raf = f; }, performance: {now: () => performance.now()}, setTimeout: () => 0};
   new Function(...Object.keys(names), fs.readFileSync(path.join(DIR, 'map3d.js'), 'utf8'))(...Object.values(names)); const M = box.Map3D; M.init({clientWidth: 393, clientHeight: 760, appendChild(){}}); M.visible = true; M.setMode('car'); M.setExag(2);
   return {W, M, THREE, bad, stats, box, frame(dt = 16){ t += dt; const f = raf, t0 = performance.now(); f(t); return performance.now() - t0; }}; }
 

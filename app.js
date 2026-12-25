@@ -243,7 +243,8 @@ function stopAll(){
   if (S.source==='video') video.pause();
   if (S.watch!=null) navigator.geolocation.clearWatch(S.watch); S.watch=null;
   try{ S.wake?.release(); }catch(e){} S.wake=null; $('torch').hidden = true;
-  if (S.curbs) try { Post.late(S.curbs.give(true)); } catch(e){ console.warn('last curbs', e); } S.curbs = null;   /* (whatever goes wrong here, the map is saved) */
+  for (const f of [() => { if (S.ground){ S.ground.later(S.curbs && roadThen, true); W.walkSeen = W.walkSeen.concat(S.ground.walks()); } }, () => { if (S.feet) S.feet.later(S.curbs && roadThen, true); }, () => { if (S.curbs) Post.late(S.curbs.give(true)); }]) try { f(); } catch(e){ console.warn('last looks', e); }   // (whatever goes wrong here, the map is saved)
+  S.ground = S.feet = S.curbs = null;
   saveDash(); if (set.mode==='walk') walkRefresh(true); const saved = W.save(); if (set.mode==='car') Post.end(); $('goTxt').textContent='Start'; $('go').classList.remove('on');
   $('intro').hidden = false; showTab(true); status(); return saved;   // the result is the map: go straight to it
 }
@@ -253,7 +254,7 @@ $('go').onclick = async () => {
   if (ok) begin();
 };
 function begin(){
-  S.running=true; S.shown = S.limit = null; $('seen').replaceChildren(); S.dTiltT = null; S.groundAt = V.whole = null; S.segN = 0; Engine.setRunning(true); S.gapMax = 0; S.speedT = performance.now(); W.walking = set.mode==='walk'; S.iter=0; S.sizeSet = false; S.level = S.mnt = S.curbs = null; S.aimed = false; S.aimY = null; S.aim0 = null; Post.early = false; S.leanS = null; S.levelT = null; S.road = null; S.roadT = null; S.roadE = null; S.roadNew = false; S.vpH = []; S.vpUs = []; S.vpOut = []; S.egoVs = []; S.egoVT = 0; S.vpYaw = null; V.vpU = null; S.calHs = []; S.calH = null; S.calT = null; S.vpPitch = null; $('intro').hidden=true; V.resetLanes(); V.resetGlare(); S.dashA = 0; V.dashV = 0; V.dashProf = null; S.dashP = null; S.dashG = null;
+  S.running=true; S.shown = S.limit = null; $('seen').replaceChildren(); S.dTiltT = null; S.ground = S.feet = V.whole = null; S.segN = 0; Engine.setRunning(true); S.gapMax = 0; S.speedT = performance.now(); W.walking = set.mode==='walk'; S.iter=0; S.sizeSet = false; S.level = S.mnt = S.curbs = S.plane = S.know = null; S.aimed = false; S.aimY = null; S.aim0 = null; Post.early = false; S.leanS = null; S.levelT = null; S.road = null; S.roadT = null; S.roadE = null; S.roadNew = false; S.vpH = []; S.vpUs = []; S.vpOut = []; S.egoVs = []; S.egoVT = 0; S.vpYaw = null; V.vpU = null; S.calHs = []; S.calH = null; S.calT = null; S.vpPitch = null; $('intro').hidden=true; V.resetLanes(); V.resetGlare(); S.dashA = 0; V.dashV = 0; V.dashProf = null; S.dashP = null; S.dashG = null;
   SHOT.bad = 0; SHOT.d.length = 0; S.mountH = set.mode==='car' && S.source==='live' ? loadMount() : null; if (S.mountH) S.calH = S.mountH;
   V.resetLaneAI?.(); $('goTxt').textContent='Stop'; $('go').classList.add('on'); showTab(false); status();
   Post.turned = NAV.turned; Post.begin(S.source, S.source==='video' ? S.start : {e:S.pos.e, n:S.pos.n}, S.source==='video' ? 0 : travelHeading(), yaw());
@@ -314,8 +315,9 @@ function seekTo(t){ return new Promise(r => { const done = () => { video.removeE
 const DASHN = 64;
 function loadDash(){ try { const a = JSON.parse(localStorage.getItem('sm-dash-'+set.mode)||'null'); if (Array.isArray(a) && a.length===DASHN) return Float32Array.from(a); } catch(e){} return new Float32Array(DASHN); }
 // The camera's height as the dashes on the road told it (road.js), for the start of the next drive. Changed by hand in Settings: forgotten.
-function loadMount(){ S.aim0 = null; try { const a = localStorage.getItem('sm-aim'); if (a != null && Math.abs(+a) < 0.35) S.aim0 = +a; NAV.lag = Math.max(0, Math.min(250, +localStorage.getItem('sm-lag') || 0)); const m = JSON.parse(localStorage.getItem('sm-mount')||'null'); return m && m.set === set.hs.car && m.h > 0.6 && m.h < 3.5 ? m.h : null; } catch(e){ return null; } }
-function saveMount(){ if (S.source==='live' && NAV.lagSure()) try { localStorage.setItem('sm-lag', NAV.lag.toFixed(0)); } catch(e){} if (set.mode==='car' && S.source==='live' && S.aimed && !askew(0.035)) try { localStorage.setItem('sm-aim', rawAim().toFixed(4)); } catch(e){} const H = set.mode==='car' && S.source==='live' && S.road ? S.road.height() : null; if (H && H.k >= 20 && H.sd < H.h*0.01 && H.h > 0.6 && H.h < 3.5) try { localStorage.setItem('sm-mount', JSON.stringify({h: +H.h.toFixed(3), set: set.hs.car})); } catch(e){} }
+function loadMount(){ S.aim0 = null; try { const a = localStorage.getItem('sm-aim'); if (a != null && Math.abs(+a) < 0.35){ S.aim0 = +a; NAV.aim = -S.aim0; } NAV.lag = Math.max(0, Math.min(250, +localStorage.getItem('sm-lag') || 0)); { const l = +localStorage.getItem('sm-late'); NAV.lateSure = l > 0 && l < 1.6; NAV.late = NAV.lateSure ? l : 0.5; } const m = JSON.parse(localStorage.getItem('sm-mount')||'null'), k = m && m.set === set.hs.car && m.h > 0.6 && m.h < 3.5; if (k && [m.p, m.r, m.y].every(v => typeof v === 'number' && Math.abs(v) < 0.4)) S.know = {h: m.h, pitch: m.p, roll: m.r, yaw: m.y}; return k ? m.h : null; } catch(e){ return null; } }
+function saveMount(){ if (S.source==='live') try { if (NAV.lagSure()) localStorage.setItem('sm-lag', NAV.lag.toFixed(0)); if (NAV.lateSure) localStorage.setItem('sm-late', Math.max(0.01, NAV.late).toFixed(2)); } catch(e){} if (set.mode==='car' && S.source==='live' && S.aimed && !askew(0.035)) try { localStorage.setItem('sm-aim', rawAim().toFixed(4)); } catch(e){} const G = set.mode==='car' && S.source==='live' ? mountNow() : null, H = !G && set.mode==='car' && S.source==='live' && S.road ? S.road.height() : null, keep = m => { if (m.h > 0.6 && m.h < 3.5) try { localStorage.setItem('sm-mount', JSON.stringify({...m, set: set.hs.car})); } catch(e){} };
+  if (G){ if (G.n >= 30) keep({h: +G.h.toFixed(3), p: +G.pitch.toFixed(4), r: +G.roll.toFixed(4), y: +G.yaw.toFixed(4)}); } else if (H && H.k >= 20 && H.sd < H.h*0.01) keep({h: +H.h.toFixed(3)}); }
 function saveDash(){ saveMount();  if (set.mode==='walk' || !S.dashP) return; try { localStorage.setItem('sm-dash-'+set.mode, JSON.stringify(Array.from(S.dashP, v=>+v.toFixed(3)))); } catch(e){} }
 function findDash(r, cam){
   if (set.mode==='walk'){ V.dashV = 0; V.dashProf = null; return; }
@@ -420,17 +422,21 @@ function lensNote(lanes, cam, tNow){
 // The road itself also goes up and down: how far the lines were off the last few looks (dTilt) holds for the other AIs' pictures too.
 function poseNow(t = performance.now()){ const p = rawPose(t); if (set.mode!=='car' || !S.road) return p; const q = S.road.better(p); if (!S.road.painted()) return {...p, h: q.h};   // (without a line it is sure of, the tracker knows nothing about tilt and aim)
   return S.dTiltT != null && Math.abs((S.source==='live' ? t : video.currentTime*1000) - S.dTiltT) < 700 ? {...q, pitch: q.pitch + S.dTilt} : q; }
+// How the phone sits over the road, measured from the road's own surface as it passes under the camera (plane.js, with the gyroscope and the speed). Known a few seconds after the car starts to move; from then on it counts,
+// for every AI and for the tracker. heldNow: at time t, with the car's bumps and dips; mountNow: how the holder keeps it. null while it is not known (no motion sensors, a video, on foot).
+const heldNow = t => S.plane && set.mode==='car' && S.source==='live' ? S.plane.pose(t, NAV.tilt(t), NAV.nod(t)) : null, mountNow = () => S.plane ? S.plane.mount() : null;
 // The aim (how far the phone points left or right of the way the car goes) takes the first 50 to 100 metres to find. Until then what it was on the last drive is taken (S.aim0: the holder mostly stays where it is), and
 // every look at a sign or a pole keeps the aim it was made with (pose.un), so it can be put right afterwards (W.reaim).
-const rawAim = () => S.road && S.road.painted() && S.road.aim != null ? S.road.aim : S.level && S.level.yaw() != null ? S.level.yaw() : S.aim0 || 0;
-function aimLook(yaw){ if (S.aimed || S.source !== 'live' || set.mode !== 'car') return; const L = S.level, known = L && L.ok() && L.yaw() != null && (L.held ? L.held.sdYaw < 0.006 : L.n >= 12) && !askew(0.035); if (known) S.aimed = true;
+const rawAim = () => mountNow() ? mountNow().yaw : S.road && S.road.painted() && S.road.aim != null ? S.road.aim : S.level && S.level.yaw() != null ? S.level.yaw() : S.aim0 || 0;
+function aimLook(yaw){ if (S.aimed || S.source !== 'live' || set.mode !== 'car') return; const L = S.level, known = !!mountNow() || L && L.ok() && L.yaw() != null && (L.held ? L.held.sdYaw < 0.006 : L.n >= 12) && !askew(0.035); if (known) S.aimed = true;
   if (known || S.aimY == null || Math.abs(yaw - S.aimY) > 0.004){ S.aimY = yaw; W.reaim(yaw, known); } }
 // The tracker begins with the aim of the last drive. If the phone sits differently in its holder now, it can lock onto that wrong aim (at highway speed the lines move a metre sideways from look to look),
 // while the two lines of your lane, which meet at the horizon, soon show the right one: then it starts again with that.
-const askew = d => { const y = S.level && S.level.yaw(); return !!(S.road && S.road.aim != null && S.road.painted() && y != null && Math.abs(S.road.aim - y) > d); };
+const askew = d => { const G = mountNow(), y = G ? G.yaw : S.level && S.level.yaw(); return !!(S.road && S.road.aim != null && S.road.painted() && y != null && Math.abs(S.road.aim - y) > d); };
 const aimedPose = pose => pose.un && S.aimed ? {...pose, yaw: S.aimY, un: false} : pose, unaimed = (look, pose) => { if (look && pose.un) look.y = pose.yaw; return look; };
 function rawPose(t = performance.now()){
   const car = set.mode==='car', T = S.source==='live' && set.mode!=='walk' ? NAV.tilt(t) : null, L = S.level && S.level.ok() ? S.level : null;
+  const H = car && T ? heldNow(t) : null; if (H) return {...H, un: !S.aimed};
   const roll = T && S.leanS && S.leanS.now != null ? S.leanS.now : S.roll;
   // car, once your lane's two lines have been seen: the road's own horizon, carried from look to look by the sensors
   if (car && L){ const p = L.pitch(T ? T.pitch : null), y = L.yaw() ?? S.vpYaw ?? S.aim0 ?? 0; return {h: L.height() || S.calH || set.hs.car, pitch: p, roll, yaw: Math.max(-0.4, Math.min(0.4, y)), un: !S.aimed && S.source==='live'}; }
@@ -507,20 +513,31 @@ function laneHorizon(cam){
 // Every look of the lane model at the two lines of your lane gives one reading of tilt, aim and height (CALIB.pair). On a street without painted lines
 // the curbs and everything else that runs along the road tell how the phone is held (CALIB.mount), once the car has driven what they showed.
 function levelLook(cam){
-  const E = V.egoAI; if (!E || E.t === S.levelT) return !!(S.level && S.level.ok()); const live = S.source==='live', t0 = S.levelT; S.levelT = E.t; if (!S.level){ S.level = CALIB.level(); S.mnt = live ? CALIB.mount() : null; }
-  const T = live ? NAV.tilt(E.t) : null, dt = live && t0 != null ? (E.t - t0)/1000 : 0, m = dt > 0 ? NAV.moved(t0, E.t) : null;
+  const E = V.egoAI; if (!E || E.t === S.levelT) return !!(S.level && S.level.ok() || mountNow()); const live = S.source==='live', t0 = S.levelT; S.levelT = E.t; if (!S.level){ S.level = CALIB.level(); S.mnt = live ? CALIB.mount() : null; }
+  const T = live ? NAV.tilt(E.t) : null, dt = live && t0 != null ? (E.t - t0)/1000 : 0, m = dt > 0 ? NAV.moved(t0, E.t) : null, ds = dt > 0 && dt < 4 ? NAV.speed((t0 + E.t)/2)*dt : 0;
+  if (T && NAV.gyro(E.t) && typeof PLANE !== 'undefined' && E.px && E.maps.length >= 7*12800){ if (!S.plane) S.plane = PLANE.make({slices: true, h: S.mountH || set.hs.car, know: S.know}); S.plane.look(E.t, ds, m, T.pitch, T.roll, E, cam, NAV.nod(E.t)); }
   E.pair = CALIB.see(S.level, S.mnt, E.maps, E.crop, cam, T && S.leanS && S.leanS.now != null ? S.leanS.now : S.roll, cam.k1 ? (u, v) => V.undist(u, v, cam) : null, {t: live ? E.t : (E.vt||0)*1000, tilt: T ? T.pitch : null, nod: T ? NAV.nod(E.t) : 0,
-    ds: dt > 0 && dt < 4 ? NAV.speed((t0 + E.t)/2)*dt : 0, dth: m ? m[0] : 0, straight: live ? Math.abs(NAV.rate()) < 0.02 && (S.speed||0) > 3 : undefined});
-  if (!S.level.ok()) return false;
+    ds, dth: m ? m[0] : 0, straight: live ? Math.abs(NAV.rate()) < 0.02 && (S.speed||0) > 3 : undefined});
+  if (!S.level.ok() && !mountNow()) return false;
   const p = poseNow(), hz = CALIB.toPicture(p.pitch, p.yaw, p.roll, cam); aimLook(p.yaw); V.vpU = hz.u; S.vpPitch = p.pitch; S.vpYaw = p.yaw; S.calH = p.h; if (!S.tiltOk) S.pitch = p.pitch;
   S.vpH = S.vpH || []; S.vpH.push(hz.v); if (S.vpH.length > 60) S.vpH.shift(); while (S.vpH.length < 8) S.vpH.push(hz.v); return true;
 }
 // The road's edges, judged once the car has passed them (curbs.js). Only with the motion sensors: they know the way that was driven. ds, dth: way and turn since the look before
 function curbLook(E, cam, ds, dth){
   const T = S.source==='live' && typeof CURBS !== 'undefined' ? NAV.tilt(E.t) : null, R = S.road, L = S.level; if (!S.curbs){ if (!T || !NAV.gyro(E.t) || E.maps.length < 7*12800) return; S.curbs = CURBS.make(); Post.early = true; }
-  const h = R && R.used ? R.used.h : L && L.height() || S.calH || set.hs.car; S.curbs.guess = () => { const g = S.mnt && S.mnt.get(); return g && {pitch: g.pitch, yaw: (L ? L.yaw() : null) ?? g.yaw, sdYaw: g.sdYaw, h}; };
-  const p = L && L.ok() && !L.guessed ? rawPose(E.t) : null; S.curbs.look(E.t, ds, dth || 0, T ? T.pitch : null, E, cam, S.leanS && S.leanS.now != null ? S.leanS.now : S.roll, p && {pitch: p.pitch, yaw: p.yaw, h}, T ? NAV.nod(E.t) : 0);
+  const h = R && R.used ? R.used.h : L && L.height() || S.calH || set.hs.car; S.curbs.guess = () => { const G = mountNow(), g = S.mnt && S.mnt.get(); return G || g && {pitch: g.pitch, yaw: (L ? L.yaw() : null) ?? g.yaw, sdYaw: g.sdYaw, h}; };
+  const H = heldNow(E.t), p = H || (L && L.ok() && !L.guessed ? rawPose(E.t) : null); S.curbs.look(E.t, ds, dth || 0, T ? T.pitch : null, E, cam, H ? H.roll : S.leanS && S.leanS.now != null ? S.leanS.now : S.roll, H || p && {pitch: p.pitch, yaw: p.yaw, h}, T ? NAV.nod(E.t) : 0); S.curbs.need = () => { const a = S.ground && S.ground.since, b = S.feet && S.feet.since; return a == null ? b : b == null ? a : Math.min(a, b); }; if (S.ground) S.ground.later(roadThen); if (S.feet) S.feet.later(roadThen);
 }
+// What stands on the ground in one picture (feet.js): onto the map when the car has been there and knows how the road went on, without motion sensors at once
+const later = t => set.mode === 'car' && !!(S.curbs || S.source==='live' && typeof CURBS !== 'undefined' && NAV.tilt(t) && NAV.gyro(t)), blind = () => set.mode === 'car' && !(S.level && S.level.ok() || mountNow()), sure = () => !!(S.road && S.road.painted());
+function footSee(q){ const F = S.feet = S.feet || FEET.make(footShow), t = q.base.t || 0; F.add({...q, t, hold: later(t), blind: blind(), sure: sure()}); return null; }
+function footShow(q, h){ const {cam, base} = q, pose = h && q.sure ? GROUND.upright(q.pose, h.rise) : h && h.pose || q.pose, L = []; for (const k of q.items){ let look = footAt(k, base, pose, cam, !!h); if (look && h) look = FEET.level(look, h.rise, base.hd); if (look && (set.mode !== 'car' || FEET.stands(look, base.hd))) L.push({o: k.o, look, px: k.px, ev: k.ev, hd: k.hd}); }
+  if (q.walls && q.walls.length){ const P = aimedPose(pose), A = [], reach = h && q.reach > 25 ? 55 : q.reach; for (const [u, v, f, top] of q.walls){ let l = FEET.look({u, v, top, w: 10, q: 0, sa: 1}, base, P, cam, V, THINGS, !!h); if (l && h) l = FEET.level(l, h.rise, base.hd); if (l && l.far <= reach && (set.mode !== 'car' || l.far*Math.cos(l.az - base.hd) >= 4)) A.push([base.e + l.far*Math.sin(l.az), base.n + l.far*Math.cos(l.az), l.far, f, l.tt == null ? null : l.ch + l.tt*l.far]); }
+    for (const [e, n, far, f, high] of FEET.trace(A)) W.voteBarrier(e, n, q.wallW*q.came/10*Math.min(1, (25/far)**2), f, high); }
+  W.sightAll(L, q.shot, {e: base.e, n: base.n, ch: pose.h}, q.seen && ((ob, p) => q.seen(ob, p, pose, h && h.rise)), true); }
+// What is known by now about a moment t some way back: how the road went on up or down from there, and how the phone was held (ground.js, curbs.js)
+function roadThen(t){ const h = S.curbs ? S.curbs.hill(t) : null, G = mountNow(), g = S.mnt && S.mnt.get(), L = S.level; if (!h) return h; if (G){ h.pose = {pitch: G.pitch + h.tilt, yaw: G.yaw, roll: G.roll, h: S.road && S.road.used ? S.road.used.h : G.h}; return h; } if (!g && !(L && L.ok())) return null;
+  h.pose = {pitch: g ? g.pitch + h.tilt : L.d + h.th, yaw: (L ? L.yaw() : null) ?? (g ? g.yaw : S.aim0 || 0), roll: S.leanS && S.leanS.now != null ? S.leanS.now : S.roll, h: S.road && S.road.used ? S.road.used.h : L && L.height() || S.calH || set.hs.car}; return h; }
 // Car: the whole road at once (road.js). Every look of the lane model moves the road under the car and refines it; from
 // look to look the lines are carried on by speed and gyroscope, so they lie still on the road in every camera picture.
 // Returns the lines as they are at this moment, or null while the road is not known yet (no lines seen, model not loaded).
@@ -530,8 +547,8 @@ function roadStep(cam, now){
   if (E.t !== S.roadE){ S.roadE = E.t; const ok = levelLook(cam), dt = S.roadT == null ? 0 : (t - S.roadT)/1000; let ds = 0, m = null;
     if (dt < -1 || dt > 4) R.reset(); else if (dt > 0){ m = live ? NAV.moved(S.roadT, t) : null; ds = (live ? NAV.speed((t + S.roadT)/2) : vidSpeed())*dt; R.move(ds, m ? m[0] : null, dt); }
     if (!(dt < 0 && dt >= -1)) S.roadT = t; if (!ok){ curbLook(E, cam, ds, m && m[0]); return null; } const t0 = performance.now(); const sg = V.vehFlood ? null : S.seg, hide = sg ? (u, v) => { const c = u < 0 || v < 0 || u >= cam.vw || v >= cam.vh ? null : V.CLASSES[sg.lab[V.cell(sg, cam, u, v)]]; return !!c && c.kind==='veh'; } : null;
-    if (live && !S.aimed && askew(0.06)) R.restart(S.level.yaw());
-    const q = R.look(E, cam, rawPose(E.t), {t: E.t, hide, pitchSd: S.level.guessed || !live || !NAV.tilt(E.t) ? 0.005 : undefined, flat: !live || !NAV.tilt(E.t), aimSd: S.level.aimSd}); curbLook(E, cam, ds, m && m[0]); S.roadHit = !!q; if (q){ if (live) NAV.learnLag(E.t, q.pitch); S.dTilt = S.dTiltT == null || Math.abs(t - S.dTiltT) > 1500 ? q.pitch*0.35 : S.dTilt + (q.pitch - S.dTilt)*0.35; S.dTiltT = t; } S.roadMs = (S.roadMs||0)*0.9 + (performance.now() - t0)*0.1; S.roadNew = true; Post.camH = R.used ? R.used.h : null; }
+    if (live && !S.aimed && askew(0.06)) R.restart((mountNow() || {yaw: S.level.yaw()}).yaw);
+    const H = live ? heldNow(E.t) : null, q = R.look(E, cam, H || rawPose(E.t), {t: E.t, hide, pitchSd: !H && (S.level.guessed || !live || !NAV.tilt(E.t)) ? 0.005 : undefined, flat: !live || !NAV.tilt(E.t), aimSd: H ? Math.max(0.0015, H.sdYaw) : S.level.aimSd}); curbLook(E, cam, ds, m && m[0]); S.roadHit = !!q; if (live && S.aimed) NAV.aim = -rawAim(); if (q){ if (live) NAV.learnLag(E.t, q.pitch); S.dTilt = S.dTiltT == null || Math.abs(t - S.dTiltT) > 1500 ? q.pitch*0.35 : S.dTilt + (q.pitch - S.dTilt)*0.35; S.dTiltT = t; } S.roadMs = (S.roadMs||0)*0.9 + (performance.now() - t0)*0.1; S.roadNew = true; Post.camH = R.used ? R.used.h : null; }
   if (S.roadT == null || !R.lines.some(L => L.ok)) return null;
   const nowT = live ? now : video.currentTime*1000, d = Math.max(-1, Math.min(2, (nowT - S.roadT)/1000)), m = live && d ? NAV.moved(S.roadT, nowT) : null;
   return R.lanes((live ? NAV.speed(now) : vidSpeed())*d, m ? m[0] : d ? 0 : null);
@@ -615,7 +632,7 @@ function toWorld(gp, base){ const s=Math.sin(base.hd), c=Math.cos(base.hd); retu
 // place in the world, boxNow() looks at that place from where the car is at this moment (null once it is passed).
 // one look at a sign or signal, for things.js: from where, in which direction, how big
 // a look at something that stands on the ground: its foot at (u, v), its width there, its top (null: out of the picture), q: how coarse the picture is
-const footAt = (u, v, wpx, topV, q, sa, base, pose, cam) => { pose = aimedPose(pose); const g = V.atDistance(u, v, 1, cam, pose), te = g.up - pose.h; if (te > -0.02) return null; return unaimed(THINGS.foot({e: base.e, n: base.n, ch: pose.h, az: base.hd + Math.atan2(g.right, g.fwd), te, aw: wpx/cam.f, px: wpx, q, sa, tt: topV != null ? V.atDistance(u, topV, 1, cam, pose).up - pose.h : null, far: -pose.h/te}), pose); };
+const footAt = (k, base, pose, cam, high) => { pose = aimedPose(pose); return unaimed(FEET.look(k, base, pose, cam, V, THINGS, high), pose); };
 const lookAt = (x, y, w, h, o, base, pose, cam) => { pose = aimedPose(pose); const cx = x + w/2, cy = y + h/2, g = V.atDistance(cx, cy, 1, cam, pose), px = o === 'tlight' ? Math.max(w, h) : w; return unaimed(THINGS.look({e: base.e, n: base.n, ch: pose.h, az: base.hd + Math.atan2(g.right, g.fwd), te: g.up - pose.h, aw: px/cam.f*Math.cos(Math.atan((cx - cam.vw/2)/cam.f)), px}), pose); };
 const anchor = (gp, base, cam, w, h) => gp.up == null ? null : {...toWorld(gp, base), up: gp.up, w: w*gp.dist/cam.f, h: h*gp.dist/cam.f};
 function boxNow(at, base, cam, pose){
@@ -884,22 +901,6 @@ function vidSpeed(){
   const since = S.vStopT != null ? video.currentTime - S.vStopT : 99;
   return VCRUISE()*Math.max(0.15, Math.min(1, since/4));
 }
-// The ground ahead, square by square: where does each half-metre square of ground stand in the picture, and what does the scene AI say there? Its scores are read between
-// the cells, and every kind gets its share of the vote. (Taking the picture's points to the map instead leaves the far ground full of holes, and an upright phone sees
-// sidewalks and grass only from 25 m on.) Road is looked up at the road's height; grass and sidewalk stand a curb higher: taken as level they would land a tenth too far out.
-// In the dark the AI finds the road itself well, but calls any pale shoulder or barrier a sidewalk (24 night photos from comma10k): then, and at freeway speed, what is not
-// road is only the verge.
-const CURB_UP = 0.14, gP = [0, 0, 0, 0], gQ = [0, 0, 0, 0], gA = [0, 0], gB = [0, 0];
-function groundAhead(r, cam, pose, base, wN, near, far){
-  const F = r.soft, C = W.CELL, sh = Math.sin(base.hd), ch = Math.cos(base.hd), half = 0.5*cam.vw/cam.f, was = S.groundAt, came = was ? Math.min(6, Math.hypot(base.e - was[0], base.n - was[1])) : 2; if (!F || came < 0.3) return; S.groundAt = [base.e, base.n]; S.groundN = (S.groundN||0) + 1;
-  const low = V.projector(cam, pose), high = V.projector(cam, pose, CURB_UP), f4 = F.f, W4 = F.W*4, kx = F.W/cam.vw, ky = F.H/(F.bot - F.top), xm = F.W - 1.001, ym = F.H - 1.001, verge = r.night || (S.speed||0) > 22, whole = r.y0 == null && set.mode === 'car' ? 0.5 : 1;
-  const read = (q, P) => { const x = Math.max(0, Math.min(xm, q[0]*kx - 0.5)), y = Math.max(0, Math.min(ym, (q[1] - F.top)*ky - 0.5)), i = x|0, j = y|0, a = x - i, b = y - j, k = j*W4 + i*4; let s = 0; for (let c=0;c<4;c++) s += P[c] = Math.exp(((1-b)*((1-a)*f4[k+c] + a*f4[k+4+c]) + b*((1-a)*f4[k+W4+c] + a*f4[k+W4+4+c]) - 255)/20); for (let c=0;c<4;c++) P[c] /= s; };
-  const out = q => q[0] < 0 || q[0] >= cam.vw || q[1] < F.top || q[1] >= F.bot, x1 = far*(half + 0.12), at = [[near, -3], [near, 3], [far, -x1], [far, x1]].map(([f, x]) => [base.e + sh*f + ch*x, base.n + ch*f - sh*x]), lim = q => [Math.floor(Math.min(...at.map(p => p[q]))/C), Math.floor(Math.max(...at.map(p => p[q]))/C)], [i0, i1] = lim(0), [j0, j1] = lim(1);
-  for (let i=i0;i<=i1;i++) for (let j=j0;j<=j1;j++){ const de = (i + 0.5)*C - base.e, dn = (j + 0.5)*C - base.n, f = de*sh + dn*ch; if (f < near || f > far) continue; const x = de*ch - dn*sh; if (Math.abs(x) > f*(half + 0.12) + 1) continue;
-    const d2 = f*f + x*x; if (d2 > 625 && (i + j + S.groundN) & 1) continue;   // far off every second square will do, the others next time
-    if (!low(f, x, gA) || out(gA) || !high(f, x, gB) || out(gB) || V.inGlare(gA[0], gA[1], cam)) continue; read(gA, gP); if (gP[3] > 0.6) continue; read(gB, gQ); if (gQ[3] > 0.6) continue;
-    if (verge){ gQ[2] += gQ[1]; gQ[1] = 0; } const t = gP[0] + gQ[1] + gQ[2]; if (t < 0.05) continue; const w = wN*whole*came*(d2 > 625 ? 4 : 2)/(1 + d2/225)/t, e = base.e + de, n = base.n + dn;
-    if (gP[0] > 0.03*t) W.voteGround(e, n, 'road', w*gP[0]); if (gQ[1] > 0.03*t) W.voteGround(e, n, 'sidewalk', w*gQ[1]); if (gQ[2] > 0.03*t) W.voteGround(e, n, 'grass', w*gQ[2]); } }
 // Scene mask -> ground votes, object sightings and point-cloud points.
 function integrate(pic, r, cam, pose, base, canMap){
   const {lab, W:MW, H:MH} = r, sx = cam.vw/MW, sy = cam.vh/MH, marks = [], pts = [], feet = [], cell = 0.6*Math.max(sx, sy)/cam.f;
@@ -907,7 +908,8 @@ function integrate(pic, r, cam, pose, base, canMap){
   // sidewalks are worth reaching for far out (across a wide road, down a side street): in daylight only the
   // sidewalk class is taken past the normal ground range, at the low weight distance already gives it
   const maxS = night ? maxG : ({car: 40, side: 30, walk: 25})[set.mode] || maxG;
-  if (canMap && set.mode !== 'walk') groundAhead(r, cam, pose, base, wN, set.mode === 'car' ? 4 : 2, set.mode === 'car' ? (night ? 30 : 60) : night ? 15 : 30);
+  // the ground ahead (ground.js). At freeway speed and in the dark, what is not road is only the verge: the AI calls any pale shoulder or barrier a sidewalk then (24 night photos from comma10k)
+  if (canMap && set.mode !== 'walk' && r.soft){ const G = S.ground = S.ground || GROUND.make({cell: W.CELL, vote: W.voteGround}), car = set.mode === 'car'; G.look(r.soft, {cam, pose, base, near: car ? 4 : 2, far: car ? (night ? 30 : 60) : night ? 15 : 30, w: wN*(r.y0 == null && car ? 0.5 : 1), verge: night || (S.speed||0) > 22, glare: (u, v) => V.inGlare(u, v, cam), t: r.t, hold: later(r.t), blind: blind(), sure: sure()}); }
   else if (canMap){
     for (let y=1; y<MH; y+=2) for (let x=(y>>1)&1; x<MW; x+=2){
       const c = V.CLASSES[lab[y*MW+x]]; if (!c || c.kind!=='ground') continue;
@@ -923,12 +925,7 @@ function integrate(pic, r, cam, pose, base, canMap){
   }
   // walls / fences / barriers: where each one meets the ground (the lowest wall pixel with ground right under it)
   // is a well-placed point; these build the barrier grid that dividers are traced from after the drive
-  if (canMap) for (let x=1; x<MW; x+=2){
-    for (let y=r.y1 ? r.y1 - 2 : MH-2; y>Math.max(MH*0.35, r.y0||0); y--){ const k = lab[y*MW+x]; if (k !== 3 && k !== 4) continue;
-      const below = V.CLASSES[lab[(y+1)*MW+x]]; if (!below || below.kind !== 'ground') break;
-      if (V.inGlare((x+0.5)*sx, (y+1)*sy, cam)) break;
-      const gp = V.toGround((x+0.5)*sx, (y+1)*sy, cam, pose, maxG); if (!gp || (set.mode==='car' && gp.fwd < 4)) break;
-      const w = toWorld(gp, base); W.voteBarrier(w.e, w.n, wN/(1+gp.dist/8)); break; } }
+  const walls = canMap ? FEET.walls(r, cam, V, (u, v) => V.inGlare(u, v, cam)) : [];   // (onto the map with the poles and boxes, when the slope is known: footShow)
   if (!S.signHeat) S.signHeat = new Float32Array(16*9);
   if ((S.speed||0) > 2 || S.source==='video') for (let i=0;i<S.signHeat.length;i++) S.signHeat[i] *= 0.93;
   for (const b of V.blobs(lab, MW, MH)){
@@ -976,7 +973,8 @@ function integrate(pic, r, cam, pose, base, canMap){
       extra = {r: Math.max(2, d*0.12), info: tl};
     } else {
       if (b.touchesBottom) continue;
-      gp = V.toGround(u, v, cam, pose, b.o==='pole' || b.o==='tree' ? Math.max(60, mode().maxO) : mode().maxO); if (!gp) continue;   // (beside the road a pole leaves an upright picture some 25 m ahead)
+      gp = V.toGround(u, v, cam, pose, b.o==='pole' || b.o==='tree' ? Math.max(60, mode().maxO) : mode().maxO);   // (beside the road a pole leaves an upright picture some 25 m ahead)
+      if (!gp){ if (canMap && !night && /^(pole|box|light|tree|shrub)$/.test(b.o) && later(r.t || 0)){ const it = FEET.item(b, sx, sy, cam, wN < 1 ? 0.7 : 1, r, V); if (it) feet.push(it); } continue; }   // (at the horizon or above it: where the road climbs, it can still stand near)
       if (set.mode==='car'){
         if (gp.fwd < 4) continue;                                   // hood / dashboard
         if (Math.abs(gp.right) < 1.3 && gp.fwd < 12) continue;      // nothing but cars stands in your own lane just ahead
@@ -1007,8 +1005,7 @@ function integrate(pic, r, cam, pose, base, canMap){
       // the trained sign finder is far better at signs and signals: once it runs, the scene AI's coarse patches are not needed
       const wp = toWorld(gp, base), thing = /sign|tlight/.test(b.o); let ob = null;
       if (/^(pole|box|light|tree|shrub)$/.test(b.o)){                // placed by several looks together, below
-        const tree = /tree|shrub/.test(b.o), foot = (b.br - b.bl + 1)*sx, tall = (b.y1 - b.y0 + 1)*sy; if (tree ? b.touchesSide || wpx > cam.vw*0.4 : tall < 3*sy || tall < foot*0.9) continue;
-        const look = footAt(u, v, tree ? wpx : foot, b.touchesTop ? null : b.y0*sy, tree ? Math.max(cell, 0.12*wpx/cam.f) : cell, tree ? 0.6 : 0.8, base, pose, cam); if (look) feet.push({o: tree ? 'tree' : 'pole', look, px: wpx, ev: wN < 1 ? 0.7 : 1}); }
+        const it = FEET.item(b, sx, sy, cam, wN < 1 ? 0.7 : 1, r, V); if (!it) continue; feet.push(it); }
       else if (!thing){ if (set.mode !== 'car' || b.o !== 'fence') ob = W.sight(b.o, wp.e, wp.n, w, h, false, hd, wN*fast, img, wpx, extra); }   // (from a car, walls and fences are traced as lines after the drive)
       else if (!V.slOk){ const look = lookAt(b.x0*sx, b.y0*sy, wpx, (b.y1-b.y0+1)*sy, b.o, base, pose, cam); look.sa = 0.5; ob = W.sightAll([{o: b.o, look, hd, px: wpx, cat: signBox && signBox.cat, label: extra && extra.label, info: extra && extra.info, snap: img ? () => img : null}], 'm' + r.t + ':' + b.x0 + ',' + b.y0, {e: base.e, n: base.n, ch: pose.h})[0]; }
       if (ob && signBox) SR.offer(ob, pic, signBox.x, signBox.y, signBox.w, signBox.h, signRead);
@@ -1026,10 +1023,7 @@ function integrate(pic, r, cam, pose, base, canMap){
     if (V.slOk && /sign|tlight/.test(b.o)) continue;                 // the sign finder boxes those itself
     marks.push({u, v: b.o==='sign' ? (b.y1+1)*sy : v, x0:b.x0*sx, y0:b.y0*sy, x1:(b.x1+1)*sx, y1:(b.y1+1)*sy, text:`${label} · ${gp.dist.toFixed(1)} m`, o:b.o, at: anchor(gp, base, cam, wpx, (b.y1-b.y0+1)*sy)});
   }
-  if (canMap){   // what this picture should have shown: near enough, in the rows looked at, nothing in front of it, and no pole (or tree) where it stands
-    const y0 = r.y0 || 0, y1 = r.y1 || MH, seen = (ob, p) => { const tree = /tree|shrub/.test(ob.o); if (p.d < 6 || p.d > (night ? 14 : 38)) return 0; const a = p.az - base.hd, f = Math.cos(a)*p.d, s = Math.sin(a)*p.d, q = V.project(f, s, cam, pose, 0), t = V.project(f, s, cam, pose, Math.min(2.2, (ob.h||3)*0.8)); if (!q || !t || q.u < cam.vw*0.06 || q.u > cam.vw*0.94) return 0;
-      const xa = Math.floor(q.u/sx), ya = Math.floor(t.v/sy), yb = Math.floor(q.v/sy); if (ya < y0 + 1 || yb >= y1 - 1 || yb - ya < 3) return 0; let n = 0, veh = 0, same = 0; for (let y=ya;y<=yb;y++) for (let x=Math.max(0, xa-2);x<=Math.min(MW-1, xa+2);x++){ const c = V.CLASSES[lab[y*MW+x]]; n++; if (!c || c.kind === 'veh') veh++; else if (tree ? c.o === 'tree' : /pole|tlight|sign/.test(c.o||'')) same++; } return same || veh > n*0.2 ? 0 : p.d > (night ? 10 : 24) ? 0.5 : 1; };
-    W.sightAll(feet, 'g' + Math.round(r.t || 0), {e: base.e, n: base.n, ch: pose.h}, seen, true); }
+  if (canMap) footSee({items: feet, walls, wallW: wN, reach: maxG, shot: 'g' + Math.round(r.t || 0), cam, pose, base, seen: FEET.missing(r, cam, base, night, V)});   // seen: what this picture should have shown
   if (pts.length) M3.addPoints(pts);
   return marks;
 }
@@ -1113,7 +1107,7 @@ function integrateDet(pic, dets, cam, pose, base, canMap){
       const tl = spec.o==='tlight' ? V.lightInfo(pic, x, y, w, h, gp) : null;
       if (tl && (V.slOk || !V.night.on && !tl.housing)) continue;
       const ob = /stop|tlight/.test(spec.o) ? W.sightAll([{o: spec.o, look: lookAt(x, y, w, h, spec.o, base, pose, cam), hd: base.hd + Math.PI, px: w, cat: spec.o === 'stop' ? 'regulatory' : null, label: spec.o === 'stop' ? 'Stop' : null, info: tl, snap: img ? () => img : null}], 'd' + (base.t || 0) + ':' + Math.round(x), {e: base.e, n: base.n, ch: pose.h})[0]
-        : spec.ground ? ((look = footAt(x + w/2, y + h, w, y, 1.5/cam.f, 0.3, base, pose, cam)) => look && W.sightAll([{o: spec.o, look, hd: base.hd + Math.PI, px: w}], 'd' + (base.t || 0) + ':' + Math.round(x), {e: base.e, n: base.n, ch: pose.h}, null, true)[0])()
+        : spec.ground ? footSee({items: [{o: spec.o, u: x + w/2, v: y + h, w, top: y, q: 1.5/cam.f, sa: 0.3, px: w, hd: base.hd + Math.PI}], shot: 'd' + (base.t || 0) + ':' + Math.round(x), cam, pose, base})
         : W.sight(spec.o, wp.e, wp.n, 0, 0, false, base.hd+Math.PI, V.night.on?0.6:1, img, w, {});
       if (ob && spec.o==='stop') SR.offer(ob, pic, x, y, w, h, signRead);
       if (tl){ const o2 = out[out.length-1]; o2.text = 'Traffic light · ' + [tl.lit, tl.heads>1 ? tl.heads+' lamps '+tl.orient : null, tl.mount].filter(Boolean).join(' · ') + ` · ${gp.dist.toFixed(0)} m`; o2.lit = tl.lit; }
@@ -1131,7 +1125,7 @@ const COL = {tree:'#28e678', shrub:'#1e8c46', box:'#c0c8c4', house:'#78aaff', po
 let dpr = 1;
 const lastCv = document.createElement('canvas'), lastG = lastCv.getContext('2d'); lastCv.width = 1;
 function draw(t){
-  requestAnimationFrame(draw);
+  requestAnimationFrame(draw); if (S.plane && S.running) S.plane.work(4);   // (measuring how the phone sits over the road: a few milliseconds of every frame)
   // how smooth is the screen? (goes into the drive export)
   if (S.drawT){ const gap = t - S.drawT; if (gap < 2000){ S.fps = S.fps ? 1/(0.95/S.fps + 0.05*Math.max(1, gap)/1000) : 1000/Math.max(1, gap); S.gapMax = Math.max((S.gapMax||0)*0.998, gap); } } S.drawT = t;
   if ($('camSec').hidden) return;
@@ -1181,7 +1175,7 @@ function draw(t){
   if (dashPath && set.debugOv){ g.fillStyle='rgba(8,12,16,.55)'; g.fill(dashPath);
     g.strokeStyle='rgba(255,180,74,.9)'; g.lineWidth=2*dpr; g.setLineDash([10*dpr,6*dpr]); g.stroke(dashPath); g.setLineDash([]);
     const mid = V.dashAt(cam.vw*0.15, cam); if (mid < cam.vh-10) label('Dashboard · ignored', X(cam.vw*0.05), Y(mid)+18*dpr, 'rgba(5,13,9,.8)', '#ffb44a'); }
-  const here = S.source==='live' && S.running && S.fix ? baseNow() : null;
+  const here = S.source==='live' && S.running && S.fix ? baseNow() : null; tags = [];
   for (const m of S.marks){
     if (!set.debugOv && !/sign|stop|tlight/.test(m.o)) continue;   // clean feed: only signs and signals
     const c = COL[m.o]||'#fff', q = here && m.at ? boxNow(m.at, here, cam, pose) : {x: m.x0, y: m.y0, w: m.x1-m.x0, h: m.y1-m.y0}; if (!q) continue;
@@ -1298,16 +1292,19 @@ function corners(x, y, w, h){
   g.moveTo(x+w, y+h-k); g.lineTo(x+w, y+h); g.lineTo(x+w-k, y+h); g.moveTo(x+k, y+h); g.lineTo(x, y+h); g.lineTo(x, y+h-k);
   g.stroke();
 }
+let tags = [];   // the tags on this picture
 function label(t, x, y, bg, fg){
   if (!set.debugOv) t = t.replace(/ · [\d.]+ m$/, '');
   const w=g.measureText(t).width+10*dpr, h=19*dpr;
   x = Math.max(2, Math.min(cv.width-w-2, x)); y = Math.max(h+2, y);
-  g.fillStyle=bg; g.fillRect(x, y-h+4*dpr, w, h); g.fillStyle=fg; g.fillText(t, x+5*dpr, y);
+  // tags never lie on top of each other: the same word a second time is left out, another one moves up
+  for (let k=0;k<4;k++){ const q = tags.find(q => x < q.x + q.w + 2*dpr && x + w + 2*dpr > q.x && y < q.y + q.h && y + h > q.y); if (!q) break; if (q.t === t || k === 3) return; y = q.y - 2*dpr - h; if (y < h + 2) return; }
+  tags.push({t, x, y, w, h}); g.fillStyle=bg; g.fillRect(x, y-h+4*dpr, w, h); g.fillStyle=fg; g.fillText(t, x+5*dpr, y);
 }
 
 // ---------- mini map (heading-up, 50 m around you) ----------
 const mini = $('mini'), mg = mini.getContext('2d');
-const GC = {road:'#3a4148', sidewalk:'#cdb994', grass:'#3f9a4c', mulch:'#7a4c2c', rock:'#8d8b86', plants:'#1d7a3f'};
+const GC = {road: [62, 69, 77], paved: [134, 140, 147], green: [52, 122, 66]}, mGround = document.createElement('canvas'), mq = mGround.getContext('2d'), mBox = new WeakMap(), MN = 108; let mPix = null; mGround.width = mGround.height = MN;
 const OC = {shrub:'#1e8c46', box:'#c0c8c4', tree:'#28e678', house:'#78aaff', pole:'#ffd23c', light:'#fff08a', sign:'#ff5ac8', stop:'#ff3b4a', hydrant:'#ff3b3b', mailbox:'#3d7bff', bench:'#b07a45', tlight:'#ff3b4a', fence:'#c88cff', meter:'#9aa5a0'};
 function drawMini(){
   if ($('camSec').hidden) return;
@@ -1316,14 +1313,16 @@ function drawMini(){
   const P = (e,n) => { const de=e-b.e, dn=n-b.n; return [Wd/2 + (de*cs - dn*sn)*k, Wd/2 - (de*sn + dn*cs)*k]; };
   mg.fillStyle = '#14171c'; mg.fillRect(0,0,Wd,Wd);
   mg.save(); mg.beginPath(); mg.arc(Wd/2, Wd/2, Wd/2, 0, 7); mg.clip();
-  const ci0 = Math.floor((b.e-R)/W.CELL), ci1 = Math.floor((b.e+R)/W.CELL), cj0 = Math.floor((b.n-R)/W.CELL), cj1 = Math.floor((b.n+R)/W.CELL), sz = W.CELL*k*2+0.5;
-  for (let i=ci0;i<=ci1;i+=2) for (let j=cj0;j<=cj1;j+=2){
-    const t = W.GTYPES[W.cells.kind(i, j)]; if (!t) continue;
-    const [x,y] = P((i+0.5)*W.CELL, (j+0.5)*W.CELL); mg.fillStyle = GC[t]; mg.fillRect(x-sz/2, y-sz/2, sz, sz);
-  }
-  for (const [key,v] of W.lanes){ const t=W.laneType(v); if(!t) continue; const [i,j]=key.split(',').map(Number), e=i*W.LANE, n=j*W.LANE; if (Math.abs(e-b.e)>R||Math.abs(n-b.n)>R) continue; const [x,y]=P(e,n); mg.fillStyle=t==='yellow'?'#ffd23c':'#fff'; mg.fillRect(x-1,y-1,2,2); }
-  mg.strokeStyle='rgba(255,255,255,.35)'; mg.lineWidth=2; mg.beginPath();
-  W.path.slice(-200).forEach((p,i)=>{ const [x,y]=P(p[0],p[1]); i?mg.lineTo(x,y):mg.moveTo(x,y); }); mg.stroke();
+  // the ground as smooth shapes (fields.js), a metre per texel, and the lines on it; drawn in metres, turned the way we go
+  const x0 = Math.round(b.e) - MN/2, y0 = Math.round(b.n) - MN/2, walk = set.mode==='walk', O = FIELDS.make(W.cells, W.CELL, x0, y0, 1, MN, {band: walk ? 25 : 14, soft: walk ? 0.8 : 2});
+  mPix = mPix || mq.createImageData(MN, MN); const D = mPix.data; for (let y=0;y<MN;y++) for (let x=0;x<MN;x++){ const z = (y*MN + x)*4, o = ((MN-1-y)*MN + x)*4, c = GC[FIELDS.pick(O, z, 0.55)]; if (!c){ D[o+3] = 0; continue; } D[o] = c[0]; D[o+1] = c[1]; D[o+2] = c[2]; D[o+3] = Math.min(255, (O[z+3] - 108)*8); }
+  mq.putImageData(mPix, 0, 0); mg.save(); mg.translate(Wd/2, Wd/2); mg.rotate(-hd); mg.scale(k, k); mg.imageSmoothingEnabled = true; mg.drawImage(mGround, x0 - b.e, b.n - y0 - MN);
+  mg.lineJoin = 'round'; let any = false; for (const L of W.lines){ const A = L.pts, n = A.length; let q = mBox.get(L); if (!q || q[4] !== n){ q = [1e9, 1e9, -1e9, -1e9, n]; for (let i=0;i<n;i+=2){ q[0] = Math.min(q[0], A[i]); q[1] = Math.min(q[1], A[i+1]); q[2] = Math.max(q[2], A[i]); q[3] = Math.max(q[3], A[i+1]); } mBox.set(L, q); }
+    if (q[0] > b.e+R || q[2] < b.e-R || q[1] > b.n+R || q[3] < b.n-R || n < 4) continue; any = any || !L.curb; mg.strokeStyle = L.curb ? 'rgba(190,197,205,.6)' : L.yellow ? '#ffd23c' : '#fff'; mg.lineWidth = L.curb ? 0.4 : L.double ? 0.9 : 0.6; mg.setLineDash(L.dashed && !L.curb ? [3, 6] : []);
+    mg.beginPath(); let on = false; for (let i=0;i<n;i+=2){ const x = A[i] - b.e, y = b.n - A[i+1]; if (Math.abs(x) > R+4 || Math.abs(y) > R+4){ on = false; continue; } on ? mg.lineTo(x, y) : mg.moveTo(x, y); on = true; } mg.stroke(); }
+  mg.setLineDash([]); if (!any){ mg.strokeStyle = 'rgba(120,190,255,.55)'; mg.lineWidth = 0.9; mg.beginPath(); W.path.slice(-200).forEach((p, i) => { const x = p[0] - b.e, y = b.n - p[1]; i ? mg.lineTo(x, y) : mg.moveTo(x, y); }); mg.stroke(); }   // (no lines here: the way we came)
+  mg.restore();
+  if (walk || !any) for (const [key,v] of W.lanes){ const t=W.laneType(v); if(!t) continue; const c = key.indexOf(','), e=+key.slice(0, c)*W.LANE, n=+key.slice(c+1)*W.LANE; if (Math.abs(e-b.e)>R||Math.abs(n-b.n)>R) continue; const [x,y]=P(e,n); mg.fillStyle=t==='yellow'?'#ffd23c':'#fff'; mg.fillRect(x-1,y-1,2,2); }
   for (const ob of W.real()){ if (Math.abs(ob.e-b.e)>R||Math.abs(ob.n-b.n)>R) continue; const [x,y]=P(ob.e,ob.n); mg.fillStyle=OC[ob.o]||'#fff'; mg.beginPath(); mg.arc(x,y,ob.o==='house'?5:3,0,7); mg.fill(); }
   mg.restore();
   mg.fillStyle='#fff'; mg.beginPath(); mg.moveTo(Wd/2, Wd/2-10); mg.lineTo(Wd/2+7, Wd/2+8); mg.lineTo(Wd/2, Wd/2+4); mg.lineTo(Wd/2-7, Wd/2+8); mg.closePath(); mg.fill();
