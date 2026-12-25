@@ -54,6 +54,8 @@ var SIGNLIB = (() => {
     if (!named) named = Object.keys(L.index).filter(id => FIXED.test(id) && !/_/.test(id)).map(id => [id, words(L.index[id][0])]).filter(([, n]) => n.filter(big).length > 1);
     let best = null; for (const [id, n] of named){ let hit = 0, len = 0; const left = [...n]; for (const w of W){ const i = left.findIndex(v => SIGNDB.same(w, v)); if (i >= 0){ if (big(left[i])){ hit++; } len++; left.splice(i, 1); } } if (hit < 2) continue; const f = 2*len/(W.length + n.length); if (f >= 0.8 && (!best || f > best.f + 1e-9)) best = {f, id}; }
     return best ? {code: L.plain(best.id), id: best.id, name: L.title(best.id), kind: L.kind(best.id)} : null; };
+  // how much does it look like this drawing, all looks together? null: not looked at well enough to say
+  L.like = (ob, id) => { const i = L.names && ob.fit && ob.fitW >= 0.3 ? L.names.indexOf(id) : -1; return i < 0 ? null : ob.fit[i]/ob.fitW; };
   // does it look like a speed limit sign so far?
   L.speed = ob => { if (/^R02-01_/.test(ob.lib || '')) return true; if (!L.names || !ob.fit || !(ob.fitW > 0)) return false; const q = L.best(ob.fit, ob.fitW); return /^R02-01/.test(q.id) && q.a > 0.5; };
   // What is this sign? All looks together, and the words that were read (ob.said), decide which drawing it wears.

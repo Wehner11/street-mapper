@@ -66,6 +66,15 @@ const NAV = (() => {
   N.learnLag = (t, off) => { if (S.T.length < 9) return; const u = Math.min(t - N.lag, S.T[S.T.length-1][0] - 25), a = tilt(u - 25), b = tilt(u + 25); if (!a || !b || t - N.lag - u > 60) return; const w = (b.pitch - a.pitch)/0.05; if (Math.abs(w) > 0.4 || Math.abs(off) > 0.02) return;
     Lg.n++; Lg.xx += w*w; Lg.xy += w*off; if (Lg.n < 20 || Lg.xx < 0.02) return; const d = Math.max(-60, Math.min(60, -1000*Lg.xy/Lg.xx)); Lg.k++; N.lag = Math.max(0, Math.min(250, N.lag + d*Math.max(0.12, 1/Math.max(1, Lg.k - 2)))); Lg.n = Lg.xx = Lg.xy = 0; };
   N.lagSure = () => Lg.k >= 4;
+  // A car dips its nose when it brakes and lifts it when it speeds up. That tilts the camera, but it is no slope of the road: taken for one, the road seemed to rise by half a degree before every stop sign,
+  // and the curb across the street came out half a metre off. How far this car dips shows in the tilt itself, which then follows the push. Every GPS fix the last five seconds are looked at (less their
+  // mean and trend, so hills hardly count); until the car has braked a few times, what is usual for a car goes for it.
+  const NOD0 = -0.0026; let Nd = {xy: 0, xx: 0};                                          // radians of down-tilt for each m/s\u00b2 of speeding up
+  const accel = t => { const A = S.A; if (A.length < 20 || t - 200 < A[0][0] || t > A[A.length-1][0] + 120) return null; const a = near(A, t - 180), b = near(A, t + 180), d = (b[0] - a[0])/1000; return d > 0.12 ? (b[1] - a[1])/d : null; };
+  function learnNod(now){ const T = S.T, X = [], Y = []; if (!S.own || S.un < 10 || T.length < 60) return; for (let k=0;k<10;k++){ const u = now - 300 - k*500, a = accel(u); if (a == null || u - 260 < T[0][0]) return; let v = 0, n = 0; for (let i=idx(T, u - 250); i<T.length && T[i][0] < u + 250; i++){ v += T[i][1]; n++; } if (!n) return; X.push(a); Y.push(v/n); }
+    const flat = A => { let m = 0, b = 0; for (const q of A) m += q/10; A.forEach((q, k) => b += (k - 4.5)*q/82.5); return A.map((q, k) => q - m - b*(k - 4.5)); }, x = flat(X), y = flat(Y); let xx = 0, xy = 0; for (let k=0;k<10;k++){ xx += x[k]*x[k]; xy += x[k]*y[k]; } if (xx < 2.5) return;   /* (steady driving says nothing about it) */ Nd.xy = Nd.xy*0.99 + xy; Nd.xx = Nd.xx*0.99 + xx; }
+  N.dips = () => Math.max(-0.014, Math.min(0.006, (Nd.xy + 12*NOD0)/(Nd.xx + 12)));
+  N.nod = t => { if (!S.own) return 0; const a = accel(t - N.lag); return a == null ? 0 : N.dips()*Math.max(-8, Math.min(6, a)); };   // how far down the push tilts the car at time t
   N.tilt = t => tilt(t - N.lag);
   // accelerometer event (device axes, gravity already taken out) with the attitude angles of that moment: its part along the way the camera looks
   N.push = (t, ax, ay, az, alpha, beta, gamma) => { if (S.own) return; const a = alpha*D, b = beta*D, g = gamma*D, ca = Math.cos(a), sa = Math.sin(a), cb = Math.cos(b), sb = Math.sin(b), cg = Math.cos(g), sg = Math.sin(g);
@@ -74,7 +83,7 @@ const NAV = (() => {
   // GPS fix: t = when it was taken (ms, same clock), now = when it arrived; metres; course in radians or null
   N.fix = (t, now, e, n, a, speed, course) => {
     t = Math.min(now, Math.max(now - 3000, t)); a = Math.max(2, a || 10); if (S.tf && t <= S.tf) return;
-    advance(now);
+    advance(now); learnNod(now);
     let v = speed != null && speed >= 0 ? speed : null; const dt = S.tf ? (t - S.tf)/1000 : 0;
     if (v == null) v = S.last && dt > 0.3 ? S.v + (Math.min(60, Math.hypot(e - S.last.e, n - S.last.n)/dt) - S.v)*0.4 : S.v;
     S.acc = dt > 0.2 && dt < 3 ? S.acc + (Math.max(-6, Math.min(5, (v - S.v)/dt)) - S.acc)*0.6 : 0;

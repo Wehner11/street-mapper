@@ -196,6 +196,8 @@ P.live = (t, gps, lanes, tNow, tracked) => {
 
 // The curbs as they turned out to be once the car had passed them (curbs.js): they take the place of what the tracker guessed while they were still ahead (P.early)
 P.early = false;
+// lines the road tracker took back: what it showed for a moment was no paint after all
+P.gone = ids => { if (P.on && ids && ids.length) P.post({type: 'gone', ids}); };
 P.late = looks => { if (P.on && looks && looks.length) P.post({type: 'late', looks: looks.map(q => ({...q, t: q.t/1000}))}); };
 
 // Road photo + keyframes: hand the worker the current picture as a GPU bitmap (no pixel copying on this thread).

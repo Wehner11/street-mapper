@@ -829,6 +829,11 @@ async function handle(m){
     case 'late': { let to = null; for (const q of m.looks){ const F = frameAt(q.t); if (!F) continue; F.lines = F.lines.filter(L => !L.k).concat(q.lines); F.open = q.open; addFrame(S.tracks, {lines: q.lines}, F.pose, true); to = F.pose.s + 23; }
       if (to != null){ for (const T of S.tracks) if (T.early){ for (const b of T.bins.keys()) if (b < to){ T.bins.delete(b); T.changed = true; } if (!T.bins.size) T.dead = true; } S.tracks = S.tracks.filter(T => !T.dead); S.dirty = true; emitLive(false); }
       break; }
+    // lines the road tracker took back (a seam, a gutter): forget them, here and in the looks the finished map is made from
+    case 'gone': { const ids = new Set(m.ids), has = L => ids.has(L.id), s1 = S.frames.length ? S.frames[S.frames.length-1].pose.s : 0;
+      for (let i=S.frames.length-1; i>=0 && S.frames[i].pose.s > s1 - 400; i--){ const F = S.frames[i], A = F.lines; if (A.some(has)) F.lines = A.filter(L => !has(L)); }
+      const n = S.tracks.length; S.tracks = S.tracks.filter(T => !(T.keys.size && [...T.keys].every(k => ids.has(k)))); if (S.tracks.length < n){ S.dirty = true; emitLive(false); }
+      break; }
     case 'img': await onImg(m); break;
     case 'kfLines': { const F = S.frames.find(f => Math.abs(f.t - m.t) < 1e-6); if (F) F.lines = m.lines; break; }
     case 'kfList': postMessage({type:'reply', id: m.id, list: S.kf.map(k => ({t: k.t}))}); break;

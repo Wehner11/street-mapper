@@ -2,7 +2,7 @@
 //   node tests/live/looks.js day      (once: keeps the lane model's answers)
 //   node tests/live/road.js day|night [looks a second] [V=1 prints every look]
 // The phone's sensors are simulated (phone.js) and go through nav.js, as in the app.
-const fs = require('fs'), path = require('path'), T = require('./track.js'), PHONE = require('./phone.js'), NAV = require('../../nav.js'), ROAD = require('../../road.js'); const CALIB = new Function(fs.readFileSync(path.join(__dirname, '../../calib.js'), 'utf8') + '; return CALIB;')();
+const fs = require('fs'), path = require('path'), T = require('./track.js'), PHONE = require('./phone.js'), NAV = require('../../nav.js'), ROAD = require(process.env.ROADJS || '../../road.js'); const CALIB = new Function(fs.readFileSync(path.join(__dirname, '../../calib.js'), 'utf8') + '; return CALIB;')();
 const LN = (l, s) => s >= (l.s0 ?? -1e9) && s <= (l.s1 ?? 1e9) ? T.X(l, s) : null;   // where a line lies at s
 const EDGE = !!process.env.EDGE; const STAT = new Map(), [,, when='day', rate='6'] = process.argv, dir = path.join(__dirname, '../../.wt/live', when, 'looks'), J = JSON.parse(fs.readFileSync(path.join(dir, 'looks.json'))), D = Math.PI/180, V = process.env.V, fm = fs.openSync(path.join(dir, 'maps.bin'), 'r'), fp = fs.openSync(path.join(dir, 'px.bin'), 'r');
 const read = (fd, n, len) => { const b = Buffer.alloc(len); fs.readSync(fd, b, 0, len, n*len); return new Uint8Array(b.buffer, b.byteOffset, len); };

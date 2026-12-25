@@ -120,6 +120,8 @@ const FOOT = {pole: 'pole', light: 'pole', box: 'pole', tree: 'tree', shrub: 'tr
 W.replace = ob => { if (ob.F && ob.rays && ob.rays.length && !ob.kept) place(ob); W.dirty.objs = true; };   // something new is known about a sign (what it is): work out its place again
 const kindOf = ob => FOOT[ob.o] ? FOOT[ob.o] : ob.o === 'tlight' ? 'tlight' : ob.o === 'stop' ? 'stop' : THINGS.KNOWN[ob.cat] ? ob.cat : 'sign';
 // A sign found in the official catalogue has a known size, which says a lot about how far away it is
+// The finder of cars and people knows only one kind of sign: to it every red sign is a stop sign. The words on the sign, or what it looks like to the sign matcher, can say no.
+const noStop = ob => !!(ob.said && ob.said.conf >= 75 && ob.said.code !== 'R1-1' && ob.said.kind !== 'business') || typeof SIGNLIB !== 'undefined' && (SIGNLIB.like(ob, 'R01-01') ?? 1) < 0.3;
 const knownOf = ob => { const k = kindOf(ob), id = ob.o !== 'tlight' && !FOOT[ob.o] && typeof SIGNLIB !== 'undefined' ? SIGNLIB.of(ob) : null; if (!id) return k; const [w] = SIGNLIB.size(id), K = THINGS.KNOWN[k]; return {...K, w, dw: ob.o === 'stop' ? 0.12 : 0.17}; };
 function place(ob){
   const F = ob.F = THINGS.fit(ob.rays, knownOf(ob), ob.F && ob.rays.length > 1 ? ob.F : null, ob.base);
@@ -149,6 +151,8 @@ function posts(){
 }
 const judge = ob => { const F = ob.F; if (FOOT[ob.o]){ ob.sure = !!ob.manual || !!F && ob.hits >= 3 && (!!ob.kept || (ob.ev ?? 9) >= 2 && (ob.hits >= 4 ? F.err < 5.2 && F.chi < 1.6 : F.err < 2 && F.chi < 1.1 || F.err < 3.4 && F.chi < 0.7)) && ob.hits > (ob.miss||0)*1.3 && !ob.post && !ob.stub; return; }
   const big = ob.rays && ob.rays.some(r => r.px > 42); ob.sure = !!ob.manual || !!ob.kept || !!F && ob.hits >= (big ? 2 : 3) && (ob.ev ?? 9) >= (ob.fit && !ob.lib ? 3 : 2) && F.err < 4.5 && F.chi < 2.4 && ob.hits > (ob.miss||0)*0.5; };
+// The aim of the phone is known better now: looks made before that (r.y: the aim they were made with) are turned by the difference, and what they saw is placed again. last: from now on it stays
+W.reaim = (yaw, last) => { let any = false; for (const ob of W.objs){ if (!ob.rays) continue; let k = 0; for (const r of ob.rays) if (r.y != null){ const d = yaw - r.y; r.az = Math.atan2(Math.sin(r.az - d), Math.cos(r.az - d)); if (last) delete r.y; else r.y = yaw; if (Math.abs(d) > 1e-4) k++; } if (k && ob.F && !ob.kept){ ob.F = null; place(ob); any = true; } } if (any) W.dirty.objs = true; };
 // Everything one photo shows, sorted onto the things already known (each used once) or added as new ones.
 // L: [{o: sign | stop | tlight, look: THINGS.look(...), hd: which way it faces, cat, label, info, px, snap: () => its picture,
 //      veto: it looked like one but is not, ev: how much this look counts (1 = clearly one, 0.4 = maybe)}]; seen(ob, p): should this photo show the thing p says is there?
@@ -167,13 +171,14 @@ W.sightAll = (L, shot, cam, seen, ground = false) => {
     if (!ob){ ob = {id: W.nextId++, o: l.o, e: 0, n: 0, w: 0, h: 0, c: 0, t: now, manual: false, hd: l.hd, hdD: 1e9, img: null, imgSize: 0, rays: [], hits: 0, miss: 0, shots: []}; W.objs.push(ob); }
     const last = ob.at, k = !last || Math.hypot(last[0] - l.look.e, last[1] - l.look.n) > 1.2 ? 1 : 0.2; ob.hits = (ob.hits||0) + k; if (!ob.kept) ob.ev = (ob.ev||0) + k*(l.ev ?? 1); ob.at = [l.look.e, l.look.n];   // standing still, the same look again says little
     (ob.shots = ob.shots || []).push(shot); if (ob.shots.length > 16) ob.shots.shift(); ob.c = (ob.c||0) + 1; ob.t = now;
-    if (l.o === 'stop' && ob.o === 'sign' && (ob.stops = (ob.stops||0) + 1) >= 2){ ob.o = 'stop'; ob.cat = 'regulatory'; ob.label = 'Stop'; ob.mutcd = 'R1-1'; }
+    if (l.o === 'stop' && ob.o === 'sign' && !noStop(ob) && (ob.stops = (ob.stops||0) + 1) >= 2){ ob.o = 'stop'; ob.cat = 'regulatory'; ob.label = 'Stop'; ob.mutcd = 'R1-1'; }
     if (l.cat && !ob.mutcd){ const v = ob.votes = ob.votes || {}; v[l.cat] = (v[l.cat]||0) + l.px; ob.cat = Object.keys(v).reduce((a, b) => v[b] > v[a] ? b : a); }
-    if (l.label && !ob.text && !ob.mutcd && (!ob.label || l.px >= (ob.labPx||0))){ ob.label = l.label; ob.labPx = l.px; }
+    if (l.label && !(l.o === 'stop' && ob.o !== 'stop') && !ob.text && !ob.mutcd && (!ob.label || l.px >= (ob.labPx||0))){ ob.label = l.label; ob.labPx = l.px; }
     if (l.info && (!ob.info || (l.info.px||0) >= (ob.info.px||0)*0.8)) ob.info = l.info;
     if (l.snap && l.px >= 16){ const px = l.ipx ?? l.px, q = l.q == null ? px/3 : Math.min(14, l.q)*Math.pow(px/25, 0.35), old = ob.imgQ ?? (ob.imgSize||0)/3;   // the clearest picture of it, a larger one if as clear
       if (q > old*1.08){ ob.img = l.snap(); ob.imgSize = Math.round(px); ob.imgQ = +q.toFixed(2); ob.asp = l.asp ? +l.asp.toFixed(3) : undefined; } }
     if (l.fit) SIGNLIB.look(ob, l.fit, l.px, k, l.q);
+    if (ob.o === 'stop' && !ob.manual && !ob.lib && noStop(ob)){ ob.o = 'sign'; ob.stops = 0; ob.labPx = 0; if (ob.mutcd === 'R1-1') ob.mutcd = undefined; if (ob.label === 'Stop') ob.label = ob.said ? ob.said.name : 'Sign'; }
     THINGS.keep(ob.rays, l.look); const d = Math.hypot(ob.e - l.look.e, ob.n - l.look.n); place(ob);
     if (l.hd != null && (ob.hd == null || d < (ob.hdD ?? 1e9))){ ob.hd = l.hd; ob.hdD = d || 1e9; }          // it faces the road as it was close by, not 60 m before a bend
     return ob; });

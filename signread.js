@@ -79,7 +79,7 @@ const SR = (() => {
       if (v.top !== key || !v.first && key === ob.saidKey){       // the other pictures say something else, or said the same more clearly
         if (ob.said && v.top === ob.saidKey){ ob.said.conf = Math.round(v.conf); if (typeof SIGNLIB !== 'undefined') SIGNLIB.decide(ob); } job.done && job.done(ob); return; }
       conf = words.conf = v.conf; ob.saidKey = key; }
-    if (db){ ob.said = {code: db.code, value: db.value || null, kind: db.kind, conf: Math.round(conf)}; if (db.kind !== 'business' || !ob.lib){ ob.lib = ob.flip = ob.libA = undefined; }
+    if (db){ ob.said = {code: db.code, value: db.value || null, kind: db.kind, conf: Math.round(conf), name: db.name}; if (db.kind !== 'business' || !ob.lib){ ob.lib = ob.flip = ob.libA = undefined; }
       ob.mutcd = db.code; ob.shape = db.shape; ob.sbg = db.bg; ob.sfg = db.fg;
       ob.cat = {regulatory:'regulatory', warning:'warning', construction:'warning', school:'warning', guide: db.code==='D3-1' ? 'street name' : 'guide', info:'info', business:'business'}[db.kind] || ob.cat; }
     // a fragment like "Fas" or "4" is noise, not something worth writing on the map
