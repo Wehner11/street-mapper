@@ -126,7 +126,7 @@ function usable(lanes, tNow){
     if (L.at ? !L.now && !L.known : L.seen !== tNow || (L.hits||1) < 2 || !(L.f1 - L.f0 > 3)) continue;
     // a line of the road tracker: numbered, and with what is known about its paint metre by metre
     const more = L.at ? {now: L.now ? 1 : 0, bare: r2(L.bare), blind: r2(L.blind), known: L.known ? r2([L.known])[0] : null} : null;
-    fresh.push({...more, id: L.id, a:L.a, b:L.b, c:L.c, f0:L.f0, f1:L.f1, d:L.dashed && !L.curb?1:0, y:L.yellow?1:0, k:L.curb ? (L.soft ? 2 : 1) : 0, q:L.dbl ? ({'dashed-left':2, 'dashed-right':3}[L.dblKind] || 1) : 0, n:L.n,
+    fresh.push({...more, id: L.id, a:L.a, b:L.b, c:L.c, f0:L.f0, f1:L.f1, d:L.dashed && !L.curb?1:0, y:L.yellow?1:0, k:L.curb ? (L.soft ? 2 : 1) : 0, pv: L.curb && P.early ? 1 : 0, q:L.dbl ? ({'dashed-left':2, 'dashed-right':3}[L.dblKind] || 1) : 0, n:L.n,
       paint: L.paint ? L.paint.map(p=>[Math.round(p[0]*100)/100, Math.round(p[1]*100)/100]) : null}); }
   return fresh;
 }
@@ -193,6 +193,10 @@ P.live = (t, gps, lanes, tNow, tracked) => {
   const ms = performance.now() - c0; P.stats.ms = P.stats.ms*0.95 + ms*0.05; P.stats.msMax = Math.max(P.stats.msMax*0.999, ms);
   return p;
 };
+
+// The curbs as they turned out to be once the car had passed them (curbs.js): they take the place of what the tracker guessed while they were still ahead (P.early)
+P.early = false;
+P.late = looks => { if (P.on && looks && looks.length) P.post({type: 'late', looks: looks.map(q => ({...q, t: q.t/1000}))}); };
 
 // Road photo + keyframes: hand the worker the current picture as a GPU bitmap (no pixel copying on this thread).
 P.capture = (video, r, cam, pose, base, t, minGap) => {

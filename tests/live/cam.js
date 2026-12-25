@@ -7,16 +7,20 @@
   const F = new Map(); let ahead = 0;
   const get = i => { if (F.has(i)) return; F.set(i, null); fetch(`/.wt/live/${when}/${i}.jpg`).then(r => r.blob()).then(b => createImageBitmap(b)).then(m => F.set(i, m)).catch(() => F.delete(i)); };
   fetch(`/.wt/live/${when}/info.json`).then(r => r.json()).then(j => { L.info = j; for (let i=0;i<20;i++) get(i); });
+  // The camera's clock. A real camera puts on every picture when it was taken; here the picture's number is written as twelve small squares into the dark dash at
+  // the bottom, and new VideoFrame(video) reads it back from whatever picture the video shows, so its time is right however late the page draws. (?noclock: a phone without it.)
+  const B = 12, stamp = i => { for (let k=0;k<12;k++){ g.fillStyle = i >> k & 1 ? '#606060' : '#000'; g.fillRect(k*B, cv.height - B, B, B); } }, sc = document.createElement('canvas'); sc.width = 12*B; sc.height = B; const sg = sc.getContext('2d', {willReadFrequently: true});
+  if (q.has('noclock')) window.VideoFrame = undefined; else window.VideoFrame = class { constructor(v){ sg.drawImage(v, 0, cv.height - B, 12*B, B, 0, 0, 12*B, B); const d = sg.getImageData(0, B/2, 12*B, 1).data; let i = 0; for (let k=0;k<12;k++) if (d[(k*B + B/2)*4 + 1] > 48) i |= 1 << k; L.read = i; this.timestamp = 5e9 + i/(L.info ? L.info.fps : 12)*1e6; } close(){} };
   const tick = () => { requestAnimationFrame(tick); if (!L.info) return; const i = Math.min(L.info.n - 1, Math.floor(L.time()*L.info.fps));
     for (let k=i;k<i+20 && k<L.info.n;k++) get(k); for (const [k, m] of F) if (k < i - 3 && m){ m.close(); F.delete(k); }
-    if (i !== L.shown){ const m = F.get(i); if (m){ if (L.shown >= 0 && i > L.shown + 1) L.late += i - L.shown - 1; g.drawImage(m, 0, 0); L.shown = i; L.shownT = i/L.info.fps; } } if (L.t0 != null && performance.now() - L.t0 > T.dur*1000) L.over = true; };
+    if (i !== L.shown){ const m = F.get(i); if (m){ if (L.shown >= 0 && i > L.shown + 1) L.late += i - L.shown - 1; g.drawImage(m, 0, 0); stamp(i); L.shown = i; L.shownT = i/L.info.fps; } } if (L.t0 != null && performance.now() - L.t0 > T.dur*1000) L.over = true; };
   requestAnimationFrame(tick);
   const begin = () => { if (L.t0 == null){ L.t0 = performance.now() + (+q.get('still') || 0)*1000; } };
   Object.defineProperty(navigator, 'mediaDevices', {configurable: true, value: {getUserMedia: async o => { if (!o.video) throw new Error('no sound'); begin(); return cv.captureStream(30); }, enumerateDevices: async () => [], getSupportedConstraints: () => ({})}});
   let sd = 77; const rnd = () => (sd = (sd*16807) % 2147483647)/2147483647, gs = () => Math.sqrt(-2*Math.log(rnd() + 1e-9))*Math.cos(6.283*rnd());
   let ge = gs()*1.6, gn = gs()*1.6; L.gps = []; const bias = q.has('exact') ? 0 : 1;
   const fix = ok => { const t = L.time(), p = T.car(t), when = Date.now(); ge += -ge*0.017 + gs()*0.25; gn += -gn*0.017 + gs()*0.25; const e = p.e + (ge + gs()*0.2)*bias, n = p.n + (gn + gs()*0.2)*bias; L.gps.push([t, e, n]);
-    const c = {latitude: LAT + n/mN, longitude: LON + e/mE, accuracy: 4.7, speed: Math.max(0, p.v + gs()*0.1*bias), heading: p.v > 0.8 ? ((p.h + gs()*(10/Math.max(3, p.v))*T.D*bias)/T.D + 720) % 360 : null, altitude: 1800, altitudeAccuracy: 6};
+    const c = {latitude: LAT + n/mN, longitude: LON + e/mE, accuracy: 4.7, speed: Math.max(0, p.v + gs()*0.1*bias), heading: p.v > 0.8 ? ((p.h + gs()*(10/Math.max(3, p.v))*T.D*bias)/T.D + 720) % 360 : null, altitude: 1800 + (p.z||0), altitudeAccuracy: 6};
     setTimeout(() => ok({coords: c, timestamp: when}), 350 + rnd()*250); };
   Object.defineProperty(navigator, 'geolocation', {configurable: true, value: {watchPosition: ok => { fix(ok); return setInterval(() => fix(ok), 1000); }, clearWatch: id => clearInterval(id), getCurrentPosition: ok => fix(ok)}});
   const fire = (name, o) => { const e = new Event(name); for (const k in o) Object.defineProperty(e, k, {value: o[k]}); dispatchEvent(e); };

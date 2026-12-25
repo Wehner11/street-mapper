@@ -115,23 +115,49 @@ W.laneType = v => (v[0]+v[1] >= 1.0) ? (v[1] > v[0]*0.6 ? 'yellow' : 'white') : 
 // ---- signs, stop signs and signals: one thing on the map for each real one ----
 // things.js works out where each stands from all looks at it. A thing is only shown (ob.sure) when enough looks from
 // different places agree on it (more of them for a sign that looks like none in the catalogue), and when it was not missing in most photos that should have shown it.
-const FAM = {sign: 's', stop: 's', tlight: 'l'};
+// Poles, boxes, trees, hydrants ... stand on the ground: they are placed by their foot, by the same rules (one look alone never puts anything on the map).
+const FOOT = {pole: 'pole', light: 'pole', box: 'pole', tree: 'tree', shrub: 'tree', hydrant: 'hydrant', meter: 'meter', bench: 'bench', planter: 'planter'}, FAM = {sign: 's', stop: 's', tlight: 'l', ...FOOT};
 W.replace = ob => { if (ob.F && ob.rays && ob.rays.length && !ob.kept) place(ob); W.dirty.objs = true; };   // something new is known about a sign (what it is): work out its place again
-const kindOf = ob => ob.o === 'tlight' ? 'tlight' : ob.o === 'stop' ? 'stop' : THINGS.KNOWN[ob.cat] ? ob.cat : 'sign';
+const kindOf = ob => FOOT[ob.o] ? FOOT[ob.o] : ob.o === 'tlight' ? 'tlight' : ob.o === 'stop' ? 'stop' : THINGS.KNOWN[ob.cat] ? ob.cat : 'sign';
 // A sign found in the official catalogue has a known size, which says a lot about how far away it is
-const knownOf = ob => { const k = kindOf(ob), id = ob.o !== 'tlight' && typeof SIGNLIB !== 'undefined' ? SIGNLIB.of(ob) : null; if (!id) return k; const [w] = SIGNLIB.size(id), K = THINGS.KNOWN[k]; return {...K, w, dw: ob.o === 'stop' ? 0.12 : 0.17}; };
+const knownOf = ob => { const k = kindOf(ob), id = ob.o !== 'tlight' && !FOOT[ob.o] && typeof SIGNLIB !== 'undefined' ? SIGNLIB.of(ob) : null; if (!id) return k; const [w] = SIGNLIB.size(id), K = THINGS.KNOWN[k]; return {...K, w, dw: ob.o === 'stop' ? 0.12 : 0.17}; };
 function place(ob){
   const F = ob.F = THINGS.fit(ob.rays, knownOf(ob), ob.F && ob.rays.length > 1 ? ob.F : null, ob.base);
+  if (FOOT[ob.o]) return standing(ob, F);
   if (!ob.manual){ ob.e = F.e; ob.n = F.n; } ob.up = F.up; ob.err = F.err; ob.pw = Math.min(50, 1/Math.max(0.15, F.err)**2); ob.w = ob.o === 'tlight' ? 0.36 : Math.exp(F.lw);
-  if (ob.info && ob.hd != null){ const r = ob.rays[ob.rays.length-1], h = ob.hd - Math.PI, side = (F.e - r.e)*Math.cos(h) - (F.n - r.n)*Math.sin(h); ob.info.mount = Math.abs(side) < 7.5 && F.up > 4.2 ? 'mast arm' : 'pole'; ob.info.arm = Math.max(3, Math.min(12, 7 - side)); ob.info.up = +F.up.toFixed(1); }
+  if (ob.info && ob.hd != null){ const r = ob.rays[ob.rays.length-1], h = ob.hd - Math.PI, side = (F.e - r.e)*Math.cos(h) - (F.n - r.n)*Math.sin(h); ob.info.mount = Math.abs(side) < 7.5 && F.up > 4.2 ? 'mast arm' : 'pole'; ob.info.arm = ob.mast ? armOf(ob, ob.mast).lat : Math.max(3, Math.min(12, 7 - side)); ob.info.up = +F.up.toFixed(1); }
   judge(ob);
 }
-const judge = ob => { const F = ob.F, big = ob.rays && ob.rays.some(r => r.px > 42); ob.sure = !!ob.manual || !!ob.kept || !!F && ob.hits >= (big ? 2 : 3) && (ob.ev ?? 9) >= (ob.fit && !ob.lib ? 3 : 2) && F.err < 4.5 && F.chi < 2.4 && ob.hits > (ob.miss||0)*0.5; };
+// Something that stands on the ground: how high it reaches says what it is
+function standing(ob, F){
+  if (!ob.manual){ ob.e = F.e; ob.n = F.n; } ob.err = F.err; ob.pw = Math.min(50, 1/Math.max(0.15, F.err)**2); ob.w = Math.exp(F.lw);
+  const top = ob.rays.filter(r => r.tt != null).map(r => r.ch + r.tt*Math.hypot(F.e - r.e, F.n - r.n)).sort((a, b) => a - b), h = top.length ? top[top.length >> 1] : null; if (h != null) ob.h = Math.max(0.2, h);
+  if (!ob.manual && h != null){ const k = FOOT[ob.o]; if (k === 'pole'){ ob.o = h < 1.7 && ob.w >= 0.45 ? 'box' : 'pole'; ob.stub = h < 1.7 && ob.w < 0.45; } else if (k === 'tree') ob.o = h < 2.2 ? 'shrub' : 'tree'; }
+  judge(ob);
+}
+// where a pole stands, seen from a light: lat = metres to the light's own right (where its mast stands), lon = metres along the road
+const armOf = (L, p) => { const h = L.hd || 0, de = p.e - L.e, dn = p.n - L.n; return {lat: -de*Math.cos(h) + dn*Math.sin(h), lon: de*Math.sin(h) + dn*Math.cos(h)}; };
+// A pole that carries a sign or a light is part of it. The pole beside a light over the road is its mast: it says how long the arm is. A trunk is part of its tree.
+function posts(){
+  const P = W.objs.filter(o => FOOT[o.o] === 'pole' && !o.manual && o.F && !o.gone); if (!P.length) return;
+  const H = W.objs.filter(o => FAM[o.o] && !FOOT[o.o] && o.sure !== false), T = W.objs.filter(o => FOOT[o.o] === 'tree' && o.sure);
+  for (const p of P){ const was = !!p.post; p.post = false;
+    for (const s of H){ const d = Math.hypot(s.e - p.e, s.n - p.n); if (d > 16) continue; if (d < Math.min(3.5, 1 + 1.2*((s.err||1) + p.err))){ p.post = true; break; }
+      if (s.o === 'tlight' && s.info && s.info.mount === 'mast arm' && s.hd != null){ const q = armOf(s, p); if (q.lat > 2.5 && q.lat < 15 && Math.abs(q.lon) < 3.5){ p.post = true; if (p.hits >= 3 && p.err < 2 && !(s.mast && s.mast.hits > p.hits)){ s.mast = {e: p.e, n: p.n, hits: p.hits}; s.info.arm = +q.lat.toFixed(1); W.dirty.objs = true; } } } }
+    if (!p.post) for (const t of T) if (Math.hypot(t.e - p.e, t.n - p.n) < 1.2 + 0.5*(t.err + p.err)){ p.post = true; break; }
+    if (p.post !== was){ judge(p); W.dirty.objs = true; } }
+}
+const judge = ob => { const F = ob.F; if (FOOT[ob.o]){ ob.sure = !!ob.manual || !!F && ob.hits >= 3 && (!!ob.kept || (ob.ev ?? 9) >= 2 && (ob.hits >= 4 ? F.err < 5.2 && F.chi < 1.6 : F.err < 2 && F.chi < 1.1 || F.err < 3.4 && F.chi < 0.7)) && ob.hits > (ob.miss||0)*1.3 && !ob.post && !ob.stub; return; }
+  const big = ob.rays && ob.rays.some(r => r.px > 42); ob.sure = !!ob.manual || !!ob.kept || !!F && ob.hits >= (big ? 2 : 3) && (ob.ev ?? 9) >= (ob.fit && !ob.lib ? 3 : 2) && F.err < 4.5 && F.chi < 2.4 && ob.hits > (ob.miss||0)*0.5; };
 // Everything one photo shows, sorted onto the things already known (each used once) or added as new ones.
 // L: [{o: sign | stop | tlight, look: THINGS.look(...), hd: which way it faces, cat, label, info, px, snap: () => its picture,
 //      veto: it looked like one but is not, ev: how much this look counts (1 = clearly one, 0.4 = maybe)}]; seen(ob, p): should this photo show the thing p says is there?
-W.sightAll = (L, shot, cam, seen) => {
-  const near = W.objs.filter(ob => FAM[ob.o] && Math.hypot(ob.e - cam.e, ob.n - cam.n) < 230), now = Date.now();
+// ground: the looks are at things that stand on the ground (THINGS.foot); the two sorts are never mixed in one call
+W.sightAll = (L, shot, cam, seen, ground = false) => {
+  const near = W.objs.filter(ob => FAM[ob.o] && !!FOOT[ob.o] === ground && Math.hypot(ob.e - cam.e, ob.n - cam.n) < (ground ? 80 : 230) && (ob.F || ob.sure || ob.manual || !ground || ob.c >= OBJ[ob.o].need)), now = Date.now();
+  if (ground && L.length){   // the post of a sign or light seen right there is no thing of its own
+    const H = W.objs.filter(ob => FAM[ob.o] && !FOOT[ob.o] && ob.F && (ob.sure || ob.hits >= 2) && Math.hypot(ob.e - cam.e, ob.n - cam.n) < 70).map(ob => THINGS.predict(ob.F, cam));
+    L = L.filter(l => FOOT[l.o] !== 'pole' || !H.some(p => Math.abs(Math.atan2(Math.sin(l.look.az - p.az), Math.cos(l.look.az - p.az))) < 0.5*Math.exp(p.la) + 0.007 + (l.look.q||0) && Math.abs(Math.log(l.look.far/p.d)) < 0.5)); }
   for (const ob of near) if (!ob.F){ const K = THINGS.KNOWN[kindOf(ob)]; ob.base = {e: ob.e, n: ob.n, up: ob.up || K.up, lw: Math.log(ob.o === 'tlight' ? K.w : ob.w || K.w), s: ob.manual ? 1.5 : Math.max(3, ob.err || 3)};   // from an older map: GPS may put today's drive a few metres beside it
     ob.F = {...ob.base, daz: 0, dte: 0, err: ob.base.s, chi: 0, C: Float64Array.from({length: 36}, (_, i) => i % 7 ? 0 : [ob.base.s**2, ob.base.s**2, 0.25, 0.04, 1e-5, 1e-5][i/7])}; ob.rays = ob.rays || []; ob.kept = true; ob.hits = ob.hits || 3; }
   const m = THINGS.match(L.map(l => l.look), near.map(ob => ob.F), (i, j) => FAM[L[i].o] === FAM[near[j].o] && !(near[j].shots && near[j].shots.includes(shot)));
@@ -145,8 +171,9 @@ W.sightAll = (L, shot, cam, seen) => {
     if (l.cat && !ob.mutcd){ const v = ob.votes = ob.votes || {}; v[l.cat] = (v[l.cat]||0) + l.px; ob.cat = Object.keys(v).reduce((a, b) => v[b] > v[a] ? b : a); }
     if (l.label && !ob.text && !ob.mutcd && (!ob.label || l.px >= (ob.labPx||0))){ ob.label = l.label; ob.labPx = l.px; }
     if (l.info && (!ob.info || (l.info.px||0) >= (ob.info.px||0)*0.8)) ob.info = l.info;
-    if (l.snap && l.px >= 20 && (l.ipx ?? l.px) > (ob.imgSize||0)*1.15){ ob.img = l.snap(); ob.imgSize = Math.round(l.ipx ?? l.px); ob.asp = l.asp ? +l.asp.toFixed(3) : undefined; }
-    if (l.fit) SIGNLIB.look(ob, l.fit, l.px, k);
+    if (l.snap && l.px >= 16){ const px = l.ipx ?? l.px, q = l.q == null ? px/3 : Math.min(14, l.q)*Math.pow(px/25, 0.35), old = ob.imgQ ?? (ob.imgSize||0)/3;   // the clearest picture of it, a larger one if as clear
+      if (q > old*1.08){ ob.img = l.snap(); ob.imgSize = Math.round(px); ob.imgQ = +q.toFixed(2); ob.asp = l.asp ? +l.asp.toFixed(3) : undefined; } }
+    if (l.fit) SIGNLIB.look(ob, l.fit, l.px, k, l.q);
     THINGS.keep(ob.rays, l.look); const d = Math.hypot(ob.e - l.look.e, ob.n - l.look.n); place(ob);
     if (l.hd != null && (ob.hd == null || d < (ob.hdD ?? 1e9))){ ob.hd = l.hd; ob.hdD = d || 1e9; }          // it faces the road as it was close by, not 60 m before a bend
     return ob; });
@@ -181,7 +208,7 @@ W.real = () => W.objs.filter(ob => ob.sure != null ? ob.sure : ob.c >= OBJ[ob.o]
 // Signs, stop signs, traffic lights: one object per physical thing. Far sightings land metres off along the line
 // of sight, so the same sign can end up as two or three objects; fold together the ones that must be the same
 // (close across the road, a bit further along it, and not carrying different words).
-const CONS = {sign:{along:9, across:2.2}, stop:{along:8, across:2.5}, tlight:{along:9, across:3.5}, light:{along:4, across:1.5}, pole:{along:3, across:1}, box:{along:2.5, across:1.2}};
+const CONS = {sign:{along:9, across:2.2}, stop:{along:8, across:2.5}, tlight:{along:9, across:3.5}, light:{along:4, across:1.5}, pole:{along:3, across:1}, box:{along:2.5, across:1.2}, tree:{along:3, across:2}, shrub:{along:2.5, across:1.5}};
 const normT = t => (t||'').toUpperCase().replace(/[^A-Z0-9]/g, '');
 const textOf = ob => { const l = ob.label && !/^(Sign|Highway sign|Warning sign|Info sign)$/.test(ob.label) ? ob.label : ''; return normT(ob.text || l); };
 function sameWords(a, b){ const A = textOf(a), B = textOf(b); if (!A || !B) return true; if (A === B || A.includes(B) || B.includes(A)) return true;
@@ -197,24 +224,25 @@ W.consolidate = (final) => {
         const along = Math.abs(de*Math.sin(hd) + dn*Math.cos(hd)), across = Math.abs(de*Math.cos(hd) - dn*Math.sin(hd));
         const k = final ? 1.3 : 1, both = A.F && B.F && !A.kept && !B.kept;
         if (A.shots && B.shots && A.shots.some(q => B.shots.includes(q))) continue;   // seen side by side in one photo: two things
-        if (both ? Math.hypot(de, dn) > Math.min(3.5*k, 0.6 + 1.2*(A.err + B.err)) || Math.abs(A.up - B.up) > 0.9 : along > C.along*k || across > C.across*k) continue; if (!sameWords(A, B)) continue;
+        if (both ? Math.hypot(de, dn) > Math.min(3.5*k, 0.6 + 1.2*(A.err + B.err)) || Math.abs((A.up||0) - (B.up||0)) > 0.9 : along > C.along*k || across > C.across*k) continue; if (!sameWords(A, B)) continue;
         if (both){ for (const r of B.rays) THINGS.keep(A.rays, r); A.hits += B.hits; A.miss = Math.min(A.miss||0, B.miss||0); A.shots = (A.shots||[]).concat(B.shots||[]).slice(-16); place(A); }
         else { const wa = A.pw || 1e-3, wb = B.pw || 1e-3; A.e = (A.e*wa + B.e*wb)/(wa+wb); A.n = (A.n*wa + B.n*wb)/(wa+wb); A.pw = Math.min(50, wa+wb); }
-        A.c += B.c; A.t = Math.max(A.t, B.t); if (B.fit){ if (A.fit && A.fit.length === B.fit.length){ for (let i=0;i<A.fit.length;i++) A.fit[i] += B.fit[i]; A.fitW += B.fitW; } else { A.fit = B.fit; A.fitW = B.fitW; } if (!A.said) A.said = B.said; }
+        A.c += B.c; A.t = Math.max(A.t, B.t); if (B.fit){ if (A.fit && A.fit.length === B.fit.length){ for (let i=0;i<A.fit.length;i++) A.fit[i] += B.fit[i]; A.fitW += B.fitW; } else { A.fit = B.fit; A.fitW = B.fitW; } if (!A.said){ A.said = B.said; A.saidKey = B.saidKey; } if (B.heard){ if (!A.heard) A.heard = B.heard; else for (const [k, v] of B.heard){ const a = A.heard.get(k); if (a){ a.n += v.n; a.w += v.w; a.best = Math.max(a.best, v.best); } else A.heard.set(k, v); } } }
         if ((B.textSize||0) > (A.textSize||0) && B.text){ A.text = B.text; A.textSize = B.textSize; A.textConf = B.textConf; if (B.label) A.label = B.label; }
         else if (!A.label || (/^(Sign|Highway sign|Warning sign|Info sign)$/.test(A.label) && B.label && !/^(Sign|Highway sign|Warning sign|Info sign)$/.test(B.label))) A.label = B.label;
-        if ((B.imgSize||0) > (A.imgSize||0) && B.img){ A.img = B.img; A.imgSize = B.imgSize; A.asp = B.asp; }
+        if ((B.imgQ ?? (B.imgSize||0)/3) > (A.imgQ ?? (A.imgSize||0)/3) && B.img){ A.img = B.img; A.imgSize = B.imgSize; A.imgQ = B.imgQ; A.asp = B.asp; }
         if (B.info && (!A.info || (B.info.px||0) > (A.info.px||0))) A.info = B.info;
         if (!A.cat && B.cat) A.cat = B.cat; if (B.up && !A.up) A.up = B.up; if (B.lit && (B.litT||0) > (A.litT||0)){ A.lit = B.lit; A.litT = B.litT; }
         if (A.fit) SIGNLIB.decide(A); B.gone = true; B.into = A; merged++; } } }
   if (merged){ W.objs = W.objs.filter(o => !o.gone); W.dirty.objs = true; }
+  posts(); if (final){ const n = W.objs.length; W.objs = W.objs.filter(o => o.sure !== false); if (W.objs.length !== n) W.dirty.objs = true; }
   return merged;
 };
 
 // ---- lane markings as clean lines (built by the post-processing worker) ----
 let frozen = [], pathStart = 0, done = []; const plain = new WeakSet();   // frozen: lines of earlier drives. done: finished pieces of this drive. liveL: pieces still growing
 const plainLine = L => { const q = plainCopy(L); plain.add(q); return q; };
-const plainCopy = L => ({id:L.id, guide:L.guide||undefined, pts:Array.from(L.pts, v=>Math.round(v*100)/100), paint:Array.from(L.paint||[]), inf:Array.from(L.inf||[]), yellow:!!L.yellow, dashed:!!L.dashed, curb:!!L.curb, soft:L.soft||undefined, ev:L.ev||1, conf:L.conf!=null?L.conf:1, inferred:L.inferred||null, grid:L.grid||undefined, ground:L.ground||undefined, double:L.double||undefined});
+const plainCopy = L => ({id:L.id, guide:L.guide||undefined, pts:Array.from(L.pts, v=>Math.round(v*100)/100), paint:Array.from(L.paint||[]), inf:Array.from(L.inf||[]), yellow:!!L.yellow, dashed:!!L.dashed, dot:L.dot||undefined, curb:!!L.curb, soft:L.soft||undefined, ev:L.ev||1, conf:L.conf!=null?L.conf:1, inferred:L.inferred||null, grid:L.grid||undefined, ground:L.ground||undefined, double:L.double||undefined});
 // A drive starts: what's on the map already stays; this drive's lines are added on top.
 // (Every line needs a name of its own: the clean-up takes lines away by name. Drives that were never cleaned up could leave the same names in different streets.)
 W.freezeLines = () => { const ids = new Set(); frozen = W.lines.map(L => { let q = plain.has(L) ? L : plainLine(L); if (ids.has(q.id)) q = plainLine({...q, id: 'R' + (W.nextId++)}); ids.add(q.id); return q; }); done = []; W.lines = frozen.slice(); liveL.clear(); pathStart = W.path.length; };
@@ -670,7 +698,7 @@ W.bed = (e, n, x) => { const h = W.elev(e, n)*x; return h - 0.12*(1 - out(off2))
 // The map is saved again and again while it grows. Finished lines, the driven path, the ground and the sign photos don't change any more, so
 // they are written once, in parts, and only what is still changing is written each time. (Writing everything each time made long drives stutter.)
 const DB = typeof STORE === 'undefined' ? null : STORE('street-mapper', 'map'), mapKey = () => W.key || 'walk', partsOf = key => 'part:' + key + ':', num = n => String(n).padStart(6, '0');
-const plainObj = ({rays, shots, F, base, votes, at, att, share, fit, fitW, ...o}) => o;
+const plainObj = ({rays, shots, F, base, votes, at, att, share, fit, fitW, heard, reads, ...o}) => o;
 const small = () => ({marks:W.marks, ix:W.ix, sidewalks:W.sidewalks, dividers:W.dividers, lanes:[...W.lanes].map(([k,v])=>[k,[Math.round(v[0]*10)/10,Math.round(v[1]*10)/10]]), origin:W.origin, nextId:W.nextId, alts:W.alts, worked:W.worked});
 // everything in one piece, for a backup file
 W.serialize = () => { const bar = []; for (const B of W.cells.b.values()) if (B.w) for (let c=0;c<BS*BS;c++) if (B.w[c]) bar.push([(B.i*BS + (c & 15)) + ',' + (B.j*BS + (c >> 4)), Math.round(B.w[c]/VOTE*10)/10]);
@@ -734,7 +762,7 @@ W.geojson = () => {
   for (const m of W.findMedians()) F.push({type:'Feature',properties:{kind:'median', fill:m.fills.join(' + '), area_m2:Math.round(m.area), trees:m.trees, island_circle:m.round},geometry:{type:'Point',coordinates:ll(m.e,m.n)}});
   // lane markings: one line per painted marking; observed and inferred stretches are separate features
   for (const L of W.lines){ const n=L.pts.length/2; let run=null;
-    const push=()=>{ if(run && run.c.length>1) F.push({type:'Feature',properties:{kind:L.curb ? (L.soft ? 'edge of pavement' : 'curb') : 'lane marking', color:L.curb?null:(L.yellow?'yellow':'white'), style:L.curb ? (L.soft ? 'the pavement ends (no curb, no paint)' : 'curb edge (no paint)'):(L.dashed?'dashed':'solid'), inferred:!!run.inf, inferred_as:run.inf?(L.inferred||'gap fill'):null, confidence:L.conf, evidence:L.ev, in_intersection_guide:!!L.guide},geometry:{type:'LineString',coordinates:run.c}}); };
+    const push=()=>{ if(run && run.c.length>1) F.push({type:'Feature',properties:{kind:L.curb ? (L.soft ? 'edge of pavement' : 'curb') : 'lane marking', color:L.curb?null:(L.yellow?'yellow':'white'), style:L.curb ? (L.soft ? 'the pavement ends (no curb, no paint)' : 'curb edge (no paint)'):(L.dot?'dotted':L.dashed?'dashed':'solid'), inferred:!!run.inf, inferred_as:run.inf?(L.inferred||'gap fill'):null, confidence:L.conf, evidence:L.ev, in_intersection_guide:!!L.guide},geometry:{type:'LineString',coordinates:run.c}}); };
     for (let i=0;i<n;i++){ const inf=!!(L.inf&&L.inf[i]); if(!run||run.inf!==inf){ const keep=run&&run.c.length?run.c[run.c.length-1]:null; push(); run={inf,c:keep?[keep]:[]}; } run.c.push(ll(L.pts[i*2],L.pts[i*2+1])); }
     push(); }
   for (const k of W.marks) F.push({type:'Feature',properties:{kind:'road marking', marking:k.kind, direction:k.sub||null, text:k.text||null, color:k.yellow?'yellow':'white', length_m:k.ls, width_m:k.ld, heading_deg:Math.round(((k.hd*180/Math.PI)%360+360)%360)},geometry:{type:'Point',coordinates:ll(k.e,k.n)}});

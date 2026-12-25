@@ -46,17 +46,26 @@ var SIGNLIB = (() => {
   L.title = id => { const q = L.name(id); return q ? q.replace(/ ?\((plaque|left|overhead|post-mounted|right|with distance|symbol|symbol plaque|1-line plaque|2-line plaque)\)/ig, '').replace(/^Right \(Left\) /, '').replace(/^Horizontal Alignment - /, '').replace(/^Intersection Warning - (.*)$/, '$1 ahead').replace(/^Mandatory Movement Lane Control - /, '').trim() : null; };
   // Sure enough for the map? Rules from 147 real signs: a likeness of 0.62 was right for all but guide signs; below that the next sign must be far behind.
   L.sure = (q, W = 1) => { const need = /^(M|D|G)/.test(q.id) ? 0.68 : 0.62; return q.a > Math.max(q.none, q.light) + 0.05 && (q.a >= need && q.lead >= 0.05 || W >= 1.2 && q.a >= need - 0.07 && q.lead >= 0.14); };
-  // One more look at the sign ob. px: its size in the picture, k: 1, or less when the car has hardly moved since the last look.
-  L.look = (ob, f, px, k = 1) => { const w = k*Math.min(1.5, Math.max(0.15, (px/28)**1.5)); if (!ob.fit || ob.fit.length !== f.length){ ob.fit = new Float32Array(f.length); ob.fitW = 0; } for (let i=0;i<f.length;i++) ob.fit[i] += f[i]*w; ob.fitW += w; L.decide(ob); };
+  // One more look at the sign ob. px: its size in the picture, q: how crisp it is (V.crisp), k: 1, or less when the car has hardly moved since the last look.
+  L.look = (ob, f, px, k = 1, q = null) => { const w = k*Math.min(1.5, Math.max(0.15, q == null ? (px/28)**1.5 : (Math.min(14, q)/9)**2*Math.min(1.2, (px/22)**0.5))); if (!ob.fit || ob.fit.length !== f.length){ ob.fit = new Float32Array(f.length); ob.fitW = 0; } for (let i=0;i<f.length;i++) ob.fit[i] += f[i]*w; ob.fitW += w; L.decide(ob); };
+  // Which sign of the catalogue has these words in its name? At least two of them, and nearly all of both sides. {code, id, name, kind} or null.
+  let named = null; const words = t => String(t||'').toUpperCase().replace(/\([^)]*\)/g, ' ').replace(/[^A-Z]+/g, ' ').split(' ').filter(w => w.length > 1);
+  L.byWords = text => { if (!L.index || typeof SIGNDB === 'undefined') return null; const W = words(text), big = w => w.length > 3; if (W.filter(big).length < 2 || W.length > 9) return null;
+    if (!named) named = Object.keys(L.index).filter(id => FIXED.test(id) && !/_/.test(id)).map(id => [id, words(L.index[id][0])]).filter(([, n]) => n.filter(big).length > 1);
+    let best = null; for (const [id, n] of named){ let hit = 0, len = 0; const left = [...n]; for (const w of W){ const i = left.findIndex(v => SIGNDB.same(w, v)); if (i >= 0){ if (big(left[i])){ hit++; } len++; left.splice(i, 1); } } if (hit < 2) continue; const f = 2*len/(W.length + n.length); if (f >= 0.8 && (!best || f > best.f + 1e-9)) best = {f, id}; }
+    return best ? {code: L.plain(best.id), id: best.id, name: L.title(best.id), kind: L.kind(best.id)} : null; };
+  // does it look like a speed limit sign so far?
+  L.speed = ob => { if (/^R02-01_/.test(ob.lib || '')) return true; if (!L.names || !ob.fit || !(ob.fitW > 0)) return false; const q = L.best(ob.fit, ob.fitW); return /^R02-01/.test(q.id) && q.a > 0.5; };
   // What is this sign? All looks together, and the words that were read (ob.said), decide which drawing it wears.
   L.decide = ob => {
     if (!L.names || !L.index || !ob.fit || !(ob.fitW > 0) || ob.manual) return false;
     const q = L.best(ob.fit, ob.fitW), S = ob.said; if (!FIXED.test(q.id) || !L.sure(q, ob.fitW)) return false;
     const code = L.plain(q.id), base = c => (/^[A-Z]+\d+-\d+/.exec(c || '') || [''])[0]; let n = q.n;
     if (S && S.kind !== 'business'){   // words were read as well
-      if (base(S.code) === base(code)){ if (n && S.value && String(S.value) !== n && (S.conf >= 85 || q.num < 0.08)) n = String(S.value); }
+      // (tests/sign_numbers.js: with a lead of 0.13 over the other numbers the matcher was right 306 times of 306, and right whenever the reader said something else)
+      if (base(S.code) === base(code)){ if (n && S.value && String(S.value) !== n) n = q.num >= 0.13 ? n : q.num < 0.07 && S.conf >= 90 ? String(S.value) : ''; }
       else if (S.conf >= 75 && S.code !== 'D3-1' && S.code !== 'R3-5' && !(q.a >= 0.74 && q.lead >= 0.15)) return false; }   // the words name another sign, and the likeness is not that sure
-    if (q.n && n === q.n && q.num < 0.05 && !(S && String(S.value) === n)) n = '';   // a speed limit, but which number?
+    if (q.n && n === q.n && q.num < (S && String(S.value) === n ? S.conf >= 85 ? 0 : 0.03 : 0.09)) n = '';   // a speed limit, but which number? Rather none than a wrong one, unless it was clearly read as well
     let id = q.n && n !== q.n ? n ? q.stem + q.id.slice(q.stem.length).replace(/_.*/, '') + '_' + n : null : q.id; if (id && !L.index[id]) id = null;
     const draw = id && !VARY.test(id) ? id : null, old = [ob.lib, ob.flip, ob.mutcd, ob.label].join();
     if (!draw && ob.lib && ob.libA >= q.a) return false;                       // known better from before

@@ -10,7 +10,7 @@ var SIGNDB = (() => {
     ['R1-1', 'Stop', /^STOP$|\bSTOP\b(?!.*AHEAD)/, 'octagon', red, wht, R],
     ['R1-2', 'Yield', /\bYIELD\b(?!.*(AHEAD|GREEN|PED))/, 'triangle', wht, red, R],
     ['R1-3P', 'All way', /\bALL ?WAY\b|\b4 ?WAY\b/, 'wide', red, wht, R],
-    ['R2-1', 'Speed limit', /SPEED\s*LIMIT/, 'rect', wht, blk, R],
+    ['R2-1', 'Speed limit', /SPEED\s*(LIMIT|\d\d)|LIMIT\s*\d\d|\b\d\d\s*LIMIT/, 'rect', wht, blk, R],
     ['R2-4', 'Minimum speed', /MINIMUM\s*SPEED/, 'rect', wht, blk, R],
     ['R2-3P', 'Night speed limit', /\bNIGHT\b.*\bLIMIT\b/, 'rect', blk, wht, R],
     ['R2-6P', 'Fines higher', /FINES\s*(HIGHER|DOUBLE)/, 'wide', wht, blk, R],
@@ -23,6 +23,8 @@ var SIGNDB = (() => {
     ['R3-9a', 'Center lane left turn only', /CENTER\s*LANE/, 'rect', wht, blk, R],
     ['R4-1', 'Do not pass', /DO\s*NOT\s*PASS/, 'rect', wht, blk, R],
     ['R4-3', 'Slower traffic keep right', /SLOWER\s*TRAFFIC/, 'rect', wht, blk, R],
+    ['R4-16', 'Keep right except to pass', /KEEP\s*RIGHT\s*EXCEPT|EXCEPT\s*TO\s*PASS/, 'rect', wht, blk, R],
+    ['R4-5', 'Trucks use right lane', /TRUCKS\s*USE/, 'rect', wht, blk, R],
     ['R4-7', 'Keep right', /KEEP\s*RIGHT/, 'rect', wht, blk, R],
     ['R4-8', 'Keep left', /KEEP\s*LEFT/, 'rect', wht, blk, R],
     ['R5-1', 'Do not enter', /DO\s*NOT\s*ENTER/, 'circle', red, wht, R],
@@ -30,7 +32,7 @@ var SIGNDB = (() => {
     ['R5-2', 'No trucks', /NO\s*TRUCKS/, 'rect', wht, blk, R],
     ['R6-1', 'One way', /ONE\s*WAY/, 'wide', blk, wht, R],
     ['R6-3', 'Divided highway', /DIVIDED/, 'rect', wht, blk, R],
-    ['R7-1', 'No parking', /NO\s*PARKING/, 'rect', wht, red, R],
+    ['R7-1', 'No parking', /NO\s*PARKING|\bANY\s*TIME\b/, 'rect', wht, red, R],
     ['R7-4', 'No stopping', /NO\s*STOPPING/, 'rect', wht, red, R],
     ['R7-8', 'Accessible parking', /RESERVED\s*PARKING|ACCESSIBLE/, 'rect', wht, blu, R],
     ['R7-108', 'Parking time limit', /\b\d\s*HOUR\s*PARKING\b|\bPARKING\b.*\bHOUR/, 'rect', wht, grn, R],
@@ -101,7 +103,7 @@ var SIGNDB = (() => {
     ['M1-1', 'Interstate shield', /\bI-?\s?\d{1,3}\b|\bINTERSTATE\b/, 'shield', blu, wht, G],
     ['M1-4', 'US route shield', /\bUS\s?\d{1,3}\b/, 'shield', wht, blk, G],
     ['M1-5', 'State route', /\b(SR|SH|STATE|CO|HWY|ROUTE)\s?-?\d{1,3}\b/, 'circle', wht, blk, G],
-    ['D3-1', 'Street name', /\b(ST|STREET|AVE|AVENUE|RD|ROAD|DR|DRIVE|BLVD|LN|LANE|WAY|CT|PKWY|PL|CIR|HWY|TRL|PKY)\b\.?/, 'wide', grn, wht, G],
+    ['D3-1', 'Street name', /\b(ST|STREET|AVE|AVENUE|RD|ROAD|DR|DRIVE|BLVD|LN|(?<!\b(RIGHT|LEFT|THIS|BIKE|BUS|TRUCK|CENTER|TURN|ONE|ALL|NO|THE|NEXT) )(LANE|WAY)|CT|PKWY|PL|CIR|HWY|TRL|PKY)\b\.?/, 'wide', grn, wht, G],
     ['D11-1', 'Bike route', /BIKE\s*ROUTE/, 'rect', grn, wht, G],
   ];
   // Business and place signs: words that aren't traffic instructions. A few common chains help the reader
@@ -109,8 +111,27 @@ var SIGNDB = (() => {
   const CHAINS = ['MCDONALDS','STARBUCKS','TACO BELL','WENDYS','BURGER KING','SUBWAY','CHICK-FIL-A','CHIPOTLE','SONIC','DOMINOS','PIZZA HUT','KFC','ARBYS','DUNKIN','DAIRY QUEEN','JACK IN THE BOX','PANDA EXPRESS','IN-N-OUT','WHATABURGER','CULVERS','FIVE GUYS','POPEYES','LITTLE CAESARS','PANERA','DENNYS','IHOP','APPLEBEES','OLIVE GARDEN','WALMART','TARGET','COSTCO','WALGREENS','CVS','SAFEWAY','KING SOOPERS','HOME DEPOT','LOWES','SHELL','CONOCO','PHILLIPS 66','EXXON','CHEVRON','7-ELEVEN','CIRCLE K','QUIKTRIP','MAVERIK','LOVES','PILOT','FLYING J','AUTOZONE','O REILLY','CHASE','WELLS FARGO','BANK OF AMERICA','KING SOOPERS','SPROUTS','WHOLE FOODS','TRADER JOES','ALBERTSONS','KROGER','PUBLIX','HOLIDAY INN','HAMPTON','MARRIOTT','HILTON','BEST WESTERN','MOTEL 6','LA QUINTA'];
   function lev(a, b){ const m = a.length, n = b.length, d = Array.from({length: m+1}, (_, i) => [i]); for (let j=1;j<=n;j++) d[0][j] = j;
     for (let i=1;i<=m;i++) for (let j=1;j<=n;j++) d[i][j] = Math.min(d[i-1][j]+1, d[i][j-1]+1, d[i-1][j-1] + (a[i-1]===b[j-1]?0:1)); return d[m][n]; }
+  // The words traffic signs are made of. One read with a letter wrong or missing ("LMIT", "PARSING", "SPEE2") is taken for the word it is nearest to; letters that
+  // look alike count half. Only to find out which sign it is: what was read stays as it was read.
+  const WORDS = [...new Set(T.map(e => e[2].source.match(/[A-Z]{4,}/g) || []).flat().concat('SPEED LIMIT AHEAD EXCEPT PASS TRUCKS PARKING TIME ZONE ENDS BEGIN BUSES RESERVED TOWAWAY PHOTO ENFORCED TRAFFIC WEIGHT TONS BRIDGE FLASHING LIGHTS PLACES'.split(' ')))].filter(w => w.length > 3);
+  const LIKE = ['O0DQCGU', 'I1LTJ', 'S58B', 'EFPRB', 'MNHW', 'AR4', 'Z27', 'UVY', 'KXR'], near = (a, b) => a === b ? 0 : LIKE.some(g => g.includes(a) && g.includes(b)) ? 0.5 : 1;
+  const dist = (a, b) => { let p = Array.from({length: b.length+1}, (_, j) => j); for (let i=1;i<=a.length;i++){ const q = [i]; for (let j=1;j<=b.length;j++) q[j] = Math.min(p[j] + 1, q[j-1] + 1, p[j-1] + near(a[i-1], b[j-1])); p = q; } return p[b.length]; };
+  const seen = new Map(), word = w => { if (w.length < 4 || /^\d+$/.test(w) || WORDS.includes(w)) return w; let q = seen.get(w); if (q != null) return q; let best = null, d1 = 9, d2 = 9; for (const v of WORDS){ if (Math.abs(v.length - w.length) > 2) continue; const d = dist(w, v); if (d < d1){ d2 = d1; d1 = d; best = v; } else if (d < d2) d2 = d; }
+    q = best && d1 <= 0.26*best.length && d2 - d1 >= 0.5 ? best : w; if (seen.size > 500) seen.clear(); seen.set(w, q); return q; };
+  const fixed = text => String(text||'').toUpperCase().replace(/[^A-Z0-9<>\- ]+/g, ' ').split(' ').filter(Boolean).map(word).join(' ');
+  // The words of guide signs, spelled right when a letter was misread ("EUT 184", "EIGHT LANE", "Pkvy"). Words that streets are often named after are left alone.
+  const GUIDE = 'EXIT ONLY LANE LANES RIGHT LEFT MILE MILES NEXT NORTH SOUTH EAST WEST PKWY PARKWAY BLVD AVENUE STREET ROAD DRIVE AIRPORT DOWNTOWN HOSPITAL TRUCKS WEIGH STATION REST AREA SERVICES FOOD LODGING CENTER CITY EXPRESS TOLL LOCAL TRAFFIC BUSINESS DISTRICT COUNTY LIMIT CREEK RIVER LAKE PARK SCHOOL BRIDGE JUNCTION AHEAD BEGINS ENDS HIGHWAY'.split(' '),
+    NAMES = new Set('MILL RIDGE HILL HILLS MAIN ROCK ROSE BEST NEST WELL WELLS BELL FORT PORT POINT GREEN BROOK FOREST GARDEN MEADOW MEADOWS SPRING SPRINGS VALLEY VIEW VISTA PINE PINES OAK OAKS CEDAR MAPLE ELM PEAK STONE WOOD WOODS FIELD FARM RANCH HORSE EAGLE HAWK FOX DEER BEAR WOLF WOLFE LION CASTLE FOUNDERS PLUM CRYSTAL PARKER FIRST SECOND THIRD FOURTH FIFTH SIXTH SEVENTH EIGHTH NINTH TENTH LIBERTY UNION GRAND SUMMIT CANYON MESA COAL GOLD SILVER IRON DATE GATE LOVE LIME LINE PALM BALL HALL WALL COLE DALE POLE TEST'.split(' '));
+  const spell1 = (w, after) => { const U = w.toUpperCase(); if (!/^[A-Z]{3,}$/.test(U) || GUIDE.includes(U) || NAMES.has(U)) return w; let v = null;
+    if (/^\d{1,3}[A-C]?$/i.test(after || '') && /^(E.{0,2}T|.?XIT|EXI.|EX[IL]?)$/.test(U)) v = 'EXIT'; else if (/^PK.Y$/.test(U)) v = 'PKWY'; else { const lim = U.length <= 4 ? 0.5 : U.length <= 6 ? 1 : 1.5; let d1 = 9, d2 = 9; for (const g of GUIDE){ if (Math.abs(g.length - U.length) > 1) continue; const d = dist(U, g); if (d < d1){ d2 = d1; d1 = d; v = g; } else if (d < d2) d2 = d; } if (!(d1 <= lim && d2 - d1 >= 0.5)) v = null; }
+    return v == null ? w : w === U ? v : v[0] + v.slice(1).toLowerCase(); };
+  const spell = text => { const A = String(text||'').split(/\s+/).filter(Boolean); return A.map((w, i) => spell1(w, A[i+1])).join(' '); };
   // match(text, colour hint) -> {code, name, shape, bg, fg, kind, value} or null
   function match(text, hint){
+    const a = match1(text, hint); if (a && a.kind !== 'business' && a.code !== 'D3-1') return a;
+    const t = fixed(text), b = t !== String(text||'').toUpperCase().trim() ? match1(t, hint) : null; return b && b.kind !== 'business' && b.code !== 'D3-1' ? b : a;
+  }
+  function match1(text, hint){
     const U = ' ' + String(text||'').toUpperCase().replace(/[^A-Z0-9<>\- ]+/g, ' ').replace(/\s+/g, ' ').trim() + ' ';
     if (U.trim().length < 1) return null;
     const num = U.match(/\b(\d{2})\b/);
@@ -134,6 +155,7 @@ var SIGNDB = (() => {
     if (/[A-Z]{4,}/.test(U) && (U.match(/[A-Z0-9]/g) || []).length >= 6) return {code: 'business', name: String(text).trim().slice(0, 40), shape: 'wide', bg: null, fg: null, kind: B};
     return null;
   }
-  return {match, list: T.map(([code, name, , shape, bg, fg, kind]) => ({code, name, shape, bg, fg, kind}))};
+  const same = (a, b) => a === b || a.length > 3 && b.length > 3 && Math.abs(a.length - b.length) < 3 && dist(a, b) <= 0.26*b.length;   // the same word, a letter misread at most
+  return {match, same, spell, list: T.map(([code, name, , shape, bg, fg, kind]) => ({code, name, shape, bg, fg, kind}))};
 })();
 if (typeof module !== 'undefined') module.exports = SIGNDB;

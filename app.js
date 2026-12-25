@@ -436,6 +436,20 @@ function rawPose(t = performance.now()){
 // height. Works for any mount, any phone, and for videos (which have no tilt sensor).
 const LANE_W = CALIB.LANE_W;
 V.vidT = () => S.source==='video' ? video.currentTime : null;
+// When was the picture taken that the camera shows right now? Not "now": it can be a whole camera frame old (33 ms, a metre on the highway) and older still
+// when the page was busy. A VideoFrame made of the <video> carries the camera's own clock. That clock and the page's run alike, so the smallest difference
+// between the two over the last pictures is the camera's fixed delay (nav.js learns how long that is); whatever a picture has on top of it is its age.
+const SHOT = {d: [], bad: 0};
+function shotT(){
+  const now = performance.now(); if (S.source !== 'live' || SHOT.bad > 4 || typeof VideoFrame === 'undefined') return now;
+  let ts; try { const f = new VideoFrame(video); ts = f.timestamp/1000; f.close(); } catch(e){ SHOT.bad++; return now; }
+  const D = SHOT.d, d = now - ts; if (!isFinite(d)){ SHOT.bad++; return now; }
+  if (D.length && Math.abs(d - D[D.length-1]) > 1500) D.length = 0;   // the camera was started anew
+  D.push(d); if (D.length > 90) D.shift(); const q = D.slice().sort((a, b) => a - b), off = q[Math.min(2, q.length >> 3)];
+  if (q.length > 20 && q[q.length >> 1] - off > 300){ SHOT.bad = 9; return now; }   // a clock that stands still or runs at another speed is of no use
+  SHOT.age = Math.max(0, Math.min(400, d - off)); SHOT.ts = ts; return now - SHOT.age;
+}
+V.shotT = shotT;
 const median = a => { const s = [...a].sort((x,y)=>x-y); return s[s.length>>1]; };
 function imageLines(dots, cam){
   let pool = dots.map(d=>({u:d.u, v:d.v})); const out = [], tol = Math.max(3, cam.vw*0.008);
@@ -566,20 +580,22 @@ function trackAt(t){
   const a = T[i-1], b = T[i], k = Math.max(0, Math.min(1, (t - a.t)/Math.max(1e-3, b.t - a.t)));
   return {e: a.e + (b.e-a.e)*k, n: a.n + (b.n-a.n)*k, sp: a.sp + (b.sp-a.sp)*k, hd: a.hd + angDiff(b.hd, a.hd)*k};
 }
-function baseNow(){
+function baseNow(tn = performance.now()){
   if (S.source==='video' && S.track){ const p = trackAt(video.currentTime); S.pos.e = p.e; S.pos.n = p.n; S.speed = p.sp; S.travel = p.hd; S.travelOk = true; W.addPath(p.e, p.n, null); return {e:p.e, n:p.n, hd:p.hd + yaw()}; }
   // car: motion read off the lane lines (Post), instead of a straight line / between GPS fixes
-  const pp = set.mode==='car' && Post.on ? (S.source==='video' ? Post.poseAt(video.currentTime, vidSpeed()) : (Post.pose && Post.pose.t!=null && performance.now()/1000 - Post.pose.t < 1 ? Post.poseAt(performance.now()/1000, S.speed||0) : null)) : null;
-  if (pp && driving()){ const now = performance.now(); S.speed = NAV.speed(now); if (NAV.gyro(now)) pp.hd = NAV.heading(now); }
+  const pp = set.mode==='car' && Post.on ? (S.source==='video' ? Post.poseAt(video.currentTime, vidSpeed()) : (Post.pose && Post.pose.t!=null && tn/1000 - Post.pose.t < 1 ? Post.poseAt(tn/1000, S.speed||0) : null)) : null;
+  if (pp && driving()){ const now = tn; S.speed = NAV.speed(now); if (NAV.gyro(now)) pp.hd = NAV.heading(now); }
   if (pp){ if (S.source==='video'){ S.pos.e = pp.e; S.pos.n = pp.n; W.addPath(pp.e, pp.n, null); } return {e:pp.e, n:pp.n, hd:pp.hd + yaw()}; }
   if (S.source==='video'){ const t = video.currentTime, dt = S.vT != null && t >= S.vT ? Math.min(1, t - S.vT) : t; S.vT = t; S.vDist = (S.vDist || 0) + dt*vidSpeed();
     S.pos.e = S.start.e; S.pos.n = S.start.n + S.vDist; W.addPath(S.pos.e, S.pos.n, null); return {e:S.pos.e, n:S.pos.n, hd:yaw()}; }
-  const p = predict(performance.now()); return {e:p.e, n:p.n, hd:camHeading()};
+  const p = predict(tn); return {e:p.e, n:p.n, hd:camHeading()};
 }
 function toWorld(gp, base){ const s=Math.sin(base.hd), c=Math.cos(base.hd); return {e: base.e + gp.fwd*s + gp.right*c, n: base.n + gp.fwd*c - gp.right*s}; }
 // Live, a box around a sign is drawn where the sign is now, not where it was in the AI's photo: anchor() remembers its
 // place in the world, boxNow() looks at that place from where the car is at this moment (null once it is passed).
 // one look at a sign or signal, for things.js: from where, in which direction, how big
+// a look at something that stands on the ground: its foot at (u, v), its width there, its top (null: out of the picture), q: how coarse the picture is
+const footAt = (u, v, wpx, topV, q, sa, base, pose, cam) => { const g = V.atDistance(u, v, 1, cam, pose), te = g.up - pose.h; if (te > -0.02) return null; return THINGS.foot({e: base.e, n: base.n, ch: pose.h, az: base.hd + Math.atan2(g.right, g.fwd), te, aw: wpx/cam.f, px: wpx, q, sa, tt: topV != null ? V.atDistance(u, topV, 1, cam, pose).up - pose.h : null, far: -pose.h/te}); };
 const lookAt = (x, y, w, h, o, base, pose, cam) => { const cx = x + w/2, cy = y + h/2, g = V.atDistance(cx, cy, 1, cam, pose), px = o === 'tlight' ? Math.max(w, h) : w; return THINGS.look({e: base.e, n: base.n, ch: pose.h, az: base.hd + Math.atan2(g.right, g.fwd), te: g.up - pose.h, aw: px/cam.f*Math.cos(Math.atan((cx - cam.vw/2)/cam.f)), px}); };
 const anchor = (gp, base, cam, w, h) => gp.up == null ? null : {...toWorld(gp, base), up: gp.up, w: w*gp.dist/cam.f, h: h*gp.dist/cam.f};
 function boxNow(at, base, cam, pose){
@@ -603,7 +619,7 @@ function freeze(who){
 async function loop(){
   if (!S.running) return;
   if (video.readyState < 2 || !V.segOk){ setTimeout(loop, 150); return; }
-  const cam = camModel(), pose = poseNow(), base = baseNow(), canMap = !!S.fix, pic = freeze('scene'), tPic = performance.now(); base.t = tPic; base.vt = video.currentTime;
+  const pic = freeze('scene'), tPic = shotT(), cam = camModel(), pose = poseNow(tPic), base = baseNow(tPic), canMap = !!S.fix; base.t = tPic; base.vt = video.currentTime;
   const doDet = set.useDet && V.detOk && (S.iter++ % mode().det === 0);
   try {
     const detP = doDet ? (async()=>{ const t0=performance.now(); const hv = V.horizonV(cam, pose), dash = V.dashV > 0 ? V.dashV : cam.vh;
@@ -866,7 +882,7 @@ function groundAhead(r, cam, pose, base, wN, near, far){
     if (gP[0] > 0.03*t) W.voteGround(e, n, 'road', w*gP[0]); if (gQ[1] > 0.03*t) W.voteGround(e, n, 'sidewalk', w*gQ[1]); if (gQ[2] > 0.03*t) W.voteGround(e, n, 'grass', w*gQ[2]); } }
 // Scene mask -> ground votes, object sightings and point-cloud points.
 function integrate(pic, r, cam, pose, base, canMap){
-  const {lab, W:MW, H:MH} = r, sx = cam.vw/MW, sy = cam.vh/MH, marks = [], pts = [];
+  const {lab, W:MW, H:MH} = r, sx = cam.vw/MW, sy = cam.vh/MH, marks = [], pts = [], feet = [], cell = 0.6*Math.max(sx, sy)/cam.f;
   const night = r.night, wN = night ? 0.45 : 1, maxG = night ? Math.min(mode().maxG, 11) : mode().maxG;
   // sidewalks are worth reaching for far out (across a wide road, down a side street): in daylight only the
   // sidewalk class is taken past the normal ground range, at the low weight distance already gives it
@@ -940,13 +956,13 @@ function integrate(pic, r, cam, pose, base, canMap){
       extra = {r: Math.max(2, d*0.12), info: tl};
     } else {
       if (b.touchesBottom) continue;
-      gp = V.toGround(u, v, cam, pose, b.o==='house' ? mode().maxO+10 : mode().maxO); if (!gp) continue;
+      gp = V.toGround(u, v, cam, pose, b.o==='pole' || b.o==='tree' ? Math.max(60, mode().maxO) : mode().maxO); if (!gp) continue;   // (beside the road a pole leaves an upright picture some 25 m ahead)
       if (set.mode==='car'){
         if (gp.fwd < 4) continue;                                   // hood / dashboard
         if (Math.abs(gp.right) < 1.3 && gp.fwd < 12) continue;      // nothing but cars stands in your own lane just ahead
         if (night && ['shrub','railing','bench','planter','steps','fountain','flag','mailbox','hydrant','meter'].includes(b.o)) continue;   // too small to trust at night from a moving car
       }
-      if (night && gp.dist > (b.o==='house'?25:15)) continue;
+      if (night && gp.dist > (b.o==='pole'?25:15)) continue;
       w = b.touchesSide ? 0 : wpx*gp.dist/cam.f;                  // cut off by the frame edge: width unknown
       if (!b.touchesTop) h = V.heightAt(u, b.y0*sy, gp.dist, cam, pose);   // top out of frame: height unknown
       // low "trees" are shrubs; short "poles" are utility boxes or bollards
@@ -970,7 +986,10 @@ function integrate(pic, r, cam, pose, base, canMap){
       const fast = set.mode!=='walk' ? Math.min(3, Math.max(1, (S.speed||0)/8)) : 1;   // at speed, each thing is seen only a couple of times
       // the trained sign finder is far better at signs and signals: once it runs, the scene AI's coarse patches are not needed
       const wp = toWorld(gp, base), thing = /sign|tlight/.test(b.o); let ob = null;
-      if (!thing) ob = W.sight(b.o, wp.e, wp.n, w, h, false, hd, wN*fast, img, wpx, extra);
+      if (/^(pole|box|light|tree|shrub)$/.test(b.o)){                // placed by several looks together, below
+        const tree = /tree|shrub/.test(b.o), foot = (b.br - b.bl + 1)*sx, tall = (b.y1 - b.y0 + 1)*sy; if (tree ? b.touchesSide || wpx > cam.vw*0.4 : tall < 3*sy || tall < foot*0.9) continue;
+        const look = footAt(u, v, tree ? wpx : foot, b.touchesTop ? null : b.y0*sy, tree ? Math.max(cell, 0.12*wpx/cam.f) : cell, tree ? 0.6 : 0.8, base, pose, cam); if (look) feet.push({o: tree ? 'tree' : 'pole', look, px: wpx, ev: wN < 1 ? 0.7 : 1}); }
+      else if (!thing){ if (set.mode !== 'car' || b.o !== 'fence') ob = W.sight(b.o, wp.e, wp.n, w, h, false, hd, wN*fast, img, wpx, extra); }   // (from a car, walls and fences are traced as lines after the drive)
       else if (!V.slOk){ const look = lookAt(b.x0*sx, b.y0*sy, wpx, (b.y1-b.y0+1)*sy, b.o, base, pose, cam); look.sa = 0.5; ob = W.sightAll([{o: b.o, look, hd, px: wpx, cat: signBox && signBox.cat, label: extra && extra.label, info: extra && extra.info, snap: img ? () => img : null}], 'm' + r.t + ':' + b.x0 + ',' + b.y0, {e: base.e, n: base.n, ch: pose.h})[0]; }
       if (ob && signBox) SR.offer(ob, pic, signBox.x, signBox.y, signBox.w, signBox.h, signRead);
       if (ob && b.o==='tlight'){ if (extra.info?.lit){ ob.lit = extra.info.lit; ob.litT = Date.now(); } }
@@ -987,6 +1006,10 @@ function integrate(pic, r, cam, pose, base, canMap){
     if (V.slOk && /sign|tlight/.test(b.o)) continue;                 // the sign finder boxes those itself
     marks.push({u, v: b.o==='sign' ? (b.y1+1)*sy : v, x0:b.x0*sx, y0:b.y0*sy, x1:(b.x1+1)*sx, y1:(b.y1+1)*sy, text:`${label} · ${gp.dist.toFixed(1)} m`, o:b.o, at: anchor(gp, base, cam, wpx, (b.y1-b.y0+1)*sy)});
   }
+  if (canMap){   // what this picture should have shown: near enough, in the rows looked at, nothing in front of it, and no pole (or tree) where it stands
+    const y0 = r.y0 || 0, y1 = r.y1 || MH, seen = (ob, p) => { const tree = /tree|shrub/.test(ob.o); if (p.d < 6 || p.d > (night ? 14 : 38)) return 0; const a = p.az - base.hd, f = Math.cos(a)*p.d, s = Math.sin(a)*p.d, q = V.project(f, s, cam, pose, 0), t = V.project(f, s, cam, pose, Math.min(2.2, (ob.h||3)*0.8)); if (!q || !t || q.u < cam.vw*0.06 || q.u > cam.vw*0.94) return 0;
+      const xa = Math.floor(q.u/sx), ya = Math.floor(t.v/sy), yb = Math.floor(q.v/sy); if (ya < y0 + 1 || yb >= y1 - 1 || yb - ya < 3) return 0; let n = 0, veh = 0, same = 0; for (let y=ya;y<=yb;y++) for (let x=Math.max(0, xa-2);x<=Math.min(MW-1, xa+2);x++){ const c = V.CLASSES[lab[y*MW+x]]; n++; if (!c || c.kind === 'veh') veh++; else if (tree ? c.o === 'tree' : /pole|tlight|sign/.test(c.o||'')) same++; } return same || veh > n*0.2 ? 0 : p.d > (night ? 10 : 24) ? 0.5 : 1; };
+    W.sightAll(feet, 'g' + Math.round(r.t || 0), {e: base.e, n: base.n, ch: pose.h}, seen, true); }
   if (pts.length) M3.addPoints(pts);
   return marks;
 }
@@ -999,7 +1022,7 @@ function integrateSL(pic, dets, cam, pose, base, canMap){
     if (V.pillars && V.pillars[Math.max(0, Math.min(63, Math.floor(cx/cam.vw*64)))]) continue;          // behind a windshield pillar
     if (V.isFrozen(b.x, b.y, b.x+b.w, b.y+b.h, cam)) continue;                                    // stays put while driving: in the car
     if (set.mode!=='walk' && b.y + b.h > V.dashAt(cx, cam) - 0.04*cam.vh) continue;                 // on the dash edge
-    const look = lookAt(b.x, b.y, b.w, b.h, b.o, base, pose, cam), it = {b, o: b.o, look, hd: base.hd + Math.PI, px: b.w, asp: b.w/b.h, snap: () => V.snap(pic, b.x, b.y, b.w, b.h)};
+    const look = lookAt(b.x, b.y, b.w, b.h, b.o, base, pose, cam), it = {b, o: b.o, look, hd: base.hd + Math.PI, px: b.w, asp: b.w/b.h, q: b.q, snap: () => V.snap(pic, b.x, b.y, b.w, b.h)};
     it.ipx = b.x > 2 && b.y > 2 && b.x + b.w < cam.vw - 2 && b.y + b.h < cam.vh - 2 ? b.w : b.w*0.4;   // a picture with a part missing is only better than none
     if (b.o === 'sign'){
       // with the matcher's answer (V.matchSigns) even an unsure find can count, and one that looks like nothing in the catalogue does not
@@ -1030,7 +1053,7 @@ function integrateSL(pic, dets, cam, pose, base, canMap){
     const m = w*0.8 + cam.vw*0.02; if (!tiles.some(t => q.u > t.x + m && q.u < t.x + t.w - m && q.v > t.y + m && q.v < t.y + t.h - m)) return 0; const c = V.CLASSES[S.seg.lab[V.cell(S.seg, cam, q.u, q.v)]]; return c && c.kind === 'veh' ? 0 : w < 22 ? 0.5 : 1; };
   const obs = canMap ? W.sightAll(L, 's' + Math.round(base.t || 0), {e: base.e, n: base.n, ch: pose.h}, seen) : [];
   L.forEach((it, i) => { const b = it.b, ob = obs[i]; if (it.veto) return; let d = it.d, at;
-    if (ob){ ob.byModel = true; showSign(ob); if (b.o === 'sign') SR.offer(ob, pic, b.x, b.y, b.w, b.h, signRead); d = Math.hypot(ob.e - base.e, ob.n - base.n); at = {e: ob.e, n: ob.n, up: ob.up, w: b.w*d/cam.f, h: b.h*d/cam.f}; }
+    if (ob){ ob.byModel = true; showSign(ob); if (b.o === 'sign' && it.ipx === b.w) SR.offer(ob, pic, b.x, b.y, b.w, b.h, signRead, b.q); d = Math.hypot(ob.e - base.e, ob.n - base.n); at = {e: ob.e, n: ob.n, up: ob.up, w: b.w*d/cam.f, h: b.h*d/cam.f}; }
     else at = anchor(V.atDistance(b.x + b.w/2, b.y + b.h/2, d, cam, pose), base, cam, b.w, b.h);
     if (!set.debugOv && !(ob && ob.sure) && !(b.o === 'sign' ? (b.fit ? b.p >= 0.45 : it.ev === 1) : b.s >= 0.5)) return;   // an unsure look counts for the map, but is not shown as if it were a sign
     marks.push({u: b.x + b.w/2, v: b.y + b.h, x0: b.x, y0: b.y, x1: b.x+b.w, y1: b.y+b.h, text: `${ob && ob.label || it.label} · ${d.toFixed(0)} m`, o: b.o, at}); });
@@ -1070,6 +1093,7 @@ function integrateDet(pic, dets, cam, pose, base, canMap){
       const tl = spec.o==='tlight' ? V.lightInfo(pic, x, y, w, h, gp) : null;
       if (tl && (V.slOk || !V.night.on && !tl.housing)) continue;
       const ob = /stop|tlight/.test(spec.o) ? W.sightAll([{o: spec.o, look: lookAt(x, y, w, h, spec.o, base, pose, cam), hd: base.hd + Math.PI, px: w, cat: spec.o === 'stop' ? 'regulatory' : null, label: spec.o === 'stop' ? 'Stop' : null, info: tl, snap: img ? () => img : null}], 'd' + (base.t || 0) + ':' + Math.round(x), {e: base.e, n: base.n, ch: pose.h})[0]
+        : spec.ground ? ((look = footAt(x + w/2, y + h, w, y, 1.5/cam.f, 0.3, base, pose, cam)) => look && W.sightAll([{o: spec.o, look, hd: base.hd + Math.PI, px: w}], 'd' + (base.t || 0) + ':' + Math.round(x), {e: base.e, n: base.n, ch: pose.h}, null, true)[0])()
         : W.sight(spec.o, wp.e, wp.n, 0, 0, false, base.hd+Math.PI, V.night.on?0.6:1, img, w, {});
       if (ob && spec.o==='stop') SR.offer(ob, pic, x, y, w, h, signRead);
       if (tl){ const o2 = out[out.length-1]; o2.text = 'Traffic light · ' + [tl.lit, tl.heads>1 ? tl.heads+' lamps '+tl.orient : null, tl.mount].filter(Boolean).join(' · ') + ` · ${gp.dist.toFixed(0)} m`; o2.lit = tl.lit; }

@@ -207,7 +207,7 @@ function bySquare(pts, f){ const n = pts.length/2; let i0 = 0, a = 0, b = 0; for
 const spanOf = new Map(); let lineNo = 0;
 function syncLines(){
   const now = new Set(W.lines); for (const [L, S] of spanOf) if (!now.has(L)){ for (const s of S){ s.c.spans.delete(s); s.c.sum = (s.c.sum - s.sum)|0; } spanOf.delete(L); }
-  for (const L of W.lines){ if (spanOf.has(L)) continue; const S = [], p = L.pts, A = L.paint && L.paint.length ? L.paint : null, I = L.inf && L.inf.length ? L.inf : null, o = lineNo++, kind = (L.yellow ? 1 : 0) + (L.dashed ? 2 : 0) + (L.curb ? 4 : 0) + (L.soft ? 8 : 0) + (L.guide ? 16 : 0) + (L.double ? 32*({'dashed-left': 2, 'dashed-right': 3}[L.double] || 1) : 0);
+  for (const L of W.lines){ if (spanOf.has(L)) continue; const S = [], p = L.pts, A = L.paint && L.paint.length ? L.paint : null, I = L.inf && L.inf.length ? L.inf : null, o = lineNo++, kind = (L.yellow ? 1 : 0) + (L.dashed ? 2 : 0) + (L.dot ? 512 : 0) + (L.curb ? 4 : 0) + (L.soft ? 8 : 0) + (L.guide ? 16 : 0) + (L.double ? 32*({'dashed-left': 2, 'dashed-right': 3}[L.double] || 1) : 0);
     bySquare(p, (c, i0, i1) => { let h = kind + 7; for (let i=i0;i<=i1;i++) h = mix(h, Math.round(p[i*2]*50)*3 + Math.round(p[i*2+1]*50)*5 + (A ? A[i] : 1) + 2*(I ? I[i] : 0)); const s = {L, c, i0, i1, o, sum: h}; S.push(s); c.spans.add(s); c.sum = (c.sum + h)|0; }); spanOf.set(L, S); }
 }
 // Lines as drawn: the tracked points wobble a few tens of centimetres from frame to frame; real paint doesn't.
@@ -226,6 +226,8 @@ function smoothPts(L){
   if (n > 1){ out[0] = L.pts[0]; out[1] = L.pts[1]; out[n*2-2] = L.pts[n*2-2]; out[n*2-1] = L.pts[n*2-1]; }
   smoothCache.set(L, {src: L.pts, pts: out}); return out;
 }
+// how far along its line every point lies (m); a gap counts as nothing
+function along(L){ const P = smoothPts(L), c = smoothCache.get(L); if (!c.cum){ const n = P.length/2, A = c.cum = new Float64Array(n); for (let i=1;i<n;i++){ const d = Math.hypot(P[i*2]-P[i*2-2], P[i*2+1]-P[i*2-1]); A[i] = A[i-1] + (d > 12 ? 0 : d); } } return c.cum; }
 // the points of a square's lines by where they lie (6 m), each with its direction: [e, n, along e, along n, curb, line, point, order, is it an end]
 function near(c){ if (c.near && c.nearSum === c.sum) return c.near; const G = c.near = []; c.nearSum = c.sum;
   for (const s of c.spans){ if (s.L.guide) continue; const P = smoothPts(s.L), n = P.length/2; for (let i=s.i0;i<=s.i1;i++){ const a = Math.max(0, i-1), b = Math.min(n-1, i+1), de = P[b*2]-P[a*2], dn = P[b*2+1]-P[a*2+1], l = Math.hypot(de, dn); if (!l) continue; const e = P[i*2], nn = P[i*2+1];
@@ -443,7 +445,7 @@ function model(ob){
       g.rotation.y=-(ob.hd||0); break; }
     case 'shrub': { const w=Math.min(3,Math.max(0.8,ob.w||1.5)); const b=new THREE.Mesh(new THREE.IcosahedronGeometry(w/2,2),MAT.leaf1); b.scale.y=0.7; b.position.y=w*0.3; g.add(b); break; }
     case 'box': g.add(box(0.6,Math.max(0.6,Math.min(1.6,ob.h||1)),0.5,MAT.pole)); break;
-    case 'pole': { const h=Math.max(4,Math.min(12,ob.h||7)); g.add(cyl(0.1,h,MAT.pole)); break; }
+    case 'pole': { const h=Math.max(2,Math.min(12,ob.h||7)); g.add(cyl(0.1,h,MAT.pole)); break; }
     case 'light': { const h=Math.max(5,Math.min(12,ob.h||8)); g.add(cyl(0.1,h,MAT.pole)); const arm=box(1.4,0.08,0.08,MAT.pole,h); arm.position.x=0.6; g.add(arm); const l=box(0.6,0.15,0.3,MAT.cap,h-0.1); l.position.x=1.2; g.add(l); break; }
     case 'sign': { const c=ob.cat, biz = c==='business', big = c==='guide' && ob.shape !== 'shield' || biz;
       // size and mounting height as measured; the face carries the words that were read off it, in the sign's real outline
@@ -625,6 +627,9 @@ function drawLines(c){
     if (L.curb){ // the curb itself: a 20 cm concrete edge, drawn whole (it is never "dashed")
       let was = -1; for (const [e, nn, re, rn, , inf, hid, gap] of at){ if (hid || (inf && !M.inferred)){ was = -1; continue; } const y = UP(e, nn), k = curb.v.length/3; for (const [x0, y0, x1, y1, nx, ny] of [[-0.1, 0, -0.1, 0.15, -1, 0], [-0.1, 0.15, 0.1, 0.15, 0, 1], [0.1, 0.15, 0.1, 0, 1, 0]]){ curb.v.push(e + re*x0, y + y0, -(nn + rn*x0), e + re*x1, y + y1, -(nn + rn*x1)); for (let q=0;q<2;q++) curb.n.push(re*nx, ny, -rn*nx); }
         if (was >= 0 && !gap) for (let q=0;q<3;q++){ const a = was + q*2, b = k + q*2; curb.i.push(a, a+1, b, a+1, b+1, b); } was = k; } continue; }
+    // a dotted line (a lane that ends or leaves): 3 ft strokes, 9 ft apart, all along it
+    if (L.dot){ const D = along(L); for (let k=1;k<at.length;k++){ const a = at[k-1], b = at[k], c0 = D[s.i0 + k - 1], c1 = D[s.i0 + k], inf = a[5] || b[5]; if (a[6] || b[6] || b[7] || c1 - c0 < 0.01 || inf && !M.inferred) continue; const B = buf[(L.yellow ? 'y' : 'w') + (inf ? 'i' : 'o')] || (buf[(L.yellow ? 'y' : 'w') + (inf ? 'i' : 'o')] = {v: [], i: []});
+        for (let q=Math.floor(c0/3.66)*3.66;q<c1;q+=3.66){ const u0 = Math.max(c0, q), u1 = Math.min(c1, q + 0.92); if (u1 - u0 < 0.02) continue; const o = B.v.length/3; for (const u of [u0, u1]){ const t = (u - c0)/(c1 - c0), ce = a[0] + (b[0]-a[0])*t, cn = a[1] + (b[1]-a[1])*t, re = a[2]*0.1, rn = a[3]*0.1, y = UP(ce, cn) + 0.09; B.v.push(ce - re, y, -(cn - rn), ce + re, y, -(cn + rn)); } B.i.push(o, o+1, o+2, o+1, o+3, o+2); } } continue; }
     // double line: two stripes 10 cm apart; a passing zone has one of them broken (the one on the dashed side)
     const dbl = L.yellow && L.double, half = dbl ? 0.06 : L.yellow && !L.dashed ? 0.08 : 0.075; for (const [shift, broken] of dbl ? [[-0.125, L.double === 'dashed-left'], [0.125, L.double === 'dashed-right']] : [[0, !!L.dashed]]){
       let was = -1, wasKey = null; for (const [e, nn, re, rn, painted, inf, hid, gap] of at){ const on = (dbl ? !hid && (!broken || painted) : painted) && (M.inferred || !inf); if (!on){ was = -1; continue; } const key = (L.yellow ? 'y' : 'w') + (inf ? 'i' : 'o'), ce = e + re*shift, cn = nn + rn*shift, y = UP(ce, cn) + 0.09, point = B => { const k = B.v.length/3; B.v.push(ce - re*half, y, -(cn - rn*half), ce + re*half, y, -(cn + rn*half)); return k; };

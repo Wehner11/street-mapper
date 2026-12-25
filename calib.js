@@ -120,12 +120,68 @@ var CALIB = (() => {
           const sp = g.items.map(x => x.span).sort((a, b) => a - b)[g.items.length >> 1];
           return {A:vp.u - B*vp.v, B, n:fr, span:sp}; }).filter(g => g.n >= Math.max(2, frames.length*0.15)); }
     }; }
+  // ---- streets without a painted line ----
+  // Straight pieces of everything that runs along the road, as the lane model marks it (maps: 0-2 paint, 3 the road's edge: curbs, sidewalks), in the
+  // level picture, measured from its centre: [{x, y: middle, dx, dy: direction, n: points, L: length, ch, m: how clear}]
+  function segs(maps, chs, crop, cam, roll, und){
+    const out = [], c = Math.cos(roll), s = Math.sin(roll), cx = cam.vw/2, cy = cam.vh/2, sx = crop.w/160, sy = crop.h/80;
+    const px = (x, y) => { let u = crop.x + x*sx, v = crop.y + y*sy; if (und){ const q = und(u, v); u = q.u; v = q.v; } return [(u-cx)*c - (v-cy)*s, (u-cx)*s + (v-cy)*c]; };
+    const add = (P, ch, m) => { const n = P.length; let mx = 0, my = 0; for (const p of P){ mx += p[0]; my += p[1]; } mx /= n; my /= n; let a = 0, b = 0, d = 0; for (const p of P){ const x = p[0]-mx, y = p[1]-my; a += x*x; b += x*y; d += y*y; } const th = 0.5*Math.atan2(2*b, a - d), dx = Math.cos(th), dy = Math.sin(th); let e = 0; for (const p of P) e += ((p[0]-mx)*dy - (p[1]-my)*dx)**2; out.push({x: mx, y: my, dx, dy, n, L: Math.sqrt(12*(a + d - e)/n), ch, m}); };
+    // a chain of points is cut where it stops being straight
+    const cut = (P, ch, m, cell) => { if (P.length < 5) return; const A = P[0], B = P[P.length-1], q = Math.hypot(B[0]-A[0], B[1]-A[1]) || 1, nx = -(B[1]-A[1])/q, ny = (B[0]-A[0])/q; let k = -1, w = cell*0.55; for (let i=1;i<P.length-1;i++){ const d = Math.abs((P[i][0]-A[0])*nx + (P[i][1]-A[1])*ny); if (d > w){ w = d; k = i; } } if (k < 0 && P.length <= 26) add(P, ch, m); else { if (k < 0) k = P.length >> 1; cut(P.slice(0, k+1), ch, m, cell); cut(P.slice(k), ch, m, cell); } };
+    for (const ch of chs){ const o = ch*12800; if (maps.length < o + 12800) continue;
+      for (const flat of [0, 1]){ const NA = flat ? 160 : 80, NB = flat ? 80 : 160, at = flat ? (a, b) => maps[o + b*160 + a] : (a, b) => maps[o + a*160 + b]; let live = [];   // steep ones row by row, flat ones column by column
+        const close = q => { if (q.P.length >= 5) cut(q.P.map(p => flat ? px(p[0], p[1]) : px(p[1], p[0])), ch, q.m/q.P.length, flat ? sy : sx); };
+        for (let a=0;a<NA;a++){ const R = []; for (let b=1;b<NB-1;b++){ const m = at(a, b); if (m < 90 || !(m >= at(a, b-1) && m > at(a, b+1))) continue; let i = b, j = b; while (i > 0 && b - i < 5 && at(a, i-1) >= m*0.4) i--; while (j < NB-1 && j - b < 5 && at(a, j+1) >= m*0.4) j++; if (j - i > 5) continue; let w = 0, t = 0; for (let k=i;k<=j;k++){ w += at(a, k); t += at(a, k)*(k + 0.5); } R.push([t/w, m]); }
+          const next = []; for (const q of live){ let best = null, bd = 0.8 + Math.abs(q.sl)*0.35; for (const r of R) if (!r.used){ const d = Math.abs(r[0] - (q.b + q.sl*(a + 0.5 - q.a))); if (d < bd){ bd = d; best = r; } } if (best){ best.used = 1; const sl = (best[0] - q.b)/(a + 0.5 - q.a); q.sl = q.P.length < 2 ? sl : q.sl*0.6 + sl*0.4; q.a = a + 0.5; q.b = best[0]; q.P.push([a + 0.5, best[0]]); q.m += best[1]; q.miss = 0; next.push(q); } else if (++q.miss <= 1) next.push(q); else close(q); }
+          for (const r of R) if (!r.used) next.push({P: [[a + 0.5, r[0]]], a: a + 0.5, b: r[0], sl: 0, m: r[1], miss: 0}); live = next.filter(q => { if (Math.abs(q.sl) > 1.15 && q.P.length > 2){ close(q); return false; } return true; }); }
+        live.forEach(close); } }
+    return out; }
+  // How the phone is held in the car, from those pieces. What runs along the road meets where the road goes; but a road bends and rises, so one look alone
+  // is degrees off. What the road does ahead shows a moment later, though: the car follows it, and the motion sensors feel every turn and slope. So each look
+  // waits until the car has driven what it showed (some 40 m), and the turn and the slope up to there are taken out. What is left points at one spot.
+  function mount(){
+    const KEEP = 900, AHEAD = 40, E = 1.6, G = Math.PI/180; let P = [], Q = [], R = [], s = 0, hd = 0, X0 = 0, Y0 = 0, est = null, F = 1, turn = 0, lp0 = null, lpN = 0, O = [0, 0, 0, 0, 0];   // P: the way driven, Q: looks that wait, R: pieces put right
+    // O: what the pieces no longer kept have said, as one sum (weights, and weights x place): it fades to half in 500 m. In a bend often only one curb is in view for 100 m, and one line alone
+    // does not tell tilt from aim: without this memory the answer slid along that line, up to 2 degrees
+    const fold = A => { if (!est) return; for (const q of A){ const nx = -q.dy, ny = q.dx, c = q.x*nx + q.y*ny, e = est.x*nx + est.y*ny - c, v = v2(q, (est.x - q.x)*q.dx + (est.y - q.y)*q.dy), z2 = e*e/v; if (z2 > 30) continue; const w = q.w/v/(1 + z2/3)**2; O[0] += w*nx*nx; O[1] += w*nx*ny; O[2] += w*ny*ny; O[3] += w*nx*c; O[4] += w*ny*c; } };
+    const old = (X, Y) => { const D = O[0]*O[2] - O[1]*O[1]; if (!(D > 1e-12)) return 0; const x = X - (O[2]*O[3] - O[1]*O[4])/D, y = Y - (O[0]*O[4] - O[1]*O[3])/D; return 0.5*(O[0]*x*x + 2*O[1]*x*y + O[2]*y*y)/12; };
+    const at = (z, k) => { let lo = 0, hi = P.length - 1; if (z >= P[hi].s) return P[hi][k]; if (z <= P[0].s) return P[0][k]; while (hi - lo > 1){ const m = (lo + hi) >> 1; if (P[m].s <= z) lo = m; else hi = m; } const a = P[lo], b = P[hi]; return a[k] + (b[k] - a[k])*(z - a.s)/((b.s - a.s) || 1); };
+    const smooth = i => { const t = P[i].t; let v = 0, w = 0; for (let j=i;j>=0 && t - P[j].t < 1200;j--){ v += P[j].th; w++; } for (let j=i+1;j<P.length && P[j].t - t < 1200;j++){ v += P[j].th; w++; } P[i].lp = v/w; };
+    const v2 = (q, rho) => (E*E/q.n + (rho*E*Math.sqrt(12/q.n)/q.L)**2)*2 + 4;                 // how far off its line may be at rho pixels from it (squared)
+    function take(o){ const i = P.indexOf(o.p); if (i < 0) return; const p = P[i], hp = p.th - p.lp, y0 = -Math.tan((est ? est.pitch : p.lp) + hp)*F;
+      const x0 = est ? est.x : 0, sh = Math.sin(p.hd), ch = Math.cos(p.hd);
+      for (const q of o.S){ const X = F/Math.max(1, q.y - y0); if (q.y - y0 < 8 || X > 36 || Math.abs(q.dy) < 0.11*Math.abs(q.dx)) continue;                           /* nearly level in the picture: across the road, or far beside it */
+        // which metre of the way the piece lies beside: in a bend what is on the inside has turned further than the road right ahead of the car, what is on the outside less
+        const f = Math.min(AHEAD, X*1.3), r = Math.max(-14, Math.min(14, (q.x - x0)/F*f)), qx = p.x + f*sh + r*ch, qy = p.y + f*ch - r*sh; let z = p.s + f; for (let k=0;k<4;k++){ const h = at(z, 'hd'), d = (qx - at(z, 'x'))*Math.sin(h) + (qy - at(z, 'y'))*Math.cos(h); z = Math.max(p.s, Math.min(p.s + AHEAD, z + Math.max(-6, Math.min(6, d)))); if (Math.abs(d) < 0.2) break; }
+        const dx = F*(at(z, 'hd') - p.hd), dy = -F*(hp - (at(z, 'lp') - p.lp)); R.push({x: q.x - dx, y: q.y - dy, dx: q.dx, dy: q.dy, n: q.n, L: q.L, w: q.m/255/(1 + (X/24)**4)}); }
+      if (R.length > KEEP) fold(R.splice(0, R.length - KEEP)); }
+    function solve(){ if (R.length < 25) return; turn++; let x, y;
+      const fit = (X, Y, W) => { let v = 0; for (const q of W){ const below = q.y - Y; if (below < F/40 || Math.abs(q.x - X) > 9*below){ v += q.w*Math.log(0.05); continue; } const e = (Y - q.y)*q.dx - (X - q.x)*q.dy, rho = (X - q.x)*q.dx + (Y - q.y)*q.dy, z = v2(q, rho) + 80; v += q.w*Math.log(0.05 + Math.exp(-e*e/(2*z))*Math.abs(rho)/(25*Math.sqrt(z))); } return v/6; };   // (the direction of a piece is what is measured: far from it the angle counts)
+      // the whole field is looked over again now and then: the first pieces may have pointed somewhere else
+      if (!est || R.length < 300 || turn % 12 === 0){ let best = null; const yc = -Math.tan(lp0)*F, k = Math.max(1, Math.ceil(R.length/400)), W = k > 1 ? R.filter((_, i) => i % k === 0) : R;
+        for (let i=-14;i<=14;i++) for (let j=-10;j<=10;j++){ const X = Math.tan(i*G)*F, Y = yc + j*0.5*G*F, v = fit(X, Y, W)*k - 0.5*(i/6)**2 - 0.5*(j*0.5/2)**2 - old(X, Y); if (!best || v > best.v) best = {v, X, Y}; }
+        if (est && best.v > fit(est.x, est.y, W)*k - 0.5*(est.yaw/G/6)**2 - 0.5*((est.y - yc)/F/G/2)**2 - old(est.x, est.y) + 2 && Math.hypot(best.X - est.x, best.Y - est.y) > F*0.03){ est = null; O = [0, 0, 0, 0, 0]; }   /* (the phone was moved, or the first answer was wrong) */ x = est ? est.x : best.X; y = est ? est.y : best.Y; } else { x = est.x; y = est.y; }
+      let A, chi, n; for (let it=0; it<10; it++){ const a = [1/(0.12*F)**2 + O[0], O[1], 1/(0.04*F)**2 + O[2]], b = [-x/(0.12*F)**2 + O[3] - O[0]*x - O[1]*y, (-Math.tan(lp0)*F - y)/(0.04*F)**2 + O[4] - O[1]*x - O[2]*y]; chi = n = 0;
+        for (const q of R){ const nx = -q.dy, ny = q.dx, e = (x - q.x)*nx + (y - q.y)*ny, v = v2(q, (x - q.x)*q.dx + (y - q.y)*q.dy), z2 = e*e/v; if (z2 > 30) continue; const w = q.w/v/(1 + z2/3)**2; a[0] += w*nx*nx; a[1] += w*nx*ny; a[2] += w*ny*ny; b[0] -= w*nx*e; b[1] -= w*ny*e; chi += q.w*z2/(1 + z2/3); n += q.w; }
+        const D = a[0]*a[2] - a[1]*a[1]; if (!(D > 0)) return; const ux = (a[2]*b[0] - a[1]*b[1])/D, uy = (a[0]*b[1] - a[1]*b[0])/D; x += ux; y += uy; A = [a[2]/D, a[0]/D]; if (Math.hypot(ux, uy) < 0.05) break; }
+      const k = Math.max(1, chi/Math.max(1, n - 2))*12, pitch = Math.atan(-y/F), sd = Math.sqrt(A[1]*k)/F, sdYaw = Math.sqrt(A[0]*k)/F;                                       // x12: the same curb is seen again and again
+      est = sd > 0.012 || sdYaw > 0.03 ? null : {x, y, pitch, yaw: Math.atan(x/F*Math.cos(pitch)), sd, sdYaw, n: R.length}; }
+    return {
+      // a look at time t (ms), ds metres and dth radians after the one before; th: the sensors' down-tilt then; S: its pieces. Returns {pitch: tilt against the road, yaw, sd, sdYaw} or null
+      look(t, ds, dth, th, S, cam){ F = cam.f; s += ds; hd += dth; X0 += Math.sin(hd - dth/2)*ds; Y0 += Math.cos(hd - dth/2)*ds; const p = {t, s, x: X0, y: Y0, hd, th, lp: th}, L = P[P.length-1]; if (L && t - L.t > 4000){ P = []; Q = []; } P.push(p); for (let i=P.length-1;i>=0 && t - P[i].t < 1300;i--) smooth(i);
+        if (ds > 0){ const k = 0.5**(ds/500); for (let i=0;i<5;i++) O[i] *= k; }
+        if (ds > 0.3){ Q.push({p, S}); lpN = Math.min(400, lpN + 1); lp0 = lp0 == null ? th : lp0 + (th - lp0)/lpN; } else if (lp0 == null) lp0 = th;
+        let any = false; while (Q.length && s - Q[0].p.s > AHEAD + 1){ take(Q.shift()); any = true; } while (P.length > 3 && s - P[0].s > 90 && !(Q[0] && Q[0].p === P[0])) P.shift(); if (any) solve(); return est; },
+      get: () => est,
+      quick: () => { const p = P[P.length-1]; return p ? p.th - p.lp : 0; } };                 // bumps and braking: what of the sensors' tilt is no slope
+  }
   // Tilt, aim and height while driving. The phone's sensors (nav.js) say how it is held against gravity, sixty times a
   // second; every look at the two lines of your lane (pair) says where the road's horizon really is. The difference between
   // the two changes slowly (hills, a sensor that is a little off) and is learned, so the tilt is exact and never late.
   // Without sensors (videos) the looks alone steer it.
   function level(){
-    let d = null, P = 0, t = 0, kind = 0, n = 0, far = [], last = null; const hs = [], ys = [], keep = (A, v, m) => { A.push(v); if (A.length > m) A.shift(); }, mid = A => { const s = A.slice().sort((a, b) => a-b); return s[s.length>>1]; };
+    let d = null, P = 0, t = 0, kind = 0, n = 0, far = [], last = null, seenT = -1e9, held = null; const hs = [], ys = [], keep = (A, v, m) => { A.push(v); if (A.length > m) A.shift(); }, mid = A => { const s = A.slice().sort((a, b) => a-b); return s[s.length>>1]; };
     return {
       // q: pair()'s answer for a picture taken at T (ms); tilt: the sensors' down-tilt at that moment, or null; straight: not turning then
       see(q, T, tilt, straight){ const k = tilt != null ? 1 : 0, x = q.pitch - (k ? tilt : 0), R = 2*Math.max(q.sd, 0.0007)**2, dt = Math.max(0, Math.min(20, (T - t)/1000));
@@ -133,11 +189,19 @@ var CALIB = (() => {
         else { P += (k ? 0.0022 : 0.007)**2*dt; const e = x - d, s = P + R;
           if (e*e > 16*s && Math.abs(e) > 0.004){ keep(far, x, 6); if (far.length === 6 && Math.max(...far) - Math.min(...far) < 0.012){ d = mid(far); P = 0.003**2; far = []; } }        // one wild look is nothing; six that agree: the mount was moved
           else { far = []; const K = P/s; d += K*e; P *= 1 - K; } }
-        t = T; n++; if (q.sd < 0.006){ if (q.h > 0.6 && q.h < 3.5) keep(hs, q.h, 150); if (q.yaw != null && straight && Math.abs(q.yaw) < 0.5) keep(ys, q.yaw, 150); } },
+        t = seenT = T; n++; if (q.sd < 0.006){ if (q.h > 0.6 && q.h < 3.5) keep(hs, q.h, 150); if (q.yaw != null && straight && Math.abs(q.yaw) < 0.5) keep(ys, q.yaw, 150); } },
+      // no lane lines to see for a while: g = how the phone is held (mount), quick = the part of the sensors' tilt that is no slope
+      guess(T, tilt, g, quick){ held = g; if (T - seenT < 1500 && d != null) return false; d = g.pitch + quick - tilt; P = 0.005**2; kind = 1; t = T; far = []; n = Math.max(n, 3); return true; },
+      get guessed(){ return held != null && t !== seenT; }, get held(){ return held; }, get aimSd(){ return ys.length >= 6 || !held ? undefined : Math.max(0.012, held.sdYaw*1.5); },
       ok: () => n >= 3,
       pitch(tilt){ if (d == null) return null; if (!kind) return last = d; return tilt != null ? last = d + tilt : last; },
-      yaw: () => ys.length >= 6 ? mid(ys) : null, height: () => hs.length >= 6 ? mid(hs) : null, get n(){ return n; }, get d(){ return d; }, get sd(){ return Math.sqrt(P); } };
+      yaw: () => ys.length >= 6 ? mid(ys) : held ? held.yaw : null, height: () => hs.length >= 6 ? mid(hs) : null, get n(){ return n; }, get d(){ return d; }, get sd(){ return Math.sqrt(P); } };
   }
-  return {LANE_W, height, tilt, fromLane, pair, level, aim, toPicture, wrap, tracker, tune(p, s){ PEN = p; SIG = s; }};
+  // one look at the road, everything it says about the phone. now: {t (ms), tilt: the sensors' down-tilt or null, ds, dth: way and turn since the last look, straight}
+  function see(level, mnt, maps, crop, cam, roll, und, now){
+    const q = pair(maps, crop, cam, roll, und); if (q) level.see(q, now.t, now.tilt, now.straight);
+    if (mnt && now.tilt != null && now.ds != null && maps.length >= 4*12800){ const g = mnt.look(now.t, now.ds, now.dth || 0, now.tilt, segs(maps, [0, 1, 2, 3], crop, cam, roll, und), cam); if (g) level.guess(now.t, now.tilt, g, mnt.quick()); }
+    return q; }
+  return {LANE_W, height, tilt, fromLane, pair, segs, mount, see, level, aim, toPicture, wrap, tracker, tune(p, s){ PEN = p; SIG = s; }};
 })();
 if (typeof module !== 'undefined') module.exports = CALIB;

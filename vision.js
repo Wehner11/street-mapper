@@ -97,7 +97,7 @@ const ecv = document.createElement('canvas'); ecv.width = 640; ecv.height = 320;
 V.egoAI = null; const ering = [0,1,2].map(() => new Uint8ClampedArray(640*320*4)); let ern = 0;
 V.runEgo = async (src, cam, pose) => {
   if (!V.egoOk) return null;
-  const c = viewCrop(VIEWS[0], cam, pose), vt = V.vidT(), t = performance.now();
+  const c = viewCrop(VIEWS[0], cam, pose), vt = V.vidT(), t = V.shotT();
   ecx.drawImage(src, c.x, c.y, c.w, c.h, 0, 0, 640, 320);
   const im = ecx.getImageData(0, 0, 640, 320).data, keep = ering[ern = (ern+1) % 3]; keep.set(im);   // the tracker (road.js) reads paint, dashes and colour off this same picture
   const px = im.buffer, r = await Engine.run('ego', {px}, [px]);
@@ -138,11 +138,22 @@ V.runSL = async (src, cam, pose) => {
 // likely it is a real sign at all, from the finder's score and the likenesses together (rates learned from 71 hand-marked road pictures:
 // 70% of the signs found with 26 wrong, where the finder alone gave 57% with 29 wrong).
 const mcv = document.createElement('canvas'); mcv.width = 64; const mcx = mcv.getContext('2d', {willReadFrequently:true});
+// How crisp is a square crop (S x S pixels of px from row y0 on)? How many blur widths fit across it: the span from dark to bright, over the steepest
+// step there is, in the worse of the two directions. A sign close by at night is large but smeared, one further off small but clear: this tells which says more.
+const crY = new Float32Array(4096), crB = new Float32Array(4096), crH = new Uint32Array(256);
+V.crisp = (px, y0, S = 64) => {
+  const N = S*S, o = y0*S*4; for (let i=0,q=o;i<N;i++,q+=4) crY[i] = 0.3*px[q] + 0.59*px[q+1] + 0.11*px[q+2];
+  for (let y=1;y<S-1;y++) for (let x=1;x<S-1;x++){ const i = y*S + x; crB[i] = (crY[i]*4 + (crY[i-1] + crY[i+1] + crY[i-S] + crY[i+S])*2 + crY[i-S-1] + crY[i-S+1] + crY[i+S-1] + crY[i+S+1])/16; }   // (the grain of a dark picture is no edge)
+  const pc = k => { let n = 0; const want = k*(S-2)*(S-2); for (let v=0;v<256;v++){ n += crH[v]; if (n >= want) return v; } return 255; }, tally = f => { crH.fill(0); for (let y=1;y<S-1;y++) for (let x=1;x<S-1;x++) crH[Math.min(255, f(y*S + x))|0]++; };
+  tally(i => crB[i]); const span = pc(0.95) - pc(0.05); if (span < 12) return 0;
+  const step = d => { crH.fill(0); let n = 0; for (let y=2;y<S-2;y++) for (let x=2;x<S-2;x++){ const i = y*S + x; crH[Math.min(255, Math.abs(crB[i+d] - crB[i-d])*2)|0]++; n++; } let c = 0; const want = n*0.98; for (let v=0;v<256;v++){ c += crH[v]; if (c >= want) return Math.max(0.5, v)/4; } return 63; };
+  return S/Math.max(span/step(1), span/step(S)); };
 V.matchSigns = async (src, dets) => {
   const L = dets.filter(b => b.o === 'sign' && b.w >= 4 && b.h >= 4).sort((a, b) => b.s - a.s).slice(0, 24); if (!L.length) return;
   mcv.height = 64*L.length; mcx.imageSmoothingEnabled = true; mcx.imageSmoothingQuality = 'high';
   L.forEach((b, i) => { const s = Math.max(6, Math.max(b.w, b.h)*1.22); mcx.save(); mcx.beginPath(); mcx.rect(0, i*64, 64, 64); mcx.clip(); mcx.drawImage(src, b.x + b.w/2 - s/2, b.y + b.h/2 - s/2, s, s, 0, i*64, 64, 64); mcx.restore(); });
-  const px = mcx.getImageData(0, 0, 64, 64*L.length).data.buffer, r = await Engine.run('match', {px}, [px]), w = r.fit.length/(2*r.n);
+  const im = mcx.getImageData(0, 0, 64, 64*L.length).data, px = im.buffer; L.forEach((b, i) => { b.q = V.crisp(im, i*64); });
+  const r = await Engine.run('match', {px}, [px]), w = r.fit.length/(2*r.n);
   L.forEach((b, i) => { b.fit = SIGNLIB.fit(r.fit.subarray(2*i*w, (2*i+1)*w), r.fit.subarray((2*i+1)*w, (2*i+2)*w)); b.p = SIGNLIB.real(b.fit, b.s, Math.max(b.w, b.h)); });
   for (const b of dets) if (b.o === 'sign' && !b.fit) b.p = 0;
 };
@@ -176,6 +187,7 @@ V.cell = (seg, cam, u, v) => { was(seg, u, v); return Math.max(0, Math.min(seg.H
 // How old is a lane model's look? Live: by the clock. On a recorded video the picture waits while it is worked on, so
 // age goes by the video's own time (a slow phone would otherwise call the look at this very frame out of date).
 V.vidT = () => null;   // the app gives the video's time here while one is playing
+V.shotT = () => performance.now();   // ... and here the moment the camera's present picture was taken
 const lookFresh = (A, ms, now=performance.now()) => { if (!A) return false; const t = V.vidT();
   return t != null && A.vt != null ? Math.abs(t - A.vt)*1000 < ms*0.5 : now - A.t < ms; };
 const egoFresh = () => lookFresh(V.egoAI, EGO_FRESH);
