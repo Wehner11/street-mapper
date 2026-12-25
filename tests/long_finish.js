@@ -1,0 +1,24 @@
+// The last step after a long drive (junctions, sidewalks, dividers) and the placing of new signs run on the page itself: how long do they take on a map of so many km?
+//   node tests/long_finish.js [km]
+const fs = require('fs'), path = require('path'), KM = +(process.argv[2] || 48), LEN = KM*1000; let bad = 0; const ok = (c, t) => { console.log((c ? 'ok   ' : 'FAIL ') + t); if (!c) bad++; };
+let clock = 1e12; const box = {};
+// (the files are run as one plain function, not in Node's sandbox: there every use of Math or Map goes through a slow look-up and half the time measured would be that)
+const names = {window: box, self: box, performance: {now: () => performance.now()}, setTimeout: () => 0, clearTimeout: () => 0, Date: class extends Date { static now(){ return clock; } }, Image: class { set src(v){ setImmediate(() => this.onerror && this.onerror()); } }, document: {createElement: () => ({getContext: () => ({})})}, indexedDB: {}, localStorage: {getItem: () => null, setItem: () => 0}};
+new Function(...Object.keys(names), ['intersections.js', 'things.js', 'world.js'].map(f => fs.readFileSync(path.join(__dirname, '..', f), 'utf8')).join('\n'))(...Object.values(names)); const W = box.World;
+// a winding road with a cross street every 800 m, a signal at every second one, sidewalks and a raised median here and there
+const N = LEN + 400, E = new Float64Array(N), Nn = new Float64Array(N), H = new Float32Array(N); for (let i=1;i<N;i++){ H[i] = 0.9*Math.sin(i/700) + 0.5*Math.sin(i/2900 + 1) + i/6000; E[i] = E[i-1] + Math.sin(H[i]); Nn[i] = Nn[i-1] + Math.cos(H[i]); }
+const at = (s, x) => { const i = Math.min(N-1, Math.max(0, Math.round(s))); return [E[i] + Math.cos(H[i])*x, Nn[i] - Math.sin(H[i])*x]; }, junction = s => Math.abs((s % 800) - 400) < 9;
+W.origin = {lat: 39.5, lon: -104.9}; let t0 = performance.now();
+for (let s=0;s<LEN;s+=2){ clock += 130; const p = at(s, 1.8); W.addPath(p[0], p[1], null); }
+for (let s=0;s<LEN;s+=0.5) for (let x=junction(s) ? -40 : -12; x<=(junction(s) ? 40 : 12); x+=0.5){ const p = at(s, x), k = junction(s) || Math.abs(x) < 9 ? 'road' : Math.abs(x) < 11 ? 'sidewalk' : 'grass'; W.voteGround(p[0], p[1], Math.abs(x) < 1 && s % 3000 < 600 && !junction(s) ? 'grass' : k, 3); }
+const line = (x, a, b, o) => { const pts = []; for (let s=a;s<=b;s+=1) pts.push(...at(s, x)); const n = pts.length/2; return {pts, paint: o.dashed ? Array.from({length: n}, (_, i) => i%12 < 3 ? 1 : 0) : Array(n).fill(1), inf: Array(n).fill(0), ev: 50, ...o}; }, L = [];
+for (let a=0;a<LEN;a+=800) for (const [u, v] of [[a, a + 390], [a + 410, a + 800]]) L.push(line(0, u, v, {yellow: true, double: 'both'}), line(3.6, u, v, {dashed: true}), line(-3.6, u, v, {dashed: true}), line(7.2, u, v, {}), line(-7.2, u, v, {}), line(9, u, v, {curb: true}), line(-9, u, v, {curb: true})); W.setGridLines(L);
+for (let s=30;s<LEN;s+=70){ const q = at(s, 10.4), light = junction(s) || (s % 1600) > 380 && (s % 1600) < 450; W.objs.push({id: W.nextId++, o: light ? 'tlight' : 'sign', e: q[0], n: q[1], hd: H[Math.round(s)] + Math.PI, up: light ? 5.5 : 2.4, label: light ? 'Traffic light' : 'SPEED LIMIT 35', mutcd: light ? null : 'R2-1', c: 99, sure: true}); }
+console.log(`${KM} km: ${W.path.length} points, ${W.cells.size} squares, ${W.lines.length} lines, ${W.objs.length} things, built in ${((performance.now() - t0)/1000).toFixed(1)} s`);
+const time = (what, f, most) => { const t = performance.now(), r = f(), ms = performance.now() - t; ok(ms < most, `${what}: ${ms.toFixed(0)} ms` + (typeof r === 'string' ? ', ' + r : '')); return ms; };
+time('junctions', () => { const X = W.findIntersections(), want = Math.floor(LEN/800); let hit = 0; for (let k=0;k<want;k++){ const p = at(k*800 + 400, 0); if (X.some(x => Math.hypot(x.e - p[0], x.n - p[1]) < 12)) hit++; } return `${hit} of ${want} found, ${X.length} in all`; }, 1500);
+time('sidewalks', () => { const S = W.findSidewalks(); return `${(S.reduce((a, s) => a + s.len, 0)/1000).toFixed(1)} km`; }, 1500);
+time('dividers', () => { const D = W.findDividers(); return `${D.length}`; }, 1500);
+time('cul-de-sacs', () => W.findCulDeSacs().length + ' found', 1500);
+if (W.sightAll){ const s = LEN - 60; let ms = []; for (let k=0;k<200;k++){ clock += 200; const c = at(s + k*0.5, 1.8), q = at(LEN - 5, 10.4), t = performance.now(), a = Math.atan2(q[0] - c[0], q[1] - c[1]); W.sightAll([{o: 'sign', look: {hd: a, el: 0.05, sa: 0.5, d: Math.hypot(q[0]-c[0], q[1]-c[1])}, hd: H[LEN - 5] + Math.PI, px: 20, info: {}}], 'p' + k, {e: c[0], n: c[1], ch: 1.3}); ms.push(performance.now() - t); } ms.sort((a, b) => a - b); ok(ms[ms.length>>1] < 3, `one look at a new sign among ${W.objs.length} things: ${ms[ms.length>>1].toFixed(2)} ms, at most ${ms[ms.length-1].toFixed(1)}`); }
+console.log(bad ? bad + ' FAILED' : 'long finish: all passed'); process.exit(bad ? 1 : 0);

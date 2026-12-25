@@ -1,0 +1,20 @@
+// A map with many drives on the same road, and one on a crossing street: the step after each new drive must not take longer than after the first, and must leave alone what lies elsewhere.
+//   node tests/many_drives.js [drives]
+const {makeIDB, page, marks} = require('./page.js'), {say, done} = marks(), N = +process.argv[2] || 12; let clock = 1.7e12; class D extends Date { static now(){ return clock; } }
+const W = page(makeIDB(), undefined, {Date: D}).World, LEN = 4000, X = s => 40*Math.sin(s/300); W.origin = {lat: 39.5, lon: -104.9}; let id = 0;
+const line = (f, a, b, o) => { const pts = []; for (let s=a;s<=b;s++) pts.push(...f(s)); const n = pts.length/2; return {id: 'l' + id++, pts, paint: Array(n).fill(1), inf: Array(n).fill(0), ev: 9, ...o}; };
+function clean(lines, old){ const t0 = performance.now(); W.setImprovedLines(lines, old); W.findIntersections(); W.findSidewalks(); W.fillEdges(); W.findDividers(); W.workedOn(); return performance.now() - t0; }
+const ground = (e, n, x) => W.cells.put(Math.round(e*2), Math.round(n*2), Math.abs(x) < 9 ? 0 : Math.abs(x) < 9.5 ? 2 : Math.abs(x) < 11.5 ? 1 : 2);
+// the crossing street first (at s = 2000), then the road again and again
+clock += 1e7; W.freezeLines(); const e0 = X(2000); for (let s=-600;s<600;s+=2){ clock += 130; W.addPath(e0 + s, 2001.8, null, 2); } for (let s=-600;s<600;s+=0.5) for (let x=-14;x<=14;x+=0.5) ground(e0 + s, 2000 + x, x);
+clean([line(s => [e0 + s, 2000], -600, -20, {yellow: true}), line(s => [e0 + s, 2000], 20, 600, {yellow: true})]); const cross = () => ({walk: W.sidewalks.filter(q => Math.abs(q.pts[1] - 2000) < 14 && Math.abs(q.pts[0] - q.pts[q.pts.length-2]) > 30).reduce((a, q) => a + q.len, 0), edge: W.lines.filter(L => L.ground).reduce((a, L) => { let m = 0; for (let i=2;i<L.pts.length;i+=2) if (Math.abs(L.pts[i+1] - 2000) < 14 && Math.abs(L.pts[i] - e0) > 30) m += Math.abs(L.pts[i] - L.pts[i-2]); return a + m; }, 0)}), c0 = cross();
+for (let s=0;s<LEN;s+=0.5) for (let x=-14;x<=14;x+=0.5) if (Math.abs(s - 2000) > 14) ground(X(s) + x, s, x); for (let s=1986;s<=2014;s+=0.5) for (let x=-14;x<=14;x+=0.5) if (Math.abs(s - 2000) < 9 || Math.abs(x) < 9) W.cells.put(Math.round((X(s) + x)*2), Math.round(s*2), 0);
+const ms = [], road = () => W.sidewalks.filter(q => !(Math.abs(q.pts[1] - 2000) < 14 && Math.abs(q.pts[0] - q.pts[q.pts.length-2]) > 30)).reduce((a, q) => a + q.len, 0); let first = 0;
+for (let k=0;k<N;k++){ clock += 1e7; W.freezeLines(); for (let s=0;s<LEN;s+=2){ clock += 130; W.addPath(X(s) + 1.8 + 0.3*Math.sin(k), s, null, 2); } const old = W.lines.filter(L => L.road).map(L => L.id), L = []; for (const x of [0, 3.6, -3.6]) for (let a=0;a<LEN;a+=400) L.push(line(s => [X(s) + x, s], a === 2000 ? 2020 : a, a + (a === 1600 ? 380 : 390), {yellow: !x})); const gone = W.frozenLines().filter(q => !q.ground && Math.abs(q.pts[3] - q.pts[1]) > 0.5).map(q => q.id); ms.push(clean(L, gone)); if (!k) first = road(); }
+const tail = ms.slice(-3).sort((a, b) => a - b)[1], head = ms.slice(0, 2).sort((a, b) => a - b)[0], c1 = cross();
+say(`${N} drives over ${LEN/1000} km`, tail < head*1.8 + 60, `the step after the first took ${head.toFixed(0)} ms, after the last ${tail.toFixed(0)} ms`);
+say('sidewalks of the road: found once', road() > LEN*1.75 && Math.abs(road()/first - 1) < 0.05, `${road()} m on both sides (${first} m after the first drive)`);
+say('the crossing street keeps its own', c1.walk > c0.walk*0.9 && c1.edge > c0.edge*0.85, `sidewalks ${c1.walk} of ${c0.walk} m, edges ${c1.edge.toFixed(0)} of ${c0.edge.toFixed(0)} m`);
+say('the junction is there once', W.ix.length === 1, `${W.ix.length}`);
+{ const e = W.lines.filter(L => L.ground), seen = new Map(); let twice = 0, all = 0; for (const L of e) for (let i=0;i<L.pts.length;i+=2){ const k = Math.round(L.pts[i]/2) + ',' + Math.round(L.pts[i+1]/2); all++; const o = seen.get(k); if (o && o !== L.id) twice++; else seen.set(k, L.id); } say('no edge of the road drawn twice', twice < all*0.03, `${twice} of ${all} points`); }
+done();

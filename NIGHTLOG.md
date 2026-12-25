@@ -355,3 +355,24 @@ Not checked: new lane paint on a real walk video (the upload has stills only).
   model hid lines under the asphalt on hills. Camera behind the car, asphalt as far ahead as the lines go, sign faces as signs from above.
 - New tests: tests/map_edges.js, tests/road_surface.js, tests/live/mapview.js and mapshow.js (pictures of the map to look at).
 - Safari's engine, whole app: ready in 6 s, 1.35 GB after 90 s. Not tried on a real iPhone yet.
+
+## Long drives, saving that cannot lose a map, a cleaner map after the drive (Dec 25)
+- Long drives: the map is saved in pieces (store.js), drawn in 125 m squares, and the clean-up works through the new stretch only. Made-up
+  48 km drive: the clean-up's steps take about 1 s each; a save blocks the page for 3 ms at most. 45 minutes in Safari's engine without a crash.
+- An independent review of this work found 11 bugs, three of which could erase a saved map (hiding the page while it was still loading was enough).
+  All fixed, each with a test: tests/saving.js, restart.js, way.js, many_drives.js, drawing_memory.js. A full phone now says so and keeps the map.
+- Camera delay: the app learns how old the camera picture is (to about 10 ms) and matches it with the motion sensors of that moment. The camera's
+  height and tilt are remembered for the next start.
+- Line tracker: far paint of one look shares one error, so faint far paint at night cannot bend the road any more; if the paint lies one lane off, the
+  look is fitted again without the old bends. 32 made-up drives: road lost in 0 (before: 3 of 24).
+- Clean-up: every line is held at one distance from the road's shape; dashes are joined over up to 160 m where the other lines show the way; the same
+  street driven twice gives one set of lines; a two-way road is confirmed by cars coming the other way.
+- Beside the road: sidewalks, side streets and the pavement's end come from the ground map, and only where road turns into something else within 2 m.
+  The far side of a wide road is smeared (the upright phone only sees it from far away), so nothing is drawn there.
+- Whole-app test drive after clean-up, day: lines 94-97% found, 4-12 cm off, 0 ft not real (before: 94-96%, 371 ft). Night, two runs: 93-97%, the
+  far left one 78% and 96%; 52 and 3 ft not real (before: 92-96%, 77%, 633 ft). Sidewalk on the near side 95% found by day, none at night.
+- On the user's own drives, of the lines beside the car that the lane AI clearly sees: 82% drawn by day, 87% at night (before 85% and 88%; that difference
+  is about 10 of 343 lines, close to noise).
+- Open: at night none of the test drive's 6 signs is found (the finder scores them too low), by day 3 of 6. The right curb is drawn 20-40 cm too far in: the
+  lane AI sees the seam of the concrete gutter. Driving a street a second time still draws it beside the first when GPS is off (lock.js is not switched on).
+- Not tried on a real iPhone yet.

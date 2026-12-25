@@ -201,10 +201,10 @@ V.roadSeen = (seg, cam, u, v) => {
 const lut = new Uint8ClampedArray(256), hist = new Uint32Array(256);
 let prevIn = null;
 V.night = {auto:true, force:null, on:false, lum:128, gain:1};
-function buildLut(d, N){
+function buildLut(d, N, part){   // part: only some rows of the picture, whose brightness says nothing about day or night
   hist.fill(0); let sum=0, n=0;
   for (let p=0;p<N*4;p+=64){ const y=(d[p]*77+d[p+1]*150+d[p+2]*29)>>8; hist[y]++; sum+=y; n++; }
-  const mean = sum/n; V.night.lum += (mean-V.night.lum)*0.3;
+  const mean = sum/n; if (!part) V.night.lum += (mean-V.night.lum)*0.3;
   const NV = V.night, want = NV.force!=null ? NV.force : (NV.on ? NV.lum<75 : NV.lum<55); NV.on = want;
   if (!want){ for(let i=0;i<256;i++) lut[i]=i; NV.gain=1; return false; }
   let acc=0, lo=0, hi=255; for(let i=0;i<256;i++){ acc+=hist[i]; if(acc<n*0.01) lo=i; if(acc<n*0.995) hi=i; }
@@ -214,23 +214,28 @@ function buildLut(d, N){
 }
 V.enhanced = cv; // last model input (shown in the camera view at night)
 // cutV: camera row where the dashboard starts across the whole width; rows below it are never sent to the AI.
-V.segment = async (src, blend, cutV, square=false) => {
+// band {y0, y1}: only these rows of the picture (shares of its height), at the same number of picture points: far off, a sidewalk or the edge of the grass is only a few
+// rows high, and this way it gets twice as many cells. The rest of the mask is carried over from the last whole look (V.whole). Rows y0 to y1 of the answer are new.
+V.whole = null;
+V.segment = async (src, blend, cutV, square=false, band=null) => {
   const t0 = performance.now();
   const vw = src.videoWidth || src.width, vh = src.videoHeight || src.height;
   const keep = Math.round(Math.max(vh*0.45, Math.min(vh, cutV || vh)));
   // same number of pixels as an S×S square, but shaped like the part of the picture we keep (multiples of 32)
-  const asp = vw/keep, px = S*S;
-  const w = square ? S : Math.max(96, Math.round(Math.sqrt(px*asp)/32)*32), h = square ? S : Math.max(96, Math.round(px/w/32)*32);
+  const asp = vw/(band ? (band.y1 - band.y0)*vh : keep), px = S*S;
+  const w = square ? S : Math.max(96, Math.round(Math.sqrt(px*asp)/32)*32), h = square ? S : Math.max(band ? 64 : 96, Math.round(px/w/32)*32);
+  let top = 0, span = keep, row0 = 0, rows = 0;   // (the band's rows fall on the rows of a mask of the whole picture)
+  if (band){ rows = Math.round(h/4/(band.y1 - band.y0)); row0 = Math.max(0, Math.min(rows - h/4, Math.round(band.y0*rows))); top = row0*vh/rows; span = h/4*vh/rows; }
   if (w !== IW || h !== IH){ IW = w; IH = h; prevIn = null; }
   if (cv.width!==w || cv.height!==h){ cv.width=w; cv.height=h; }
   if (V.night.on){ // night: denoise by passing through a half-size frame, smoothed back up
     if (!V._h){ V._h=document.createElement('canvas'); V._hg=V._h.getContext('2d'); }
     if (V._h.width!==w>>1 || V._h.height!==h>>1){ V._h.width=w>>1; V._h.height=h>>1; }
-    V._hg.imageSmoothingQuality='high'; V._hg.drawImage(src,0,0,vw,keep,0,0,w>>1,h>>1);
+    V._hg.imageSmoothingQuality='high'; V._hg.drawImage(src,0,top,vw,span,0,0,w>>1,h>>1);
     cx.imageSmoothingEnabled=true; cx.imageSmoothingQuality='high'; cx.drawImage(V._h,0,0,w,h);
-  } else cx.drawImage(src, 0, 0, vw, keep, 0, 0, w, h);
+  } else cx.drawImage(src, 0, top, vw, span, 0, 0, w, h);
   const im = cx.getImageData(0,0,w,h), d = im.data, N=w*h;
-  const night = buildLut(d, N);
+  const night = buildLut(d, N, !!band);
   if (night){
     for (let p=0;p<N*4;p+=4){ d[p]=lut[d[p]]; d[p+1]=lut[d[p+1]]; d[p+2]=lut[d[p+2]]; }
     if (blend && prevIn && prevIn.length===N*4){ for (let p=0;p<N*4;p+=4){ d[p]=(d[p]+prevIn[p])>>1; d[p+1]=(d[p+1]+prevIn[p+1])>>1; d[p+2]=(d[p+2]+prevIn[p+2])>>1; } }
@@ -245,10 +250,13 @@ V.segment = async (src, blend, cutV, square=false) => {
       for (let yy=Math.floor(y*by); yy<Math.min(h, Math.floor((y+1)*by)); yy+=2) for (let xx=Math.floor(x*bx); xx<Math.min(w, Math.floor((x+1)*bx)); xx+=2){ const p=(yy*w+xx)*4; t += d[p]*0.3 + d[p+1]*0.59 + d[p+2]*0.11; n++; }
       Lm[y*MW+x] = n ? Math.round(t/n) : 0; }
     return Lm; };
-  const full = (lab, MW, MH) => { const FH = Math.max(MH, Math.round(MH*vh/keep)), lum = cellLum(MW, MH, FH); if (FH===MH) return {lab, W:MW, H:MH, lum};
+  const full = (lab, MW, MH) => { const FH = Math.max(MH, Math.round(MH*vh/keep)), lum = square ? cellLum(MW, MH, FH) : null; if (FH===MH) return {lab, W:MW, H:MH, lum};
     const L = new Uint8Array(MW*FH).fill(255); L.set(lab); return {lab:L, W:MW, H:FH, lum}; };
   const buf = d.buffer.slice(0), r = await Engine.run('seg', {px: buf, w, h}, [buf]);   // a copy: the picture is still needed for cellLum
-  return {...full(r.lab, r.W, r.H), ms: performance.now()-t0, run: r.ms, night, inW:w, inH:h};
+  const more = {soft: {f: r.soft, W: r.W, H: r.H, top, bot: top + span}, ms: performance.now()-t0, run: r.ms, night, inW:w, inH:h};
+  if (band){ const O = V.whole, W0 = r.W, L = new Uint8Array(W0*rows).fill(255); if (O) for (let y=0;y<rows;y++){ if (y >= row0 && y < row0 + r.H) continue; const o = Math.min(O.H - 1, Math.floor((y + 0.5)/rows*O.H))*O.W; for (let x=0;x<W0;x++) L[y*W0+x] = O.lab[o + Math.floor((x + 0.5)/W0*O.W)]; }
+    L.set(r.lab, row0*W0); return {lab: L, W: W0, H: rows, y0: row0, y1: row0 + r.H, ...more}; }
+  const all = {...full(r.lab, r.W, r.H), ...more}; V.whole = square ? null : all; return all;
 };
 
 // Lane lines: thin bright stripes on the road, found row by row (a "top-hat" filter).
@@ -889,6 +897,10 @@ V.project = (fwd, right, cam, pose, up=0) => {   // up: metres above the road
   const xr = x*cr - y*sr, yr = x*sr + y*cr, [xd, yd] = distN(xr, yr, cam.k1||0);
   return {u: cam.vw/2 + xd*cam.f, v: cam.vh/2 + yd*cam.f};
 };
+
+// The same for many spots of one picture: gives a function (fwd, right, o) that puts u and v into o, or says false for a spot behind the camera
+V.projector = (cam, pose, up=0) => { const c = Math.cos(pose.pitch), s = Math.sin(pose.pitch), cr = Math.cos(-pose.roll), sr = Math.sin(-pose.roll), cy = Math.cos(pose.yaw||0), sy = Math.sin(pose.yaw||0), down = pose.h - up, k1 = cam.k1||0, u0 = cam.vw/2, v0 = cam.vh/2;
+  return (fwd, right, o) => { const f = fwd*cy - right*sy, z = f*c + down*s; if (z < 0.2) return false; const x = (right*cy + fwd*sy)/z, y = (down*c - f*s)/z; let a = x*cr - y*sr, b = x*sr + y*cr; if (k1) [a, b] = distN(a, b, k1); o[0] = u0 + a*cam.f; o[1] = v0 + b*cam.f; return true; }; };
 
 // Connected blobs of object classes in the mask.
 V.blobs = (lab, W, H) => {

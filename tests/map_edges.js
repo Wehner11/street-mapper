@@ -1,17 +1,6 @@
 // The road's edge in the map after a drive: joined where it was only out of the camera's view, open at side streets.
 // Runs the map worker itself (postproc-worker.js) on a made-up 300 m of road. node tests/map_edges.js
-const vm = require('vm'), fs = require('fs'), path = require('path'), dir = path.join(__dirname, '..');
-function worker(){
-  const store = new Map(), waiting = new Map(); let nid = 1;
-  const req = (r, f) => { setTimeout(() => { try { r.result = f(); r.onsuccess && r.onsuccess(); } catch (e){ r.error = e; r.onerror && r.onerror(); } }, 0); return r; };
-  const os = () => ({get: k => req({}, () => store.get(k)), put: (v, k) => req({}, () => { store.set(k, v); }), delete: k => req({}, () => { store.delete(k); }), getAllKeys: () => req({}, () => [...store.keys()]), openCursor: () => req({}, () => null)});
-  const db = {transaction: () => { const t = {objectStore: os}; setTimeout(() => t.oncomplete && t.oncomplete(), 2); return t; }, createObjectStore: () => {}};
-  const out = [], ctx = {console, performance, setTimeout, clearTimeout, URLSearchParams, IDBKeyRange: {bound: () => null}, indexedDB: {open: () => req({}, () => db)}, location: {search: ''},
-    importScripts: f => vm.runInContext(fs.readFileSync(path.join(dir, f.split('?')[0]), 'utf8'), ctx, {filename: f}),
-    postMessage: m => { out.push(m); if (m.type === 'reply' && waiting.has(m.id)){ waiting.get(m.id)(m); waiting.delete(m.id); } }};
-  ctx.self = ctx; ctx.window = ctx; vm.createContext(ctx); vm.runInContext(fs.readFileSync(path.join(dir, 'postproc-worker.js'), 'utf8'), ctx, {filename: 'postproc-worker.js'});
-  return {out, send: m => ctx.onmessage({data: m}), ask: m => new Promise(r => { const id = nid++; waiting.set(id, r); ctx.onmessage({data: {...m, id}}); })};
-}
+const worker = require('./worker');
 // what the tracker says at place s: right curb at 9 m, left one at -9 m, a yellow centre line and a white line at 3.6 m
 const inR = (f0, f1, s, spans) => spans.map(([a, b]) => [Math.max(f0, a - s), Math.min(f1, b - s)]).filter(([a, b]) => b - a > 3);
 async function drive(o){

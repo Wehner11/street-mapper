@@ -6,8 +6,8 @@ const M = {exag: 2, follow: true, top: false, visible: false, mode: 'walk', onFr
   inferred: true,       // show lines filled in by road common sense (drawn fainter)
   roadPhoto: false};    // the road photo mosaic (off: the map draws the road itself, clean, from the lines and curbs)
 let renderer, scene, cam, ctl, el;
-let roadGroup, dvGroup, swGroup, ixGroup, markGroup, lineGroup, tileGroup, terrain, groundTex, gctx, gcan, ccan, cctx, sky, pts, agentsG, pathMesh, walker, carIcon, walkIcon, ring, objGroup, labelGroup, medGroup;
-const TER = {size: 360, step: 3, cx: 0, cn: 0, res: 0.25};
+let squareGroup, tileGroup, terrain, groundTex, gctx, gcan, ccan, cctx, cpix, sky, pts, agentsG, wayMesh, walker, carIcon, walkIcon, ring, objGroup, labelGroup, medGroup;
+const TER = {N: 121, size: 360, step: 3, k: -1, cx: 0, cn: 0, y: null, next: null, t: 0, at: null}, TEX = {k: -1, cx: 0, cn: 0, t: -1e9, med: -1e9};
 const UP = (e,n) => W.elev(e,n) * M.exag;
 const pos = {e:0, n:0, hd:0};
 const COL = {road:'#30363d', sidewalk:'#9a9ea4', grass:'#2f6b3a', mulch:'#5e4632', rock:'#6f716f', plants:'#24583a'};
@@ -17,14 +17,14 @@ const ASPHALT = 0x3d434b, BG = 0x15181d;
 const terrainMat = () => new THREE.ShaderMaterial({
   extensions:{derivatives:true},
   uniforms:{ uTex:{value:null}, uL:{value:Array.from({length:24},()=>new THREE.Vector3(0,0,0))}, uOrigin:{value:new THREE.Vector2()}, uSize:{value:TER.size}, uExag:{value:2},
-    uLo:{value:0}, uHi:{value:1}, uFog:{value:new THREE.Color(BG)}, uCam:{value:new THREE.Vector3()}, uTime:{value:0}, uMe:{value:new THREE.Vector2()} },
+    uLo:{value:0}, uHi:{value:1}, uFar:{value:1}, uBack:{value:0.3}, uFog:{value:new THREE.Color(BG)}, uCam:{value:new THREE.Vector3()}, uTime:{value:0}, uMe:{value:new THREE.Vector2()} },
   vertexShader:`
-    varying vec3 vW;
-    void main(){ vW = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+    varying vec3 vW; uniform float uBack;   // the mesh is coarser than the road on it: it counts as lying a little further away, so it never cuts through the asphalt
+    void main(){ vW = (modelMatrix*vec4(position,1.0)).xyz; vec4 mv = modelViewMatrix*vec4(position,1.0), p = projectionMatrix*mv, q = projectionMatrix*vec4(mv.xy, mv.z - uBack, 1.0); gl_Position = vec4(p.xy, q.z/q.w*p.w, p.w); }`,
   fragmentShader:`
-    uniform sampler2D uTex; uniform vec3 uL[24]; uniform vec2 uOrigin; uniform float uSize, uExag, uLo, uHi, uTime; uniform vec3 uFog, uCam; uniform vec2 uMe;
+    uniform sampler2D uTex; uniform vec3 uL[24]; uniform vec2 uOrigin; uniform float uSize, uExag, uLo, uHi, uTime, uFar; uniform vec3 uFog, uCam; uniform vec2 uMe;
     varying vec3 vW;
-    float line(float v, float w){ float fw = fwidth(v); if (fw < 1e-5) return 0.0; float d = abs(fract(v-0.5)-0.5)/fw; return 1.0 - clamp(d/w, 0.0, 1.0); }
+    float line(float v, float w){ float fw = fwidth(v); if (fw < 1e-5) return 0.0; float d = abs(fract(v-0.5)-0.5)/fw; return (1.0 - clamp(d/w, 0.0, 1.0))*(1.0 - smoothstep(0.2, 0.5, fw)); }   // (too fine to tell apart from up here: no lines)
     void main(){
       float hm = vW.y / uExag;                       // height in meters
       float k = clamp((vW.y-uLo)/max(uHi-uLo,0.001), 0.0, 1.0);
@@ -44,7 +44,7 @@ const terrainMat = () => new THREE.ShaderMaterial({
       // warm pools of light under streetlights
       vec2 wp = vec2(vW.x, -vW.z);
       for (int i=0;i<24;i++){ if (uL[i].z <= 0.0) continue; float dl = distance(wp, uL[i].xy); col += vec3(1.0,0.78,0.45) * uL[i].z * 0.13 * exp(-dl*dl/22.0); }
-      float f = smoothstep(110.0, 230.0, distance(vW, uCam));
+      float f = smoothstep(110.0*uFar, 230.0*uFar, distance(vW, uCam));
       gl_FragColor = vec4(mix(col, uFog, f), 1.0);
     }`
 });
@@ -60,12 +60,12 @@ M.init = (container) => {
   cam = new THREE.PerspectiveCamera(50, 1, 0.1, 2000);
   cam.position.set(-20, 24, 30);
   ctl = new THREE.OrbitControls(cam, renderer.domElement);
-  ctl.enableDamping = true; ctl.maxPolarAngle = Math.PI*0.48; ctl.minDistance = 4; ctl.maxDistance = 500;
+  ctl.enableDamping = true; ctl.maxPolarAngle = Math.PI*0.48; ctl.minDistance = 4; ctl.maxDistance = 900;
   scene.add(new THREE.HemisphereLight(0xe8f0ff, 0x0a0d12, 0.85));
   const sun = new THREE.DirectionalLight(0xffffff, 0.65); sun.position.set(-60, 120, 40); scene.add(sun);
 
   // sky dome with a horizon glow and stars
-  sky = new THREE.Mesh(new THREE.SphereGeometry(900, 32, 16), new THREE.ShaderMaterial({side:THREE.BackSide, depthWrite:false, fog:false,
+  sky = new THREE.Mesh(new THREE.SphereGeometry(900, 32, 16), new THREE.ShaderMaterial({side:THREE.BackSide, depthWrite:false, depthTest:false, fog:false,
     vertexShader:`varying vec3 vP; void main(){ vP = normalize(position); gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
     fragmentShader:`varying vec3 vP;
       float h(vec3 p){ return fract(sin(dot(p, vec3(12.9898,78.233,45.164)))*43758.5453); }
@@ -73,19 +73,17 @@ M.init = (container) => {
         vec3 c = mix(vec3(0.082,0.094,0.114), vec3(0.028,0.032,0.04), smoothstep(0.0, 0.45, y));
         c += vec3(0.05,0.055,0.065) * exp(-abs(y-0.02)*16.0);
         gl_FragColor = vec4(c, 1.0); }`}));
-  scene.add(sky);
+  sky.renderOrder = -10; scene.add(sky);
 
   // painted map layer: fills at one pixel per cell (smoothed when scaled up), lane lines and curbs on top
-  const px = Math.round(TER.size/TER.res);
-  gcan = document.createElement('canvas'); gcan.width = gcan.height = px; gctx = gcan.getContext('2d');
-  ccan = document.createElement('canvas'); ccan.width = ccan.height = Math.round(TER.size/W.CELL); cctx = ccan.getContext('2d');
+  gcan = document.createElement('canvas'); gcan.width = gcan.height = 1440; gctx = gcan.getContext('2d');
+  ccan = document.createElement('canvas'); ccan.width = ccan.height = 720; cctx = ccan.getContext('2d'); cpix = cctx.createImageData(720, 720);
   groundTex = new THREE.CanvasTexture(gcan); groundTex.minFilter = THREE.LinearMipmapLinearFilter; groundTex.anisotropy = 4;
 
-  const g = new THREE.PlaneGeometry(TER.size, TER.size, TER.size/TER.step, TER.size/TER.step); g.rotateX(-Math.PI/2);
+  const g = new THREE.PlaneGeometry(TER.size, TER.size, TER.N - 1, TER.N - 1); g.rotateX(-Math.PI/2);
   terrain = new THREE.Mesh(g, terrainMat()); terrain.material.uniforms.uTex.value = groundTex; scene.add(terrain);
 
-  pathMesh = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({color:0xffffff, transparent:true, opacity:0.28, depthWrite:false, side:THREE.DoubleSide}));
-  scene.add(pathMesh);
+  wayMesh = new THREE.Mesh(new THREE.BufferGeometry(), WAYMAT); wayMesh.frustumCulled = false; wayMesh.renderOrder = 9; wayMesh.visible = false; scene.add(wayMesh);
 
   // you: a walker puck or a small car, with a heading wedge
   walker = new THREE.Group();
@@ -108,7 +106,7 @@ M.init = (container) => {
 
   objGroup = new THREE.Group(); labelGroup = new THREE.Group(); medGroup = new THREE.Group(); agentsG = new THREE.Group();
   scene.add(objGroup, labelGroup, medGroup, agentsG);
-  roadGroup = new THREE.Group(); tileGroup = new THREE.Group(); lineGroup = new THREE.Group(); markGroup = new THREE.Group(); ixGroup = new THREE.Group(); swGroup = new THREE.Group(); dvGroup = new THREE.Group(); scene.add(roadGroup, tileGroup, lineGroup, markGroup, ixGroup, swGroup, dvGroup);
+  squareGroup = new THREE.Group(); tileGroup = new THREE.Group(); scene.add(squareGroup, tileGroup);
 
   // live point cloud (what the camera saw in the last half minute)
   const NP = 40000, pg = new THREE.BufferGeometry();
@@ -122,7 +120,7 @@ M.init = (container) => {
         vec4 mv = modelViewMatrix*vec4(position,1.0); gl_PointSize = clamp(0.085*uScale/-mv.z, 1.0, 5.0); gl_Position = projectionMatrix*mv; }`,
     fragmentShader:`varying vec3 vC; varying float vA; void main(){ vec2 d = gl_PointCoord-0.5; float r = dot(d,d); if (r>0.25) discard; gl_FragColor = vec4(mix(vC, vec3(0.62), 0.65), vA*0.35*(1.0-r*3.0)); }`}));
   pts.frustumCulled = false; pts.userData = {n:NP, head:0}; scene.add(pts);
-  ctl.addEventListener('start', () => { if (M.follow && !M.top){ M.follow = false; M.onFree && M.onFree(); } });
+  ctl.addEventListener('start', () => { hands = true; if (M.follow && !M.top){ M.follow = false; M.onFree && M.onFree(); } }); ctl.addEventListener('end', () => { hands = false; });
   const ro = new ResizeObserver(M.resize); ro.observe(el);
   M.resize();
   requestAnimationFrame(loop);
@@ -135,94 +133,132 @@ M.resize = () => { const w = el.clientWidth||1, h = el.clientHeight||1; renderer
 M.setPose = (e, n, hd) => { pos.e=e; pos.n=n; pos.hd=hd; };
 M.setMode = (m) => { M.mode = m; carIcon.visible = m!=='walk'; walkIcon.visible = m==='walk'; };
 
-function rebuildTerrain(){
-  W.prepElevation();
-  TER.cx = Math.round(pos.e/TER.step)*TER.step; TER.cn = Math.round(pos.n/TER.step)*TER.step;
-  const g = terrain.geometry, p = g.attributes.position, half = TER.size/2, cols = TER.size/TER.step+1;
-  let lo=Infinity, hi=-Infinity;
-  for (let i=0;i<p.count;i++){
-    const ix=i%cols, iz=(i/cols)|0, e=TER.cx-half+ix*TER.step, n=TER.cn+half-iz*TER.step, h=UP(e,n) - 0.12*W.onRoad(e,n);   // (just under the road surface)
-    if(h<lo)lo=h; if(h>hi)hi=h; p.setXYZ(i, e, h, -n);
-  }
-  p.needsUpdate = true; g.computeBoundingSphere();
-  const u = terrain.material.uniforms; u.uOrigin.value.set(TER.cx, TER.cn); u.uExag.value = M.exag; u.uLo.value = lo; u.uHi.value = hi;
-  W.dirty.cells = W.dirty.lanes = W.dirty.objs = W.dirty.path = W.dirty.lines = W.dirty.marks = W.dirty.ix = W.dirty.sidewalks = W.dirty.dividers = true; updateTiles(true);
+// ---- where the map is looking ----
+// Following you it reaches 240 m. From higher up it reaches further: the fog moves out with the camera, and the road is drawn in detail as far
+// as there is anything to make out.
+const look = {e: 0, n: 0, d: 20, far: 1, R: 250}; let hands = false;
+function aim(){
+  const d = look.d = cam.position.distanceTo(ctl.target), ride = M.follow && !M.top;
+  if (M.follow){ const a = M.top ? 0 : M.mode === 'walk' ? 20 : 70; look.e = pos.e + Math.sin(pos.hd)*a; look.n = pos.n + Math.cos(pos.hd)*a; } else { look.e = ctl.target.x; look.n = -ctl.target.z; }
+  look.far = ride ? 1 : Math.max(1, d/90); look.R = ride ? 250 : d > 600 ? 0 : 200 + 1.7*d;
+  scene.fog.near = 110*look.far; scene.fog.far = 240*look.far;
+  const near = Math.max(0.1, d/250), far = Math.max(2000, d*6); if (Math.abs(near - cam.near) > cam.near*0.2 || Math.abs(far - cam.far) > cam.far*0.2){ cam.near = near; cam.far = far; cam.updateProjectionMatrix(); }
 }
 
-// Paint sidewalks, road, fills and lane lines onto the terrain's map layer.
-function paintGround(){
-  const px = gcan.width, k = 1/TER.res, x0 = TER.cx - TER.size/2, n1 = TER.cn + TER.size/2;
-  gctx.clearRect(0,0,px,px);
-  const cs = W.CELL*k, cp = ccan.width, roadOn = roadGroup.children.length > 0;
-  cctx.clearRect(0,0,cp,cp);
-  for (const [key,v] of W.cells){
-    const t = W.cellType(v); if (!t) continue;
-    if (t === 'road' && roadOn) continue;   // the drawn road surface covers it, edge to edge
-    const [i,j] = key.split(',').map(Number), x = i - Math.round(x0/W.CELL), y = Math.round(n1/W.CELL) - j - 1;
-    if (x<0||y<0||x>=cp||y>=cp) continue;
-    cctx.globalAlpha = t==='road' ? 0.85 : t==='sidewalk' ? 0.95 : 0.8;
-    cctx.fillStyle = COL[t]; cctx.fillRect(x, y, 1, 1);
-  }
-  cctx.globalAlpha = 1;
-  gctx.imageSmoothingEnabled = true; gctx.imageSmoothingQuality = 'high';
-  // grass, sidewalk and planting areas as soft-edged patches rather than half-metre squares
-  try { gctx.filter = 'blur(1.5px)'; } catch(e){}
-  gctx.drawImage(ccan, 0, 0, px, px);
-  try { gctx.filter = 'none'; } catch(e){}
-  // curb edges: sidewalk cells next to road get a grey concrete rim (a curb, not paint)
-  gctx.globalAlpha = 1; gctx.fillStyle = '#9da29c';
-  for (const [key,v] of W.cells){
-    if (W.cellType(v)!=='sidewalk') continue;
-    const [i,j] = key.split(',').map(Number);
-    for (const [a,b] of [[1,0],[-1,0],[0,1],[0,-1]]){
-      const nv = W.cells.get((i+a)+','+(j+b)); if (!nv || W.cellType(nv)!=='road') continue;
-      const x = (i*W.CELL - x0)*k, y = (n1 - (j+1)*W.CELL)*k;
-      if (a===1) gctx.fillRect(x+cs-1, y, 1.2, cs); if (a===-1) gctx.fillRect(x, y, 1.2, cs);
-      if (b===1) gctx.fillRect(x, y, cs, 1.2); if (b===-1) gctx.fillRect(x, y+cs-1, cs, 1.2);
-    }
-  }
-  const ls = W.LANE*k;
-  if (!W.lines.length || M.laneDots) for (const [key,v] of W.lanes){
-    const t = W.laneType(v); if (!t) continue;
-    const [i,j] = key.split(',').map(Number), x = (i*W.LANE - x0)*k, y = (n1 - (j+1)*W.LANE)*k;
-    gctx.fillStyle = t==='yellow' ? '#ffd23c' : '#ffffff'; gctx.fillRect(x-0.2, y-0.2, ls+0.4, ls+0.4);
-  }
-  // median outlines
-  W.findMedians();
-  gctx.strokeStyle = '#5fe3ee'; gctx.lineWidth = 1.5; gctx.globalAlpha = 0.9;
-  for (const m of W.medians){
-    const set = new Set(m.cells);
-    for (const key of m.cells){
-      const [i,j] = key.split(',').map(Number), x = (i*W.CELL - x0)*k, y = (n1 - (j+1)*W.CELL)*k;
-      if (!set.has((i+1)+','+j)) { gctx.beginPath(); gctx.moveTo(x+cs,y); gctx.lineTo(x+cs,y+cs); gctx.stroke(); }
-      if (!set.has((i-1)+','+j)) { gctx.beginPath(); gctx.moveTo(x,y); gctx.lineTo(x,y+cs); gctx.stroke(); }
-      if (!set.has(i+','+(j+1))) { gctx.beginPath(); gctx.moveTo(x,y); gctx.lineTo(x+cs,y); gctx.stroke(); }
-      if (!set.has(i+','+(j-1))) { gctx.beginPath(); gctx.moveTo(x,y+cs); gctx.lineTo(x+cs,y+cs); gctx.stroke(); }
-    }
-  }
-  // cul-de-sac bulbs: the round end of the street is paved, edge to edge (its curb is drawn as a raised curb line)
-  gctx.fillStyle = COL.road; gctx.globalAlpha = 0.85;
-  for (const c of W.findCulDeSacs()){ gctx.beginPath(); gctx.arc((c.e - x0)*k, (n1 - c.n)*k, c.r*k, 0, Math.PI*2); gctx.fill(); }
-  gctx.globalAlpha = 1;
-  groundTex.needsUpdate = true;
-  rebuildMedianLabels();
+// ---- the ground: a mesh round the place you look at, worked out a little per picture and swapped in when it is whole ----
+function terrainWork(t, until){
+  const N = TER.N, k = Math.max(0, Math.ceil(Math.log2(look.far*0.8)));
+  if (!TER.next){
+    if (k !== TER.k || Math.hypot(look.e - TER.cx, look.n - TER.cn) > TER.size*0.13 || (W.dirty.terrain && t - TER.t > 1500)){
+      W.dirty.terrain = false; W.prepElevation(); const step = 3*2**k; TER.next = {k, step, cx: Math.round(look.e/step)*step, cn: Math.round(look.n/step)*step, y: new Float32Array(N*N), x0: 0, z0: 0, w: N, n: N*N, i: 0};
+      if (!M.follow && k < 4 && W.origin){ const q = W.toLatLon(look.e, look.n); W.ensureDEM(q.lat, q.lon); } }
+    // the way just driven takes the place of the guess ahead: the ground round you is brought in line with it
+    else if (M.follow && TER.k === 0 && t - TER.t > 1000 && Math.hypot(pos.e - TER.at[0], pos.n - TER.at[1]) > 5){ const c = (e, a) => Math.max(0, Math.min(N - 1, Math.round((e - a)/3 + (N-1)/2))), x0 = c(pos.e - 75, TER.cx), x1 = c(pos.e + 75, TER.cx), z0 = c(-pos.n - 75, -TER.cn), z1 = c(-pos.n + 75, -TER.cn);
+      TER.next = {k, step: 3, cx: TER.cx, cn: TER.cn, y: TER.y.slice(), x0, z0, w: x1 - x0 + 1, n: (x1 - x0 + 1)*(z1 - z0 + 1), i: 0}; }
+    else return false; }
+  const q = TER.next, half = (N-1)/2*q.step;
+  do { for (let m=0; m<60 && q.i<q.n; m++, q.i++){ const ix = q.x0 + q.i%q.w, iz = q.z0 + ((q.i/q.w)|0); q.y[iz*N + ix] = q.k > 3 ? 0 : W.bed(q.cx - half + ix*q.step, q.cn + half - iz*q.step, M.exag); } } while (q.i < q.n && performance.now() < until);
+  if (q.i < q.n) return true;
+  const p = terrain.geometry.attributes.position, A = p.array, u = terrain.material.uniforms; let lo = Infinity, hi = -Infinity;
+  for (let i=0;i<N*N;i++){ const h = q.y[i]; if (h < lo) lo = h; if (h > hi) hi = h; A[i*3] = (i%N)*q.step - half; A[i*3+1] = h; A[i*3+2] = ((i/N)|0)*q.step - half; }
+  p.needsUpdate = true; terrain.position.set(q.cx, 0, -q.cn); const g = terrain.geometry; if (!g.boundingSphere) g.boundingSphere = new THREE.Sphere(); g.boundingSphere.center.set(0, (lo + hi)/2, 0); g.boundingSphere.radius = half*1.5 + (hi - lo)/2;
+  u.uExag.value = M.exag; u.uLo.value = lo; u.uHi.value = hi; u.uBack.value = 0.3*4**q.k; terrain.visible = q.k < 4;   // (from very high up only the way itself is shown)
+  Object.assign(TER, {k: q.k, step: q.step, size: half*2, cx: q.cx, cn: q.cn, y: q.y, next: null, t, at: [pos.e, pos.n]}); W.dirty.objs = true; if (M.roadPhoto) updateTiles(true); return false;
 }
 
-function rebuildPath(){
-  const P = W.path; pathMesh.geometry.dispose();
-  if (P.length < 2){ pathMesh.geometry = new THREE.BufferGeometry(); return; }
-  // only where you walked: a drive already shows as the road itself
-  const v = [], half = 0.14;
-  for (let i=0;i<P.length;i++){
-    const a = P[Math.max(0,i-1)], b = P[Math.min(P.length-1,i+1)];
-    let dx = b[0]-a[0], dn = b[1]-a[1]; const L = Math.hypot(dx,dn)||1; dx/=L; dn/=L;
-    const y = UP(P[i][0],P[i][1])+0.12, re = dn*half, rn = -dx*half;
-    v.push(P[i][0]-re, y, -(P[i][1]-rn), P[i][0]+re, y, -(P[i][1]+rn));
+// Paint sidewalks, grass and the road squares seen beside no line onto the ground
+const INK = W.GTYPES.map(t => { const c = parseInt(COL[t] ? COL[t].slice(1) : '0', 16), a = t === 'road' ? 217 : t === 'sidewalk' ? 242 : 204; return COL[t] ? ((a << 24) | ((c & 255) << 16) | (c & 0xff00) | (c >> 16)) >>> 0 : 0; }), KIND = Object.fromEntries(W.GTYPES.map((t, i) => [t, i]));
+function paintGround(t){
+  const px = gcan.width, cp = ccan.width, size = TER.size, k = px/size, x0 = TER.cx - size/2, n1 = TER.cn + size/2, C = W.CELL, cs = C*k, f = cp/size;
+  TEX.k = TER.k; TEX.cx = TER.cx; TEX.cn = TER.cn; TEX.t = t; W.dirty.cells = W.dirty.lanes = false; gctx.clearRect(0, 0, px, px);
+  if (TER.k < 3){
+    const D = new Uint32Array(cpix.data.buffer), rim = [], i0 = Math.floor(x0/C), j0 = Math.floor((n1 - size)/C), i1 = Math.floor((x0 + size)/C), j1 = Math.floor(n1/C); D.fill(0); let sa = null, sb = null, paved = false;
+    W.cells.each((i, j, g) => { const x = Math.floor((i*C - x0)*f + 1e-6), y = Math.floor((n1 - (j+1)*C)*f + 1e-6); if (x < 0 || y < 0 || x >= cp || y >= cp) return;
+      if (g === KIND.road){ const a = Math.floor(i*C/CH), b = Math.floor(j*C/CH); if (a !== sa || b !== sb){ sa = a; sb = b; const c = sqHas(a, b); paved = !!(c && c.m.road && c.m.road.list.length); } if (paved) return; }   // the drawn road surface covers it, edge to edge
+      D[y*cp + x] = INK[g];
+      // a curb between sidewalk and road gets a grey concrete rim
+      if (g === KIND.sidewalk && TER.k === 0) for (let d=0;d<4;d++){ const a = d === 0 ? 1 : d === 1 ? -1 : 0, b = d === 2 ? 1 : d === 3 ? -1 : 0; if (W.cells.kind(i + a, j + b) === KIND.road) rim.push(i, j, a, b); }
+    }, i0, j0, i1, j1);
+    cctx.putImageData(cpix, 0, 0); gctx.imageSmoothingEnabled = true; gctx.imageSmoothingQuality = 'high';
+    try { gctx.filter = 'blur(1.5px)'; } catch(e){}   // soft-edged patches rather than half-metre squares
+    gctx.drawImage(ccan, 0, 0, px, px); try { gctx.filter = 'none'; } catch(e){}
+    gctx.fillStyle = '#9da29c'; for (let q=0;q<rim.length;q+=4){ const a = rim[q+2], b = rim[q+3], x = (rim[q]*C - x0)*k, y = (n1 - (rim[q+1]+1)*C)*k;
+      if (a === 1) gctx.fillRect(x+cs-1, y, 1.2, cs); else if (a === -1) gctx.fillRect(x, y, 1.2, cs); else if (b === 1) gctx.fillRect(x, y, cs, 1.2); else gctx.fillRect(x, y+cs-1, cs, 1.2); }
+    const ls = W.LANE*k; if (!W.lines.length || M.laneDots) for (const [key, v] of W.lanes){ const g = W.laneType(v); if (!g) continue; const c = key.indexOf(','), x = (+key.slice(0, c)*W.LANE - x0)*k, y = (n1 - (+key.slice(c+1)+1)*W.LANE)*k; if (x < -2 || y < -2 || x > px || y > px) continue; gctx.fillStyle = g === 'yellow' ? '#ffd23c' : '#ffffff'; gctx.fillRect(x-0.2, y-0.2, ls+0.4, ls+0.4); }
+    if (TER.k === 0){ if (t - TEX.med > 6000){ TEX.med = t; W.findMedians([x0, n1 - size, x0 + size, n1]); rebuildMedianLabels(); }
+      const fill = g => g >= 0 && g !== KIND.road && g !== KIND.sidewalk && g !== KIND.water; gctx.strokeStyle = '#5fe3ee'; gctx.lineWidth = 1.5; gctx.globalAlpha = 0.9; gctx.beginPath();
+      for (const m of W.medians){ if (Math.abs(m.e - TER.cx) > size/2 || Math.abs(m.n - TER.cn) > size/2) continue; for (let q=0;q<m.cells.length;q+=2){ const i = m.cells[q], j = m.cells[q+1], x = (i*C - x0)*k, y = (n1 - (j+1)*C)*k;
+        if (!fill(W.cells.kind(i+1, j))){ gctx.moveTo(x+cs, y); gctx.lineTo(x+cs, y+cs); } if (!fill(W.cells.kind(i-1, j))){ gctx.moveTo(x, y); gctx.lineTo(x, y+cs); } if (!fill(W.cells.kind(i, j+1))){ gctx.moveTo(x, y); gctx.lineTo(x+cs, y); } if (!fill(W.cells.kind(i, j-1))){ gctx.moveTo(x, y+cs); gctx.lineTo(x+cs, y+cs); } } }
+      gctx.stroke(); gctx.globalAlpha = 1; }
+    // cul-de-sac bulbs: the round end of the street is paved, edge to edge (its curb is drawn as a raised curb line)
+    gctx.fillStyle = COL.road; gctx.globalAlpha = 0.85; for (const c of W.findCulDeSacs()){ gctx.beginPath(); gctx.arc((c.e - x0)*k, (n1 - c.n)*k, c.r*k, 0, Math.PI*2); gctx.fill(); } gctx.globalAlpha = 1;
   }
-  const idx = []; for (let i=0;i<P.length-1;i++){ if (!P[i][4] || !P[i+1][4] || Math.hypot(P[i+1][0]-P[i][0], P[i+1][1]-P[i][1]) > 25) continue; const a=i*2; idx.push(a,a+1,a+2, a+1,a+3,a+2); }
-  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(v,3)); g.setIndex(idx);
-  pathMesh.geometry = g;
+  const u = terrain.material.uniforms; u.uOrigin.value.set(TEX.cx, TEX.cn); u.uSize.value = size; groundTex.needsUpdate = true;
 }
+
+// ---- the map in squares ----
+// The road, its lines, curbs, markings, walks and dividers are drawn in squares of 125 m. Only squares near the place you look at hold a
+// drawing, and a square is drawn again only when something in it changed: the map stays as quick after an hour on the road as after a minute.
+const CH = 125, BK = 20, BW = CH/BK, squares = new Map(), sqKey = (a, b) => (a + 30000)*60001 + b + 30000, sqHas = (a, b) => squares.get(sqKey(a, b)), sqAt = (e, n) => square(Math.floor(e/CH), Math.floor(n/CH)), mix = (h, x) => (Math.imul(h, 31) + (x|0))|0;
+function square(a, b){ const k = sqKey(a, b); let c = squares.get(k); if (!c) squares.set(k, c = {k, a, b, x: a*CH, y: b*CH, spans: new Set(), sum: 0, smp: new Map(), walk: [], items: {}, m: {}, g: null, d: 0}); return c; }
+// a stretch of a polyline in each square it goes through: f(square, first point, last point); the piece from the last point to the next one belongs to it as well
+function bySquare(pts, f){ const n = pts.length/2; let i0 = 0, a = 0, b = 0; for (let i=0;i<=n;i++){ const x = i < n ? Math.floor(pts[i*2]/CH) : NaN, y = i < n ? Math.floor(pts[i*2+1]/CH) : NaN; if (x !== a || y !== b || !i){ if (i) f(square(a, b), i0, i - 1); i0 = i; a = x; b = y; } } }
+// which lines run through which square. sum: a number for what is in it, the same again only when nothing changed
+const spanOf = new Map(); let lineNo = 0;
+function syncLines(){
+  const now = new Set(W.lines); for (const [L, S] of spanOf) if (!now.has(L)){ for (const s of S){ s.c.spans.delete(s); s.c.sum = (s.c.sum - s.sum)|0; } spanOf.delete(L); }
+  for (const L of W.lines){ if (spanOf.has(L)) continue; const S = [], p = L.pts, A = L.paint && L.paint.length ? L.paint : null, I = L.inf && L.inf.length ? L.inf : null, o = lineNo++, kind = (L.yellow ? 1 : 0) + (L.dashed ? 2 : 0) + (L.curb ? 4 : 0) + (L.soft ? 8 : 0) + (L.guide ? 16 : 0) + (L.double ? 32*({'dashed-left': 2, 'dashed-right': 3}[L.double] || 1) : 0);
+    bySquare(p, (c, i0, i1) => { let h = kind + 7; for (let i=i0;i<=i1;i++) h = mix(h, Math.round(p[i*2]*50)*3 + Math.round(p[i*2+1]*50)*5 + (A ? A[i] : 1) + 2*(I ? I[i] : 0)); const s = {L, c, i0, i1, o, sum: h}; S.push(s); c.spans.add(s); c.sum = (c.sum + h)|0; }); spanOf.set(L, S); }
+}
+// Lines as drawn: the tracked points wobble a few tens of centimetres from frame to frame; real paint doesn't.
+// Each stretch is smoothed along its length (Gaussian, ~3 m), which leaves real curves (30 m+ radius) alone.
+const smoothCache = new WeakMap();
+function smoothPts(L){
+  const c = smoothCache.get(L); if (c && c.src === L.pts) return c.pts;
+  const n = L.pts.length/2, out = new Float64Array(L.pts.length), s = new Float64Array(n);
+  for (let i=1;i<n;i++){ const d = Math.hypot(L.pts[i*2]-L.pts[i*2-2], L.pts[i*2+1]-L.pts[i*2-1]); s[i] = s[i-1] + (d > 6 ? 1e4 : d); }   // a gap breaks the smoothing
+  const SIG = 3;
+  for (let i=0;i<n;i++){ let se = 0, sn = 0, sw = 0;
+    for (let j=i; j>=0 && s[i]-s[j] < SIG*2.5; j--){ const w = Math.exp(-((s[i]-s[j])**2)/(2*SIG*SIG)); se += L.pts[j*2]*w; sn += L.pts[j*2+1]*w; sw += w; }
+    for (let j=i+1; j<n && s[j]-s[i] < SIG*2.5; j++){ const w = Math.exp(-((s[j]-s[i])**2)/(2*SIG*SIG)); se += L.pts[j*2]*w; sn += L.pts[j*2+1]*w; sw += w; }
+    out[i*2] = se/sw; out[i*2+1] = sn/sw; }
+  // keep the ends where they were seen (smoothing pulls a line's ends inward)
+  if (n > 1){ out[0] = L.pts[0]; out[1] = L.pts[1]; out[n*2-2] = L.pts[n*2-2]; out[n*2-1] = L.pts[n*2-1]; }
+  smoothCache.set(L, {src: L.pts, pts: out}); return out;
+}
+// the points of a square's lines by where they lie (6 m), each with its direction: [e, n, along e, along n, curb, line, point, order, is it an end]
+function near(c){ if (c.near && c.nearSum === c.sum) return c.near; const G = c.near = []; c.nearSum = c.sum;
+  for (const s of c.spans){ if (s.L.guide) continue; const P = smoothPts(s.L), n = P.length/2; for (let i=s.i0;i<=s.i1;i++){ const a = Math.max(0, i-1), b = Math.min(n-1, i+1), de = P[b*2]-P[a*2], dn = P[b*2+1]-P[a*2+1], l = Math.hypot(de, dn); if (!l) continue; const e = P[i*2], nn = P[i*2+1];
+    const k = Math.max(0, Math.min(BK-1, Math.floor((e - c.x)/BW)))*BK + Math.max(0, Math.min(BK-1, Math.floor((nn - c.y)/BW))); (G[k] || (G[k] = [])).push([e, nn, de/l, dn/l, s.L.curb ? 1 : 0, s.L, i, s.o, i === 0 || i === n-1]); } }
+  return G; }
+const bucket = (gx, gy) => { const a = Math.floor(gx/BK), b = Math.floor(gy/BK), c = sqHas(a, b); return c && c.spans.size ? near(c)[(gx - a*BK)*BK + gy - b*BK] : undefined; };
+
+// The driven way: a point every 2 m in runs (a gap starts a new one). GPS wanders a little from fix to fix, the road doesn't: the centre line is
+// averaged over ~16 m (less at the ends and where the road really turns), so the pavement's edges come out clean.
+const runs = [], TAIL = 1e6; let pathOf = null, pathRev = -1, pathN = 0, run = null, lastP = null;
+function reg(r, i, p){ const c = sqAt(p[0], p[1]), was = r.at.get(i); if (was === c) return; if (was) was.smp.get(r).delete(i); let S = c.smp.get(r); if (!S) c.smp.set(r, S = new Set()); S.add(i); r.at.set(i, c); }
+function syncPath(){
+  const P = W.path; if (P !== pathOf || W.pathRev !== pathRev || P.length < pathN){ for (const c of squares.values()){ c.smp.clear(); c.walk.length = 0; } runs.length = 0; run = null; pathOf = P; pathRev = W.pathRev; pathN = 0; way.n = way.v = 0; way.box = null; wayMesh.geometry.setDrawRange(0, 0); }
+  const grew = new Map();
+  for (let i=pathN;i<P.length;i++){ const q = P[i]; if (q[4]){ run = null; sqAt(q[0], q[1]).walk.push(i); continue; }   // walked, not driven: no road under it
+    if (run && W.gap(P[i-1], q)) run = null; const go = p => { if (!grew.has(run)) grew.set(run, run.raw.length); run.raw.push(lastP = p); };
+    if (!run){ runs.push(run = {raw: [], S: [], head: [], tail: [], ends: [0, 0], at: new Map(), wide: new Map(), ver: 0}); go([q[0], q[1]]); continue; }
+    for (let d; (d = Math.hypot(q[0]-lastP[0], q[1]-lastP[1])) >= 2;) go([lastP[0] + (q[0]-lastP[0])*2/d, lastP[1] + (q[1]-lastP[1])*2/d]); }
+  pathN = P.length;
+  for (const [r, n0] of grew){ const raw = r.raw, N = raw.length; r.ver++; for (let i=Math.max(0, n0-7);i<N;i++){ const p = raw[i], R = Math.min(6, i, N-1-i); let q = [p[0], p[1]];
+      if (R >= 1){ let e = 0, n = 0, w = 0; for (let j=-R;j<=R;j++){ const k = Math.exp(-j*j/18); e += raw[i+j][0]*k; n += raw[i+j][1]*k; w += k; } e /= w; n /= w; const d = Math.hypot(e-p[0], n-p[1]), m = d > 1.2 ? 1.2/d : 1; q = [p[0] + (e-p[0])*m, p[1] + (n-p[1])*m]; }
+      r.S[i] = q; reg(r, i, q); } }
+}
+const roundSum = (e, n, m) => { let h = 3; for (let a=Math.floor((e-m)/CH);a<=Math.floor((e+m)/CH);a++) for (let b=Math.floor((n-m)/CH);b<=Math.floor((n+m)/CH);b++){ const c = sqHas(a, b); h = mix(h, c ? c.sum : 0); } return h; };
+// The lines are seen well ahead of the car: the pavement runs on under them, as far as they go
+function onward(p, a){ let te = p[0]-a[0], tn = p[1]-a[1]; const l = Math.hypot(te, tn); if (!(l > 0.5)) return []; te /= l; tn /= l; const more = []; let miss = 0;
+  for (let i=0;i<45 && miss<3;i++){ const q = [p[0] + te*2, p[1] + tn*2], cx = Math.floor(q[0]/BW), cy = Math.floor(q[1]/BW); let se = 0, sn = 0;
+    for (let gx=cx-3; gx<=cx+3; gx++) for (let gy=cy-3; gy<=cy+3; gy++){ const A = bucket(gx, gy); if (A) for (const [e, nn, le, ln] of A){ const dx = e-q[0], dy = nn-q[1], c = le*te + ln*tn; if (Math.abs(dx*te + dy*tn) > 2 || Math.abs(dx*tn - dy*te) > 14 || Math.abs(c) < 0.93) continue; const g = c < 0 ? -1 : 1; se += le*g; sn += ln*g; } }
+    const w = Math.hypot(se, sn); if (w > 0.5){ te = se/w; tn = sn/w; miss = 0; } else miss++; more.push(q); p = q; }
+  more.length = Math.max(0, more.length - miss); return more; }
+function syncEnds(){ for (const r of runs){ const N = r.S.length; if (N < 2) continue; for (const back of [0, 1]){ const p = back ? r.S[0] : r.S[N-1]; if (Math.hypot(p[0] - look.e, p[1] - look.n) > look.R + 250) continue;
+    const sum = mix(roundSum(p[0], p[1], 105), Math.round(p[0]*50) + Math.round(p[1]*50)*3); if (r.ends[back] === sum) continue; r.ends[back] = sum; const L = onward(p, back ? r.S[Math.min(N-1, 3)] : r.S[Math.max(0, N-4)]), key = back ? 'head' : 'tail', code = i => back ? -1 - i : TAIL + i;
+    for (let i=0;i<r[key].length;i++){ const c = r.at.get(code(i)); if (c) c.smp.get(r).delete(code(i)); r.at.delete(code(i)); } r[key] = L; r.ver++; L.forEach((q, i) => reg(r, code(i), q)); } } }
 
 // ---- the road surface: asphalt drawn from what was mapped, not painted cell by cell ----
 // Every 2 m along the drive, the road runs from the outermost line or curb on the left to the one on the right
@@ -231,67 +267,33 @@ function rebuildPath(){
 // AI's road cells say how far the pavement goes. The edges are smoothed so the road reads as one clean ribbon.
 const ROADMAT = new THREE.MeshBasicMaterial({color: ASPHALT, side: THREE.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1});   // (it never hides the paint on it; the ground right under it hides what lies behind a hill)
 const EDGEMAT = new THREE.LineBasicMaterial({color: 0x56606b, transparent: true, opacity: 0.8});
-function roadSamples(){
-  const P = W.path, runs = []; let run = [], last = null, acc = 0;
-  for (const q of P){ if (q[4]){ if (run.length > 1) runs.push(run); run = []; acc = 0; last = null; continue; }   // walked, not driven: no road under it
-    if (last){ const d = Math.hypot(q[0]-last[0], q[1]-last[1]); if (d > 25){ if (run.length > 1) runs.push(run); run = []; acc = 0; } else { acc += d; if (acc < 2){ last = q; continue; } acc = 0; } }
-    run.push([q[0], q[1]]); last = q; }
-  if (run.length > 1) runs.push(run);
-  // GPS wanders a little from fix to fix; the road doesn't. The centre line is averaged over ~16 m (less at the ends
-  // and where the road really turns), so the pavement edges come out clean.
-  return runs.map(r => r.map((p, i) => { const R = Math.min(6, i, r.length-1-i); if (R < 1) return p;
-    let e = 0, n = 0, w = 0; for (let j=-R;j<=R;j++){ const k = Math.exp(-j*j/18); e += r[i+j][0]*k; n += r[i+j][1]*k; w += k; } e /= w; n /= w;
-    const d = Math.hypot(e-p[0], n-p[1]), m = d > 1.2 ? 1.2/d : 1; return [p[0] + (e-p[0])*m, p[1] + (n-p[1])*m]; }));
+// how far the pavement reaches to the left and right of one point of the way, kept until the lines there change
+function reach(r, q, e0, n0, te, tn, t){
+  const sum = roundSum(e0, n0, 17), w = r.wide.get(q); if (w && w.sum === sum && w.e === e0 && w.n === n0 && w.te === te && (!w.cells || t - w.t < 3000 || Math.hypot(e0 - pos.e, n0 - pos.n) > 150)) return w;
+  const re = tn, rn = -te, cx = Math.floor(e0/BW), cy = Math.floor(n0/BW); let lo = 0, hi = 0, loC = 0, hiC = 0;
+  for (let gx=cx-3; gx<=cx+3; gx++) for (let gy=cy-3; gy<=cy+3; gy++){ const A = bucket(gx, gy); if (!A) continue;
+    for (const [e, nn, le, ln, curb] of A){ const dx = e-e0, dy = nn-n0; if (Math.abs(dx*te + dy*tn) > 4 || Math.abs(le*te + ln*tn) < 0.8) continue;   // (a cross street's line)
+      const off = dx*re + dy*rn; if (Math.abs(off) > 16) continue; if (off < lo){ lo = off; loC = curb; } if (off > hi){ hi = off; hiC = curb; } } }
+  // no line on a side: follow the road cells outward
+  const far = sg => { let d = 1; for (; d <= 12; d += 0.5){ const v = W.roadAt(e0 + re*d*sg, n0 + rn*d*sg); if (v == null || v < 0.5) break; } return Math.max(1.8, d - 0.5); }, cells = !(lo < -0.5) || !(hi > 0.5);
+  const o = {sum, e: e0, n: n0, te, t, cells, l: lo < -0.5 ? -lo + (loC ? 0 : 0.35) : far(-1), r: hi > 0.5 ? hi + (hiC ? 0 : 0.35) : far(1)}; r.wide.set(q, o); return o;
 }
-function rebuildRoad(){
-  while (roadGroup.children.length){ const c = roadGroup.children.pop(); c.geometry.dispose(); }
-  if (!W.lines.length) return;
-  // line points by 6 m bucket, each with its direction
-  const G = new Map(), B = 6, bk = (e, n) => Math.floor(e/B) + ',' + Math.floor(n/B);
-  for (const L0 of W.lines){ if (L0.guide) continue; const L = {curb: L0.curb, pts: smoothPts(L0)}, n = L.pts.length/2;
-    for (let i=0;i<n;i++){ const a = Math.max(0, i-1), b = Math.min(n-1, i+1), de = L.pts[b*2]-L.pts[a*2], dn = L.pts[b*2+1]-L.pts[a*2+1], l = Math.hypot(de, dn); if (!l) continue;
-      const e = L.pts[i*2], nn = L.pts[i*2+1], k = bk(e, nn); let A = G.get(k); if (!A) G.set(k, A = []); A.push([e, nn, de/l, dn/l, L.curb ? 1 : 0]); } }
-  // The lines are seen well ahead of the car: the pavement runs on under them, as far as they go
-  const onward = S => { const N = S.length; let p = S[N-1], a = S[Math.max(0, N-4)], te = p[0]-a[0], tn = p[1]-a[1], l = Math.hypot(te, tn); if (!(l > 0.5)) return []; te /= l; tn /= l; const more = []; let miss = 0;
-    for (let i=0;i<45 && miss<3;i++){ const q = [p[0] + te*2, p[1] + tn*2], cx = Math.floor(q[0]/B), cy = Math.floor(q[1]/B); let se = 0, sn = 0;
-      for (let gx=cx-3; gx<=cx+3; gx++) for (let gy=cy-3; gy<=cy+3; gy++){ const A = G.get(gx+','+gy); if (A) for (const [e, nn, le, ln] of A){ const dx = e-q[0], dy = nn-q[1], c = le*te + ln*tn; if (Math.abs(dx*te + dy*tn) > 2 || Math.abs(dx*tn - dy*te) > 14 || Math.abs(c) < 0.93) continue; const g = c < 0 ? -1 : 1; se += le*g; sn += ln*g; } }
-      const w = Math.hypot(se, sn); if (w > 0.5){ te = se/w; tn = sn/w; miss = 0; } else miss++; more.push(q); p = q; }
-    more.length = Math.max(0, more.length - miss); return more; };
-  const v = [], idx = [], ev = [];
-  for (const S0 of roadSamples()){ const S = onward(S0.slice().reverse()).reverse().concat(S0, onward(S0));
-    const N = S.length, Lx = new Float32Array(N), Rx = new Float32Array(N), tang = [];
-    for (let i=0;i<N;i++){
-      const a = S[Math.max(0, i-2)], b = S[Math.min(N-1, i+2)], de = b[0]-a[0], dn = b[1]-a[1], l = Math.hypot(de, dn) || 1, te = de/l, tn = dn/l, re = tn, rn = -te;
-      tang.push([te, tn]);
-      let lo = 0, hi = 0, loC = 0, hiC = 0; const [e0, n0] = S[i], cx = Math.floor(e0/B), cy = Math.floor(n0/B);
-      for (let gx=cx-3; gx<=cx+3; gx++) for (let gy=cy-3; gy<=cy+3; gy++){ const A = G.get(gx+','+gy); if (!A) continue;
-        for (const [e, nn, le, ln, curb] of A){ const dx = e-e0, dy = nn-n0, along = dx*te + dy*tn; if (Math.abs(along) > 4) continue;
-          if (Math.abs(le*te + ln*tn) < 0.8) continue;   // a cross street's line
-          const off = dx*re + dy*rn; if (Math.abs(off) > 16) continue;
-          if (off < lo){ lo = off; loC = curb; } if (off > hi){ hi = off; hiC = curb; } } }
-      // no line on a side: follow the road cells outward
-      const reach = (sg) => { let d = 1; for (; d <= 12; d += 0.5){ const r = W.roadAt(e0 + re*d*sg, n0 + rn*d*sg); if (r == null || r < 0.5) break; } return Math.max(1.8, d - 0.5); };
-      Lx[i] = lo < -0.5 ? -lo + (loC ? 0 : 0.35) : reach(-1);
-      Rx[i] = hi > 0.5 ? hi + (hiC ? 0 : 0.35) : reach(1);
-    }
-    // smooth: median over 18 m (drops lines that come and go), an average over 22 m, and roads widen or narrow
-    // gently (at most 0.25 m every 2 m: a turn bay opening up, not a jagged edge)
-    const smooth = (X) => { const M = X.map((_, i) => { const w = []; for (let j=i-4;j<=i+4;j++) if (j>=0 && j<N) w.push(X[j]); w.sort((a,b)=>a-b); return w[w.length>>1]; });
-      const A = M.map((_, i) => { let s = 0, c = 0; for (let j=i-5;j<=i+5;j++) if (j>=0 && j<N){ s += M[j]; c++; } return s/c; });
-      for (let i=1;i<N;i++) A[i] = Math.min(A[i], A[i-1] + 0.25); for (let i=N-2;i>=0;i--) A[i] = Math.min(A[i], A[i+1] + 0.25);
-      return A; };
-    const Ls = smooth(Array.from(Lx)), Rs = smooth(Array.from(Rx)), base = v.length/3;
-    for (let i=0;i<N;i++){ const [te, tn] = tang[i], re = tn, rn = -te, [e, n] = S[i];
-      const l = [e - re*Ls[i], n - rn*Ls[i]], r = [e + re*Rs[i], n + rn*Rs[i]];
-      v.push(l[0], UP(l[0], l[1]) + 0.03, -l[1], r[0], UP(r[0], r[1]) + 0.03, -r[1]);
-      if (i){ const q = base + (i-1)*2; idx.push(q, q+2, q+1, q+1, q+2, q+3);
-        ev.push(v[(q)*3], v[q*3+1]+0.02, v[q*3+2], l[0], UP(l[0], l[1]) + 0.05, -l[1], v[(q+1)*3], v[(q+1)*3+1]+0.02, v[(q+1)*3+2], r[0], UP(r[0], r[1]) + 0.05, -r[1]); } }
-  }
-  if (!idx.length) return;
-  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(v, 3)); g.setIndex(idx);
-  const m = new THREE.Mesh(g, ROADMAT); m.renderOrder = 1; roadGroup.add(m);
-  const eg = new THREE.BufferGeometry(); eg.setAttribute('position', new THREE.Float32BufferAttribute(ev, 3)); const el = new THREE.LineSegments(eg, EDGEMAT); el.renderOrder = 1; roadGroup.add(el);
-}
+// smooth: median over 18 m (drops lines that come and go), an average over 22 m, and roads widen or narrow
+// gently (at most 0.25 m every 2 m: a turn bay opening up, not a jagged edge)
+function evened(X){ const N = X.length, M = X.map((_, i) => { const w = []; for (let j=i-4;j<=i+4;j++) if (j>=0 && j<N) w.push(X[j]); w.sort((a,b)=>a-b); return w[w.length>>1]; }), A = M.map((_, i) => { let s = 0, c = 0; for (let j=i-5;j<=i+5;j++) if (j>=0 && j<N){ s += M[j]; c++; } return s/c; });
+  for (let i=1;i<N;i++) A[i] = Math.min(A[i], A[i-1] + 0.25); for (let i=N-2;i>=0;i--) A[i] = Math.min(A[i], A[i+1] + 0.25); return A; }
+// The pavement in one square: strips of [left e, left n, right e, right n]. The way is looked at 140 m beyond the square too: that far the
+// evening-out of the edges reaches, so neighbouring squares meet exactly.
+const BEYOND = 70, spot = (r, q) => q < 0 ? r.head[-1-q] : q < r.S.length ? r.S[q] : r.tail[q - r.S.length];
+function strips(c, t){ const out = []; let sum = 5;
+  for (const [r, set] of c.smp){ if (!set.size || r.S.length < 2) continue; const N = r.S.length, lo = -r.head.length, hi = N + r.tail.length - 1, Q = [...set].map(i => i >= TAIL ? N + i - TAIL : i).sort((a, b) => a - b);
+    for (let x=0;x<Q.length;){ let y = x; while (y + 1 < Q.length && Q[y+1] === Q[y] + 1) y++; const q0 = Math.max(lo, Q[x] - 1), q1 = Q[y], a = Math.max(lo, q0 - BEYOND), b = Math.min(hi, q1 + BEYOND), Lw = [], Rw = [], T = []; x = y + 1;
+      for (let q=a;q<=b;q++){ const p = spot(r, q), A = spot(r, Math.max(lo, q-2)), B = spot(r, Math.min(hi, q+2)), de = B[0]-A[0], dn = B[1]-A[1], l = Math.hypot(de, dn) || 1, w = reach(r, q, p[0], p[1], de/l, dn/l, t); Lw.push(w.l); Rw.push(w.r); T.push([p[0], p[1], dn/l, -de/l]); }
+      const Ls = evened(Lw), Rs = evened(Rw), S = []; for (let i=q0-a;i<=q1-a;i++){ const [e, n, re, rn] = T[i], v = [e - re*Ls[i], n - rn*Ls[i], e + re*Rs[i], n + rn*Rs[i]]; S.push(v); for (const z of v) sum = mix(sum, Math.round(z*50)); } if (S.length > 1) out.push(S); } }
+  return {S: out, sum}; }
+function drawRoad(c, S){ const v = [], idx = [], ev = [];
+  for (const s of S) s.forEach(([le, ln, re, rn], i) => { const k = v.length, yl = UP(le, ln) + 0.03, yr = UP(re, rn) + 0.03; v.push(le, yl, -ln, re, yr, -rn); if (!i) return; const q = k/3 - 2, o = k - 6; idx.push(q, q+2, q+1, q+1, q+2, q+3); ev.push(v[o], v[o+1] + 0.02, v[o+2], le, yl + 0.02, -ln, v[o+3], v[o+4] + 0.02, v[o+5], re, yr + 0.02, -rn); });
+  put(c, 'road', v, idx, ROADMAT, 1); put(c, 'road', ev, null, EDGEMAT, 1); }
 
 // ---- objects: clean low-poly HD-map shapes ----
 const lam = (c, e=0) => new THREE.MeshLambertMaterial({color:c, emissive:e});
@@ -496,8 +498,16 @@ function shareArms(all){
     const far = g.reduce((m, b) => x(b) < x(m) ? b : m);
     for (const b of g) b.share = {arm: Math.max(1, poleX - x(b)), owner: b === far}; }
 }
+// The pictures of signs and names that are no longer near are let go (each is a third of a megabyte, twice)
+function trim(){
+  if (faceCache.size + libTex.size < 90 && labelCache.size < 160) return; const used = new Set(), S = [...medGroup.children]; for (const c of squares.values()) if (c.m.ix) S.push(...c.m.ix.list); for (const c of cache.values()){ const F = c.m.userData.face; if (F) used.add(F.f.material); if (c.l) S.push(c.l); } for (const m of S) if (m.isSprite) used.add(m.material);
+  const free = m => { for (const M of [backMats, iconMats]){ const q = M.get(m); if (q){ q.dispose(); M.delete(m); } } if (m.map) m.map.dispose(); m.dispose(); };
+  for (const [k, m] of faceCache) if (!used.has(m)){ free(m); faceCache.delete(k); } for (const [k, q] of libTex) if (q.m && !used.has(q.m)){ free(q.m); libTex.delete(k); } for (const [k, q] of labelCache) if (!used.has(q.material)){ free(q.material); labelCache.delete(k); }
+}
+// a sign or light is taken away: its shapes too (they belong to it alone, but for the shadow; the paint is shared)
+const takeOff = c => { objGroup.remove(c.m); if (c.l) labelGroup.remove(c.l); c.m.traverse(o => { if (o.geometry && o.geometry !== shadowGeo) o.geometry.dispose(); }); };
 function rebuildObjs(){
-  const live = new Set(), lights = [], all = W.real(), att = armAttach(all); shareArms(all);
+  const live = new Set(), lights = [], far = M.follow && !M.top ? 300 : Math.min(900, 200 + 1.3*look.d), all = W.real().filter(o => Math.abs(o.e - look.e) < far && Math.abs(o.n - look.n) < far), att = armAttach(all); shareArms(all);
   for (const ob of all){
     if (ob.o === 'house') continue;                 // the map is about the road
     live.add(ob.id);
@@ -505,7 +515,7 @@ function rebuildObjs(){
     const sig = [ob.share ? 'sh'+ob.share.arm.toFixed(1)+(ob.share.owner?'o':'') : '', at ? 'arm'+at.light+':'+at.e.toFixed(1)+','+at.n.toFixed(1) : '', ob.o, Math.round(ob.w||0), Math.round(ob.h||0), ob.cat||'', ob.label||'', ob.text||'', Math.round(ob.up||0), ob.mutcd||'', ob.shape||'', libOf(ob) ? libOf(ob) + (libFace(ob) ? '!' : '') : '', ob.info ? [ob.info.heads, ob.info.orient, ob.info.mount].join() : '', (ob.hd||0).toFixed(1), M.exag].join('|');
     let c = cache.get(ob.id);
     if (!c || c.sig !== sig){
-      if (c){ objGroup.remove(c.m); if (c.l) labelGroup.remove(c.l); }
+      if (c) takeOff(c);
       const m = model(ob);
       const r = ob.o==='house' ? 0 : ob.o==='tree' ? Math.min(8,Math.max(2,(ob.w||3.5)))*1.3 : 1.2;
       if (r){ const sh = new THREE.Mesh(shadowGeo, shadowMat); sh.scale.set(r,1,r); sh.position.y = 0.05; m.add(sh); }
@@ -519,8 +529,8 @@ function rebuildObjs(){
     const pe = at ? at.e : ob.e, pn = at ? at.n : ob.n, y = UP(pe,pn); c.m.position.set(pe, y, -pn); if (c.l) c.l.position.set(pe, y + Math.max(3.6, (ob.up||0) + 2), -pn);
     if (ob.o==='light' || ob.o==='tlight') lights.push(ob);
   }
-  for (const [id,c] of cache) if (!live.has(id)){ objGroup.remove(c.m); if (c.l) labelGroup.remove(c.l); cache.delete(id); }
-  lights.sort((a,b)=>Math.hypot(a.e-pos.e,a.n-pos.n)-Math.hypot(b.e-pos.e,b.n-pos.n));
+  for (const [id,c] of cache) if (!live.has(id)){ takeOff(c); cache.delete(id); }
+  trim(); lights.sort((a,b)=>Math.hypot(a.e-look.e,a.n-look.n)-Math.hypot(b.e-look.e,b.n-look.n));
   const U = terrain.material.uniforms.uL.value;
   for (let i=0;i<24;i++){ const L = lights[i]; if (L) U[i].set(L.e, L.n, L.o==='light'?1:0.5); else U[i].set(0,0,0); }
 }
@@ -535,15 +545,15 @@ M.addPoints = (arr) => {
 };
 // Moving things seen right now (cars, people, bikes): shown as boxes that fade out.
 const AG = {car:[1.9,1.5,4.5,0xb18cff], truck:[2.4,2.8,7,0xb18cff], bus:[2.6,3.2,11,0xb18cff], person:[0.6,1.75,0.6,0xff9a5c], bike:[0.6,1.6,1.8,0xffd23c]};
-const agentGeo = {}, agentMat = {};
-M.setAgents = (list) => {
+const agentGeo = {}, agentEdge = {};
+M.setAgents = (list) => { if (!M.visible) return;   // (they fade away while the map is drawn; a whole drive of them would pile up)
   const now = performance.now();
   for (const a of list){
     const s = AG[a.kind]; if (!s) continue;
-    if (!agentGeo[a.kind]){ agentGeo[a.kind] = new THREE.BoxGeometry(s[0],s[1],s[2]); agentMat[a.kind] = s[3]; }
+    if (!agentGeo[a.kind]){ agentGeo[a.kind] = new THREE.BoxGeometry(s[0],s[1],s[2]); agentEdge[a.kind] = new THREE.EdgesGeometry(agentGeo[a.kind]); }
     const g = new THREE.Group();
     const m = new THREE.Mesh(agentGeo[a.kind], new THREE.MeshBasicMaterial({color:s[3], transparent:true, opacity:0.28, depthWrite:false}));
-    const e = new THREE.LineSegments(new THREE.EdgesGeometry(agentGeo[a.kind]), new THREE.LineBasicMaterial({color:s[3], transparent:true}));
+    const e = new THREE.LineSegments(agentEdge[a.kind], new THREE.LineBasicMaterial({color:s[3], transparent:true}));
     m.position.y = e.position.y = s[1]/2; g.add(m, e);
     g.position.set(a.e, UP(a.e,a.n), -a.n); g.rotation.y = -(a.hd||0); g.userData.t = now;
     agentsG.add(g);
@@ -577,82 +587,38 @@ function rebuildMedianLabels(){
 // ---- lane markings: clean ribbons along each marking's polyline; dashed ones only where the paint is ----
 const LMAT = {};
 function lineMat(yellow, inf){ const k = (yellow?'y':'w') + (inf?'i':'o'); if (!LMAT[k]) LMAT[k] = new THREE.MeshBasicMaterial({color: yellow ? 0xffd23c : 0xffffff, transparent: true, opacity: inf ? 0.42 : 1, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4}); return LMAT[k]; }
-const CURBMAT = new THREE.MeshBasicMaterial({color: 0xaeb3ad, side: THREE.DoubleSide});   // curb: the road's concrete edge (no paint)
-// Lines as drawn: the tracked points wobble a few tens of centimetres from frame to frame; real paint doesn't.
-// Each stretch is smoothed along its length (Gaussian, ~3 m), which leaves real curves (30 m+ radius) alone.
-const smoothCache = new WeakMap();
-function smoothPts(L){
-  const c = smoothCache.get(L); if (c && c.src === L.pts) return c.pts;
-  const n = L.pts.length/2, out = new Float32Array(L.pts.length), s = new Float32Array(n);
-  for (let i=1;i<n;i++){ const d = Math.hypot(L.pts[i*2]-L.pts[i*2-2], L.pts[i*2+1]-L.pts[i*2-1]); s[i] = s[i-1] + (d > 6 ? 1e4 : d); }   // a gap breaks the smoothing
-  const SIG = 3;
-  for (let i=0;i<n;i++){ let se = 0, sn = 0, sw = 0;
-    for (let j=i; j>=0 && s[i]-s[j] < SIG*2.5; j--){ const w = Math.exp(-((s[i]-s[j])**2)/(2*SIG*SIG)); se += L.pts[j*2]*w; sn += L.pts[j*2+1]*w; sw += w; }
-    for (let j=i+1; j<n && s[j]-s[i] < SIG*2.5; j++){ const w = Math.exp(-((s[j]-s[i])**2)/(2*SIG*SIG)); se += L.pts[j*2]*w; sn += L.pts[j*2+1]*w; sw += w; }
-    out[i*2] = se/sw; out[i*2+1] = sn/sw; }
-  // keep the ends where they were seen (smoothing pulls a line's ends inward)
-  if (n > 1){ out[0] = L.pts[0]; out[1] = L.pts[1]; out[n*2-2] = L.pts[n*2-2]; out[n*2-1] = L.pts[n*2-1]; }
-  smoothCache.set(L, {src: L.pts, pts: out}); return out;
-}
+const CURBTOP = new THREE.MeshLambertMaterial({color: 0x868d95, side: THREE.DoubleSide});   // concrete: clearly not paint
+// one drawing of a square: points in map metres, moved to the square's own corner so they stay exact far from where the map began
+function put(c, layer, v, idx, mat, order, norm){ if (!(idx ? idx.length : v.length)) return null; const A = new Float32Array(v.length); for (let i=0;i<v.length;i+=3){ A[i] = v[i] - c.x; A[i+1] = v[i+1]; A[i+2] = v[i+2] + c.y; }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(A, 3)); if (norm) g.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3)); if (idx) g.setIndex(idx);
+  const m = idx ? new THREE.Mesh(g, mat) : new THREE.LineSegments(g, mat); m.renderOrder = order; c.g.add(m); c.m[layer].list.push(m); return m; }
 // The same paint tracked twice (two passes, or a line picked up again a little off): two lines running the
 // same way under 0.9 m apart. Real lane lines are 3 m+ apart and a double line is one line, so only the
-// better-supported one is drawn there (a curb never hides paint, paint never hides a curb).
-function shadowed(){
-  const G = new Map(), B = 3, out = new Map(), P = [];
-  W.lines.forEach((L, li) => { const pts = smoothPts(L), n = pts.length/2;
-    for (let i=0;i<n;i++){ const a = Math.max(0, i-1), b = Math.min(n-1, i+1), de = pts[b*2]-pts[a*2], dn = pts[b*2+1]-pts[a*2+1], l = Math.hypot(de, dn) || 1;
-      const p = {li, i, e: pts[i*2], n: pts[i*2+1], te: de/l, tn: dn/l}; P.push(p); const k = Math.floor(p.e/B)+','+Math.floor(p.n/B); (G.get(k) || G.set(k, []).get(k)).push(p); } });
-  const score = L => (L.ev||1)*(L.inferred ? 0.3 : 1)*(L.conf ?? 1);
-  for (const p of P){ const L = W.lines[p.li], cx = Math.floor(p.e/B), cy = Math.floor(p.n/B);
-    for (let gx=cx-1; gx<=cx+1 && true; gx++) for (let gy=cy-1; gy<=cy+1; gy++){ for (const q of (G.get(gx+','+gy) || [])){
-      if (q.li === p.li) continue; const O = W.lines[q.li]; if (!!O.curb !== !!L.curb) continue;
-      if (Math.abs(p.te*q.te + p.tn*q.tn) < 0.9) continue;
-      if (Math.hypot(q.e-p.e, q.n-p.n) > 0.9) continue;
-      const sp = score(L), sq = score(O); if (sp > sq || (sp === sq && p.li < q.li)) continue;
-      let h = out.get(L); if (!h) out.set(L, h = new Uint8Array(L.pts.length/2)); h[p.i] = 1; } } }
-  return out;
-}
-const CURBTOP = new THREE.MeshLambertMaterial({color: 0x868d95, side: THREE.DoubleSide});   // concrete: clearly not paint
-function rebuildLines(){
-  while (lineGroup.children.length){ const c = lineGroup.children.pop(); c.geometry.dispose(); }
-  const buf = {};
-  // a ribbon `half` wide, shifted `shift` metres to the right of the line
-  const add = (key, P, half, shift, lift) => {
-    if (P.length < 2) return; const B = buf[key] || (buf[key] = {v:[], idx:[]}), base = B.v.length/3;
-    for (let i=0;i<P.length;i++){ const a = P[Math.max(0,i-1)], b = P[Math.min(P.length-1,i+1)]; let de = b[0]-a[0], dn = b[1]-a[1]; const l = Math.hypot(de,dn)||1; de/=l; dn/=l;
-      const re = dn, rn = -de, ce = P[i][0] + re*shift, cn = P[i][1] + rn*shift, y = UP(ce, cn) + 0.09 + lift;
-      B.v.push(ce - re*half, y, -(cn - rn*half), ce + re*half, y, -(cn + rn*half)); }
-    for (let i=0;i<P.length-1;i++){ const q = base + i*2; B.idx.push(q, q+1, q+2, q+1, q+3, q+2); }
-  };
-  const curbs = [], hide = shadowed();
-  for (const L0 of W.lines){
-    const L = {...L0, pts: smoothPts(L0)}, n = L.pts.length/2, hid = hide.get(L0);
-    if (hid){ L.paint = Array.from({length: n}, (_, i) => hid[i] ? 0 : (L0.paint && L0.paint.length ? L0.paint[i] : 1)); if (L.curb && hid.every(Boolean)) continue; }
-    if (L.curb){ // the curb itself: a 15 cm concrete edge, drawn whole (it is never "dashed"). Where the pavement just ends there is nothing to draw: the asphalt stops
-      if (L.soft) continue;
-      const P = []; for (let i=0;i<n;i++) if ((M.inferred || !(L.inf && L.inf[i])) && !(hid && hid[i])) P.push(L.pts[i*2], L.pts[i*2+1]); else if (P.length >= 4){ curbs.push(P.slice()); P.length = 0; }
-      if (P.length >= 4) curbs.push(P); continue; }
+// better-supported one is drawn there (a curb never hides paint, paint never hides a curb; where one piece of a line ends and the next begins, neither hides the other).
+const score = L => (L.ev||1)*(L.inferred ? 0.3 : 1)*(L.conf ?? 1);
+function shadowed(L, o, e, n, te, tn){ const x1 = Math.floor((e+0.9)/BW), y1 = Math.floor((n+0.9)/BW), sp = score(L);
+  for (let gx=Math.floor((e-0.9)/BW);gx<=x1;gx++) for (let gy=Math.floor((n-0.9)/BW);gy<=y1;gy++){ const A = bucket(gx, gy); if (A) for (const q of A){ if (q[5] === L || q[8] || q[4] !== (L.curb ? 1 : 0) || Math.abs(te*q[2] + tn*q[3]) < 0.9 || Math.hypot(q[0]-e, q[1]-n) > 0.9) continue; const sq = score(q[5]); if (sq > sp || (sq === sp && q[7] < o)) return true; } }
+  return false; }
+function drawLines(c){
+  const buf = {}, curb = {v: [], i: [], n: []};
+  for (const s of c.spans){ const L = s.L, P = smoothPts(L), n = P.length/2, i1 = Math.min(n-1, s.i1 + 1), m = i1 - s.i0 + 1; if (m < 2 || (L.curb && L.soft)) continue;   // (where the pavement just ends there is nothing to draw: the asphalt stops)
+    const at = [], A = L.paint && L.paint.length ? L.paint : null, I = L.inf && L.inf.length ? L.inf : null;   // each point: place, the way to its right, painted, inferred
+    for (let i=s.i0;i<=i1;i++){ const a = Math.max(0, i-1), b = Math.min(n-1, i+1), de = P[b*2]-P[a*2], dn = P[b*2+1]-P[a*2+1], l = Math.hypot(de, dn) || 1, e = P[i*2], nn = P[i*2+1], hid = !L.guide && shadowed(L, s.o, e, nn, de/l, dn/l); at.push([e, nn, dn/l, -de/l, !hid && (!A || A[i] !== 0), !!(I && I[i]), hid, i ? Math.hypot(e - P[i*2-2], nn - P[i*2-1]) > 12 : false]); }
+    if (L.curb){ // the curb itself: a 20 cm concrete edge, drawn whole (it is never "dashed")
+      let was = -1; for (const [e, nn, re, rn, , inf, hid, gap] of at){ if (hid || (inf && !M.inferred)){ was = -1; continue; } const y = UP(e, nn), k = curb.v.length/3; for (const [x0, y0, x1, y1, nx, ny] of [[-0.1, 0, -0.1, 0.15, -1, 0], [-0.1, 0.15, 0.1, 0.15, 0, 1], [0.1, 0.15, 0.1, 0, 1, 0]]){ curb.v.push(e + re*x0, y + y0, -(nn + rn*x0), e + re*x1, y + y1, -(nn + rn*x1)); for (let q=0;q<2;q++) curb.n.push(re*nx, ny, -rn*nx); }
+        if (was >= 0 && !gap) for (let q=0;q<3;q++){ const a = was + q*2, b = k + q*2; curb.i.push(a, a+1, b, a+1, b+1, b); } was = k; } continue; }
     // double line: two stripes 10 cm apart; a passing zone has one of them broken (the one on the dashed side)
-    const dbl = L.yellow && L.double, sides = dbl ? [[-0.125, L.double === 'dashed-left'], [0.125, L.double === 'dashed-right']] : [[0, !!L.dashed]];
-    for (const [shift, broken] of sides){ let run = null;
-      const flush = () => { if (run && run.p.length > 1) add((L.yellow?'y':'w') + (run.inf?'i':'o'), run.p, dbl ? 0.06 : L.yellow && !L.dashed ? 0.08 : 0.075, shift, 0); run = null; };
-      for (let i=0;i<n;i++){
-        const inf = !!(L.inf && L.inf[i]), paintOn = !L.paint || !L.paint.length || L.paint[i] !== 0,
-          on = (dbl ? (!broken || paintOn) : paintOn) && (M.inferred || !inf), pt = [L.pts[i*2], L.pts[i*2+1]];
-        if (!on){ flush(); continue; }
-        if (run && run.inf !== inf){ run.p.push(pt); flush(); }
-        if (!run) run = {inf, p: []};
-        run.p.push(pt);
-      }
-      flush(); }
-  }
-  for (const key in buf){ const B = buf[key]; if (!B.idx.length) continue;
-    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(B.v, 3)); g.setIndex(B.idx);
-    const m = new THREE.Mesh(g, lineMat(key[0]==='y', key[1]==='i')); m.renderOrder = 3; lineGroup.add(m); }
-  // curbs: a raised edge with a face, so the road visibly stops there
-  const CURB = [[-0.1,0], [-0.1,0.15], [0.1,0.15], [0.1,0]];
-  for (const P of curbs){ const m = new THREE.Mesh(sweep(P, CURB), CURBTOP); m.renderOrder = 2; lineGroup.add(m); }
+    const dbl = L.yellow && L.double, half = dbl ? 0.06 : L.yellow && !L.dashed ? 0.08 : 0.075; for (const [shift, broken] of dbl ? [[-0.125, L.double === 'dashed-left'], [0.125, L.double === 'dashed-right']] : [[0, !!L.dashed]]){
+      let was = -1, wasKey = null; for (const [e, nn, re, rn, painted, inf, hid, gap] of at){ const on = (dbl ? !hid && (!broken || painted) : painted) && (M.inferred || !inf); if (!on){ was = -1; continue; } const key = (L.yellow ? 'y' : 'w') + (inf ? 'i' : 'o'), ce = e + re*shift, cn = nn + rn*shift, y = UP(ce, cn) + 0.09, point = B => { const k = B.v.length/3; B.v.push(ce - re*half, y, -(cn - rn*half), ce + re*half, y, -(cn + rn*half)); return k; };
+        if (was >= 0 && !gap){ const B = buf[wasKey], k = point(B); B.i.push(was, was+1, k, was+1, k+1, k); was = k; if (key === wasKey) continue; }
+        wasKey = key; was = point(buf[key] || (buf[key] = {v: [], i: []})); } } }
+  for (const k in buf) put(c, 'lines', buf[k].v, buf[k].i, lineMat(k[0] === 'y', k[1] === 'i'), 3);
+  put(c, 'lines', curb.v, curb.i, CURBTOP, 2, curb.n);
 }
+// where you walked: a pale trail (a drive already shows as the road itself)
+const WALKMAT = new THREE.MeshBasicMaterial({color: 0xffffff, transparent: true, opacity: 0.28, depthWrite: false, side: THREE.DoubleSide});
+function drawWalk(c){ const P = W.path, v = [], idx = []; const point = i => { const a = P[Math.max(0, i-1)], b = P[Math.min(P.length-1, i+1)]; let de = b[0]-a[0], dn = b[1]-a[1]; const l = Math.hypot(de, dn) || 1, re = dn/l*0.14, rn = -de/l*0.14, y = UP(P[i][0], P[i][1]) + 0.12; v.push(P[i][0]-re, y, -(P[i][1]-rn), P[i][0]+re, y, -(P[i][1]+rn)); return v.length/3 - 2; };
+  for (const i of c.walk){ const a = P[i-1]; if (!a || !a[4] || Math.hypot(P[i][0]-a[0], P[i][1]-a[1]) > 25) continue; const q = point(i-1); point(i); idx.push(q, q+1, q+2, q+1, q+3, q+2); } put(c, 'walk', v, idx, WALKMAT, 1); }
 // ---- painted road markings: arrows, stop lines, crosswalks, hatched areas as clean paint; words and shields as painted decals ----
 // Shapes are laid out in the marking's own frame: a = metres across (right +), b = metres along (ahead +).
 function markShapes(k){
@@ -696,33 +662,26 @@ function markDecal(k){
   const t = new THREE.CanvasTexture(c); t.anisotropy = 4; const m = new THREE.MeshBasicMaterial({map: t, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4});
   markTex.set(key, m); return m;
 }
-function rebuildMarks(){
-  while (markGroup.children.length){ const c = markGroup.children.pop(); c.geometry.dispose(); }
+function drawMarks(c, list){
   const buf = {w: {v:[], idx:[]}, y: {v:[], idx:[]}};
-  for (const k of (W.marks || [])){
-    const sn = Math.sin(k.hd||0), cs = Math.cos(k.hd||0), y = UP(k.e, k.n) + 0.1;
-    const to = (a, b) => [k.e + b*sn + a*cs, k.n + b*cs - a*sn];
+  for (const k of list){
+    const sn = Math.sin(k.hd||0), cs = Math.cos(k.hd||0), y = UP(k.e, k.n) + 0.1, to = (a, b) => [k.e + b*sn + a*cs, k.n + b*cs - a*sn];
     if (k.kind === 'word' || k.kind === 'shield' || k.kind === 'speed'){
       // a flat decal, far end of the word ahead
-      const L = k.kind === 'shield' ? Math.max(3, Math.min(6, k.ls||4)) : Math.max(1.8, Math.min(5, (k.ls||2.4)*(k.text && k.text.split(' ').length > 1 ? 1 : 1))), Wd = Math.max(1.2, Math.min(3.2, k.ld||2));
-      const c = [to(-Wd/2, -L/2), to(Wd/2, -L/2), to(Wd/2, L/2), to(-Wd/2, L/2)], g = new THREE.BufferGeometry();
-      g.setAttribute('position', new THREE.Float32BufferAttribute(c.flatMap(([e, n]) => [e, y, -n]), 3)); g.setAttribute('uv', new THREE.Float32BufferAttribute([0,0, 1,0, 1,1, 0,1], 2)); g.setIndex([0,1,2, 0,2,3]);
-      const m = new THREE.Mesh(g, markDecal(k)); m.renderOrder = 4; markGroup.add(m); continue; }
+      const L = k.kind === 'shield' ? Math.max(3, Math.min(6, k.ls||4)) : Math.max(1.8, Math.min(5, k.ls||2.4)), Wd = Math.max(1.2, Math.min(3.2, k.ld||2)), m = put(c, 'marks', [to(-Wd/2, -L/2), to(Wd/2, -L/2), to(Wd/2, L/2), to(-Wd/2, L/2)].flatMap(([e, n]) => [e, y, -n]), [0,1,2, 0,2,3], markDecal(k), 4);
+      m.geometry.setAttribute('uv', new THREE.Float32BufferAttribute([0,0, 1,0, 1,1, 0,1], 2)); continue; }
     const B = k.yellow ? buf.y : buf.w;
     for (const poly of markShapes(k)){ const base = B.v.length/3, tris = THREE.ShapeUtils.triangulateShape(poly.map(([a,b]) => new THREE.Vector2(a, b)), []);
       for (const [a, b] of poly){ const [e, n] = to(a, b); B.v.push(e, y, -n); } for (const t of tris) B.idx.push(base + t[0], base + t[1], base + t[2]); }
   }
-  for (const key of ['w', 'y']){ const B = buf[key]; if (!B.idx.length) continue;
-    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(B.v, 3)); g.setIndex(B.idx);
-    const m = new THREE.Mesh(g, lineMat(key === 'y', false)); m.renderOrder = 4; markGroup.add(m); }
+  for (const key of ['w', 'y']) put(c, 'marks', buf[key].v, buf[key].idx, lineMat(key === 'y', false), 4);
 }
-const SWMAT = {top: new THREE.MeshLambertMaterial({color: 0x9a9ea4}), face: new THREE.MeshLambertMaterial({color: 0x6c7076}), joint: new THREE.MeshBasicMaterial({color: 0x74787e})};
+const SWMAT = {top: new THREE.MeshLambertMaterial({color: 0x9a9ea4, side: THREE.DoubleSide}), face: new THREE.MeshLambertMaterial({color: 0x6c7076, side: THREE.DoubleSide}), joint: new THREE.MeshBasicMaterial({color: 0x74787e, side: THREE.DoubleSide})};
 // ---- sidewalks: tan concrete slabs, raised 15 cm, with a curb face toward the road and a joint every 1.5 m ----
-function rebuildSidewalks(){
-  while (swGroup.children.length){ const c = swGroup.children.pop(); c.geometry.dispose(); }
+function drawWalks(c, list){
   const top = [], ti = [], face = [], fi = [], jv = [], ji = [];
   const quadFace = (p, q, yp, yq) => { const f = face.length/3; face.push(p[0], yp, -p[1], q[0], yq, -q[1], p[0], yp - 0.17, -p[1], q[0], yq - 0.17, -q[1]); fi.push(f, f+2, f+1, f+1, f+2, f+3); };
-  for (const w of (W.sidewalks || [])){ const n = w.pts.length/2; if (n < 2) continue; const base = top.length/3; let prev = null, sAcc = 0, nextJ = 1.5;
+  for (const w of list){ const n = w.pts.length/2; if (n < 2) continue; const base = top.length/3; let prev = null, sAcc = 0, nextJ = 1.5;
     for (let i=0;i<n;i++){ const a = Math.max(0, i-1), b = Math.min(n-1, i+1), de = w.pts[b*2] - w.pts[a*2], dn = w.pts[b*2+1] - w.pts[a*2+1], L = Math.hypot(de, dn) || 1;
       const pe = dn/L, pn = -de/L, hw = (w.w[i] || 1.5)/2, e = w.pts[i*2], nn = w.pts[i*2+1];
       const l = [e - pe*hw, nn - pn*hw], r = [e + pe*hw, nn + pn*hw], yl = UP(l[0], l[1]) + 0.15, yr = UP(r[0], r[1]) + 0.15;
@@ -736,9 +695,7 @@ function rebuildSidewalks(){
           jv.push(l[0] - ue*dd, yl + 0.005, -(l[1] - un*dd), r[0] - ue*dd, yr + 0.005, -(r[1] - un*dd), l[0] + ue*dd, yl + 0.005, -(l[1] + un*dd), r[0] + ue*dd, yr + 0.005, -(r[1] + un*dd));
           ji.push(j, j+2, j+1, j+1, j+2, j+3); } }
       prev = {l, r, yl, yr}; } }
-  const mk = (v, idx, mat) => { if (!idx.length) return; const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(v, 3)); g.setIndex(idx); g.computeVertexNormals();
-    const m = new THREE.Mesh(g, mat); m.material.side = THREE.DoubleSide; swGroup.add(m); };
-  mk(top, ti, SWMAT.top); mk(face, fi, SWMAT.face); mk(jv, ji, SWMAT.joint);
+  for (const [v, idx, mat] of [[top, ti, SWMAT.top], [face, fi, SWMAT.face], [jv, ji, SWMAT.joint]]){ const m = put(c, 'walks', v, idx, mat, 0); if (m) m.geometry.computeVertexNormals(); }
 }
 // ---- dividers: concrete (Jersey) barriers swept along their line; raised medians as a curbed strip in their fill ----
 const DVMAT = {conc: new THREE.MeshLambertMaterial({color: 0xb9bbb5, side: THREE.DoubleSide}), curb: new THREE.MeshLambertMaterial({color: 0xd6d8d2, side: THREE.DoubleSide}),
@@ -752,45 +709,83 @@ function sweep(pts, prof, widthAt){
     const e = pts[i*2], nn = pts[i*2+1], y0 = UP(e, nn), ws = widthAt ? widthAt(i) : 1;
     for (const [x, y] of prof) v.push(e + pe*x*ws, y0 + y, -(nn + pn*x*ws)); }
   for (let i=1;i<n;i++) for (let k=0;k<P-1;k++){ const a = (i-1)*P + k, b = i*P + k; idx.push(a, b, a+1, a+1, b, b+1); }
-  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(v, 3)); g.setIndex(idx); g.computeVertexNormals(); return g;
+  return [v, idx];
 }
-function rebuildDividers(){
-  while (dvGroup.children.length){ const c = dvGroup.children.pop(); c.geometry.dispose(); }
-  for (const d of (W.dividers || [])){ if (d.pts.length < 4) continue;
-    if (d.kind === 'median'){
-      // a curbed strip 15 cm high, filled with what grows on it; its width follows the measured width
-      const prof = [[-0.5,0], [-0.5,0.15], [0.5,0.15], [0.5,0]];
-      dvGroup.add(new THREE.Mesh(sweep(d.pts, prof, i => d.w[i] || 2), DVMAT[d.fill] || DVMAT.grass));
-    } else dvGroup.add(new THREE.Mesh(sweep(d.pts, JERSEY), DVMAT.conc));
-  }
+function drawDividers(c, list){
+  for (const d of list){ if (d.pts.length < 4) continue; const med = d.kind === 'median';
+    // a median: a curbed strip 15 cm high, filled with what grows on it; its width follows the measured width
+    const m = put(c, 'dividers', ...(med ? sweep(d.pts, [[-0.5,0], [-0.5,0.15], [0.5,0.15], [0.5,0]], i => d.w[i] || 2) : sweep(d.pts, JERSEY)), med ? DVMAT[d.fill] || DVMAT.grass : DVMAT.conc, 0); if (m) m.geometry.computeVertexNormals(); }
 }
 // ---- intersections and roundabouts: the paved junction area with its curb corners, a ring road with its island,
 // and a label (shape and what controls it). Sits just under the road photo, so painted lines show on top.
 const IXMAT = {pave: new THREE.MeshBasicMaterial({color: ASPHALT, transparent: true, opacity: 1, side: THREE.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1}),
   curb: new THREE.LineBasicMaterial({color: 0xcfd6d2, transparent: true, opacity: 0.8}), island: new THREE.MeshLambertMaterial({color: 0x4f7a3a})};
-function rebuildIx(){
-  while (ixGroup.children.length){ const c = ixGroup.children.pop(); if (!c.isSprite && c.geometry) c.geometry.dispose(); }   // label textures are cached, keep them
-  for (const x of (W.ix || [])){
+function drawIx(c, list){
+  const add = m => { squareGroup.add(m); c.m.ix.list.push(m); };
+  for (const x of list){
     const y = UP(x.e, x.n) + 0.02;
     if (x.kind === 'roundabout'){
-      const ring = new THREE.Mesh(new THREE.RingGeometry(x.island, x.r + 4, 48), IXMAT.pave); ring.rotation.x = -Math.PI/2; ring.position.set(x.e, y, -x.n); ring.renderOrder = 0; ixGroup.add(ring);
-      const isl = new THREE.Mesh(new THREE.CylinderGeometry(x.island, x.island + 0.2, 0.25, 40), IXMAT.island); isl.position.set(x.e, y + 0.12, -x.n); ixGroup.add(isl);
-      const curb = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(Array.from({length: 48}, (_, i) => new THREE.Vector3(x.e + Math.sin(i/48*2*Math.PI)*x.island, y + 0.26, -(x.n + Math.cos(i/48*2*Math.PI)*x.island)))), IXMAT.curb); ixGroup.add(curb);
+      const ring = new THREE.Mesh(new THREE.RingGeometry(x.island, x.r + 4, 48), IXMAT.pave); ring.rotation.x = -Math.PI/2; ring.position.set(x.e, y, -x.n); ring.renderOrder = 0; add(ring);
+      const isl = new THREE.Mesh(new THREE.CylinderGeometry(x.island, x.island + 0.2, 0.25, 40), IXMAT.island); isl.position.set(x.e, y + 0.12, -x.n); add(isl);
+      const curb = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(Array.from({length: 48}, (_, i) => new THREE.Vector3(x.e + Math.sin(i/48*2*Math.PI)*x.island, y + 0.26, -(x.n + Math.cos(i/48*2*Math.PI)*x.island)))), IXMAT.curb); add(curb);
     } else if (x.poly && x.poly.length > 2){
       const P = x.poly, tris = THREE.ShapeUtils.triangulateShape(P.map(([e, n]) => new THREE.Vector2(e, n)), []), v = [], idx = [];
       for (const [e, n] of P) v.push(e, UP(e, n) + 0.02, -n); for (const t of tris) idx.push(t[0], t[2], t[1]);
       const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(v, 3)); g.setIndex(idx);
-      const m = new THREE.Mesh(g, IXMAT.pave); m.renderOrder = 0; ixGroup.add(m);
+      const m = new THREE.Mesh(g, IXMAT.pave); m.renderOrder = 0; add(m);
       // curb corners only (the leg mouths stay open)
       const n = P.length/x.legs.length;
       for (let k=0;k<x.legs.length;k++){ const seg = P.slice(k*n + 1, (k+1)*n).concat([P[((k+1)*n) % P.length]]);
-        ixGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(seg.map(([e, nn]) => new THREE.Vector3(e, UP(e, nn) + 0.15, -nn))), IXMAT.curb)); }
+        add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(seg.map(([e, nn]) => new THREE.Vector3(e, UP(e, nn) + 0.15, -nn))), IXMAT.curb)); }
     }
     const names = {signalized: 'signals', 'stop-controlled': 'stop signs', uncontrolled: 'no signals', roundabout: 'roundabout'};
     const t = (x.kind === 'roundabout' ? 'Roundabout' : x.type[0].toUpperCase() + x.type.slice(1)) + ' · ' + (x.signals.length ? x.signals.length + ' signal' + (x.signals.length > 1 ? 's' : '') : names[x.kind]);
-    const l = textSprite(t, '#9fe8ef'); l.position.set(x.e, y + 7, -x.n); ixGroup.add(l);
+    const l = textSprite(t, '#9fe8ef'); l.position.set(x.e, y + 7, -x.n); add(l);
   }
 }
+
+// ---- which square needs drawing ----
+// The markings, junctions, sidewalks and dividers by square (long ones cut where they cross from one into the next)
+function deal(layer, list, cut){ const now = new Map(), give = (c, x) => { let A = now.get(c); if (!A) now.set(c, A = []); A.push(x); };
+  for (const x of list || []){ if (!cut){ give(sqAt(x.e, x.n), x); continue; } const n = x.pts.length/2; bySquare(x.pts, (c, i0, i1) => { const b = Math.min(n - 1, i1 + 1); if (b > i0) give(c, {...x, pts: x.pts.slice(i0*2, b*2 + 2), w: (x.w || []).slice(i0, b + 1)}); }); }
+  for (const c of squares.values()){ const A = now.get(c); if (!A){ if (c.items[layer]) c.items[layer] = {list: [], sum: 0}; continue; } let h = 11; const s = JSON.stringify(A); for (let i=0;i<s.length;i++) h = mix(h, s.charCodeAt(i)); c.items[layer] = {list: A, sum: h}; } }
+const wipe = (c, layer) => { const q = c.m[layer]; if (q) for (const m of q.list){ m.parent.remove(m); if (!m.isSprite) m.geometry.dispose(); } };   // (the pictures of labels are shared and stay)
+function drop(c){ for (const k in c.m) wipe(c, k); c.m = {}; if (c.g) squareGroup.remove(c.g); c.g = null; c.near = null; for (const [r, set] of c.smp) for (const i of set) r.wide.delete(i >= TAIL ? r.S.length + i - TAIL : i); }
+// Bring one square up to date; true when there is still something left to do
+function tend(c, t, until){
+  if (!c.g){ c.g = new THREE.Group(); c.g.position.set(c.x, 0, -c.y); squareGroup.add(c.g); }
+  const base = mix(mix(W.hSum(c.x, c.y, c.x + CH, c.y + CH), M.inferred ? 1 : 0), M.exag*100), late = () => performance.now() > until;
+  const layer = (name, sum, gap, draw) => { const q = c.m[name], sig = mix(sum, base); if (q ? q.sig === sig || t - q.t < gap : !sum) return; wipe(c, name); c.m[name] = {sig, t, list: []}; draw(); };   // gap: at most this often (what changes is the end of the way, where you are)
+  layer('lines', c.sum, 650, () => drawLines(c)); if (late()) return true;
+  if (c.smp.size){ let pre = roundSum(c.x + CH/2, c.y + CH/2, CH/2 + BEYOND*2); for (const [r, set] of c.smp){ let lo = 1e9, hi = -1e9; for (const i of set){ const q = i >= TAIL ? r.S.length + i - TAIL : i; if (q < lo) lo = q; if (q > hi) hi = q; } if (lo < BEYOND + 9 || hi > r.S.length - BEYOND - 9) pre = mix(pre, r.ver); }
+    const here = Math.hypot(c.x + CH/2 - pos.e, c.y + CH/2 - pos.n) < 200; if (here) pre = mix(pre, Math.floor(t/4000)); pre = mix(pre, base);   // (near you the road squares still fill in)
+    const q = c.m.road; if (!q || (q.pre !== pre && t - q.t > 1800)){ const {S, sum} = strips(c, t), sig = mix(sum, base); if (!q || q.sig !== sig){ const first = !q; wipe(c, 'road'); c.m.road = {sig, list: []}; drawRoad(c, S); if (first) W.dirty.cells = true; } c.m.road.pre = pre; c.m.road.t = t; if (late()) return true; } }
+  else if (c.m.road){ wipe(c, 'road'); delete c.m.road; }
+  layer('walk', c.walk.length, 900, () => drawWalk(c));
+  for (const [name, draw] of [['marks', drawMarks], ['ix', drawIx], ['walks', drawWalks], ['dividers', drawDividers]]){ const I = c.items[name]; if (!I && !c.m[name]) continue; layer(name, I ? I.sum : 0, 900, () => draw(c, I.list)); if (late()) return true; }
+  return false;
+}
+let plan = [], planI = 0, planT = 0, syncT = 0;
+function squareWork(t, until){
+  if ((W.dirty.lines || W.dirty.path) && t - syncT > 600){ syncT = t; planT = 0; W.dirty.lines = W.dirty.path = false; syncLines(); syncPath(); if (look.R) syncEnds(); }
+  if (W.dirty.marks){ W.dirty.marks = false; deal('marks', W.marks); } if (W.dirty.ix){ W.dirty.ix = false; deal('ix', W.ix); } if (W.dirty.sidewalks){ W.dirty.sidewalks = false; deal('walks', W.sidewalks, true); } if (W.dirty.dividers){ W.dirty.dividers = false; deal('dividers', W.dividers, true); }
+  if (planI >= plan.length && t - planT > 250){ planT = t; planI = 0; plan = []; if (look.R) syncEnds();
+    for (const c of squares.values()){ c.d = Math.hypot(Math.max(0, c.x - look.e, look.e - c.x - CH), Math.max(0, c.y - look.n, look.n - c.y - CH)); if (look.R && c.d <= look.R) plan.push(c); else if (c.g && (!look.R || c.d > look.R*1.2 + 60)) drop(c); else if (c.near && c.d > look.R + 300) c.near = null; } plan.sort((a, b) => a.d - b.d); }
+  while (planI < plan.length && performance.now() < until) if (!tend(plan[planI], t, until)) planI++;
+}
+const waiting = () => plan.slice(planI).some(c => !c.g || (c.sum && !c.m.lines) || (c.smp.size && !c.m.road));
+
+// ---- the whole way, for looking at a drive from high up: a pale line that never gets thinner than a few pixels ----
+const WAYMAT = new THREE.ShaderMaterial({transparent: true, depthTest: false, depthWrite: false, side: THREE.DoubleSide, uniforms: {uPx: {value: 0.001}, uA: {value: 0}},
+  vertexShader: `attribute vec3 way; uniform float uPx; void main(){ vec4 mv = modelViewMatrix*vec4(position, 1.0); float w = max(1.6, uPx*-mv.z); gl_Position = projectionMatrix*modelViewMatrix*vec4(position + vec3(way.y, 0.0, way.x)*way.z*w, 1.0); }`,
+  fragmentShader: `uniform float uA; void main(){ gl_FragColor = vec4(0.93, 0.95, 0.97, uA); }`});
+const way = {n: 0, v: 0, i: 0, cap: 0, P: null, D: null, last: null, box: null};
+function extendWay(){ const P = W.path; if (way.n === P.length) return; if (!way.n){ way.v = way.i = 0; way.last = null; way.box = [1e9, 1e9, -1e9, -1e9]; }
+  for (let i=way.n;i<P.length;i++){ const [e, n] = P[i], q = way.last, d = q ? Math.hypot(e - q[0], n - q[1]) : 1e9; if (d < 8) continue; const B = way.box; B[0] = Math.min(B[0], e); B[1] = Math.min(B[1], n); B[2] = Math.max(B[2], e); B[3] = Math.max(B[3], n);
+    if (way.v + 2 > way.cap){ const cap = way.cap = Math.max(1024, way.cap*2), g = new THREE.BufferGeometry(), grow = (A, k) => { const N = new Float32Array(cap*k); if (A) N.set(A); return N; }; way.P = grow(way.P, 3); way.D = grow(way.D, 3); const I = new Uint32Array(cap*3); if (way.I) I.set(way.I); way.I = I; g.setAttribute('position', new THREE.BufferAttribute(way.P, 3)); g.setAttribute('way', new THREE.BufferAttribute(way.D, 3)); g.setIndex(new THREE.BufferAttribute(I, 1)); wayMesh.geometry.dispose(); wayMesh.geometry = g; }
+    const joined = q && d < 60, te = joined ? (e - q[0])/d : 0, tn = joined ? (n - q[1])/d : 1, y = UP(e, n) + 1; for (const sd of [-1, 1]){ const k = way.v*3; way.P[k] = e; way.P[k+1] = y; way.P[k+2] = -n; way.D[k] = te; way.D[k+1] = tn; way.D[k+2] = sd; way.v++; }
+    if (joined){ const b = way.v - 4; if (!q[2]) for (const k of [b, b+1]){ way.D[k*3] = te; way.D[k*3+1] = tn; } for (const k of [b, b+1, b+2, b+1, b+3, b+2]) way.I[way.i++] = k; } way.last = [e, n, joined]; }
+  way.n = P.length; const g = wayMesh.geometry; if (g.attributes.position){ g.attributes.position.needsUpdate = g.attributes.way.needsUpdate = g.index.needsUpdate = true; g.setDrawRange(0, way.i); } const B = way.box; ctl.maxDistance = Math.max(900, 1.8*Math.max(B[2] - B[0], B[3] - B[1])); }
 // ---- road photo tiles: the actual pavement, warped to a top-down view (arrows, words, shields as painted) ----
 const tileMesh = new Map();
 function tileGeo(t){
@@ -813,36 +808,32 @@ function updateTiles(all){
     if (d > 400){ tileGroup.remove(m); m.geometry.dispose(); m.material.map.dispose(); m.material.dispose(); tileMesh.delete(key); t.bm?.close?.(); W.tiles.delete(key); } }
   tileGroup.visible = M.roadPhoto;
 }
-M.setInferred = (on) => { M.inferred = on; W.dirty.lines = true; };
+M.setInferred = (on) => { M.inferred = on; };
 M.setRoadPhoto = (on) => { M.roadPhoto = on; if (tileGroup) tileGroup.visible = on; };
 
-let lastT = 0, lastPaint = 0, lastObj = 0, lastLines = 0, lastRoad = 0, roadDirty = true;
+let lastObj = 0, objAt = null, wayT = 0;
 const camOff = new THREE.Vector3();
 function loop(t){
   requestAnimationFrame(loop);
   if (!M.visible) return;
-  if (Math.hypot(pos.e-TER.cx, pos.n-TER.cn) > TER.size*0.28) W.dirty.terrain = true;
-  if (W.dirty.terrain && t-lastT > 6000){ lastT=t; W.dirty.terrain=false; rebuildTerrain(); }
-  else if ((W.dirty.cells || W.dirty.lanes) && t-lastPaint > 1500){ lastPaint=t; W.dirty.cells=W.dirty.lanes=false; paintGround(); }
-  else if (W.dirty.objs && t-lastObj > 1000){ lastObj=t; W.dirty.objs=false; rebuildObjs(); }
-  else if (W.dirty.path){ W.dirty.path=false; roadDirty = true; rebuildPath(); }
-  else if (W.dirty.lines && t-lastLines > 800){ lastLines=t; W.dirty.lines=false; roadDirty = true; rebuildLines(); }
-  else if (roadDirty && t-lastRoad > 2500){ lastRoad=t; roadDirty=false; rebuildRoad(); W.dirty.cells = true; }
-  else if (W.dirty.marks){ W.dirty.marks=false; rebuildMarks(); }
-  else if (W.dirty.ix){ W.dirty.ix=false; rebuildIx(); }
-  else if (W.dirty.sidewalks){ W.dirty.sidewalks=false; rebuildSidewalks(); }
-  else if (W.dirty.dividers){ W.dirty.dividers=false; rebuildDividers(); }
-  else if (W.dirty.tiles){ W.dirty.tiles=false; updateTiles(false); }
+  // Drawing work: a few milliseconds for each picture, the nearest things first; the rest waits for the next picture
+  const t0 = performance.now(); aim(); const bare = TER.k < 0 || waiting(), until = t0 + (bare ? 11 : 4);
+  terrainWork(t, t0 + (bare ? 5 : 2.5));
+  if (TER.k >= 0 && (TEX.k !== TER.k || TEX.cx !== TER.cx || TEX.cn !== TER.cn || ((W.dirty.cells || W.dirty.lanes) && t - TEX.t > (M.mode === 'walk' ? 1500 : 3000)))) paintGround(t);
+  else { squareWork(t, until);
+    if ((W.dirty.objs && t - lastObj > 1000) || !objAt || Math.hypot(look.e - objAt[0], look.n - objAt[1]) > 40 || Math.abs(look.d - objAt[2]) > 0.3*objAt[2] + 10){ lastObj = t; objAt = [look.e, look.n, look.d]; W.dirty.objs = false; rebuildObjs(); }
+    else if (W.dirty.tiles){ W.dirty.tiles = false; if (M.roadPhoto) updateTiles(false); } }
+  const high = Math.max(0, Math.min(1, (look.d - 160)/200))*(M.follow && !M.top ? 0 : 1); wayMesh.visible = high > 0; if (high){ if (t - wayT > 1000){ wayT = t; extendWay(); } WAYMAT.uniforms.uA.value = 0.9*high; WAYMAT.uniforms.uPx.value = 2.4*Math.tan(cam.fov*Math.PI/360)/el.clientHeight; }
   fadeAgents(t); growSigns();
   const y = UP(pos.e,pos.n);
   walker.position.set(pos.e, y, -pos.n); walker.rotation.y = -pos.hd;
   const s = 1 + 0.25*Math.sin(t/300); ring.scale.set(s,s,s); ring.material.opacity = M.mode==='walk' ? 0.35 + 0.15*Math.sin(t/300) : 0;
-  const u = terrain.material.uniforms; u.uCam.value.copy(cam.position); u.uTime.value = t/1000; u.uMe.value.set(pos.e, pos.n);
+  const u = terrain.material.uniforms; u.uCam.value.copy(cam.position); u.uFar.value = look.far; u.uTime.value = t/1000; u.uMe.value.set(pos.e, pos.n);
   pts.material.uniforms.uTime.value = t/1000; pts.material.uniforms.uScale.value = el.clientHeight*renderer.getPixelRatio()/ (2*Math.tan(cam.fov*Math.PI/360));
   sky.position.copy(cam.position);
   const tgt = new THREE.Vector3(pos.e, y, -pos.n);
   if (M.follow){
-    if (M.top){ ctl.target.lerp(tgt, 0.15); cam.position.lerp(new THREE.Vector3(pos.e, y+(M.mode==='walk'?38:80), -pos.n+0.01), 0.15); }
+    if (M.top){ if (hands) M.topH = Math.max(15, look.d); ctl.target.lerp(tgt, 0.15); cam.position.lerp(new THREE.Vector3(pos.e, y+(M.topH || (M.mode==='walk'?38:80)), -pos.n+0.01), hands ? 1 : 0.15); }   // (pinching moves the camera up and down)
     else {
       // chase camera: behind and above, turning with you
       const walk = M.mode==='walk', back = walk ? 15 : 19, up = walk ? 10 : 8.5, ahead = walk ? 6 : 16;   // in the car: low enough to see down the road, with the horizon just under the top bar
@@ -856,9 +847,11 @@ function loop(t){
 }
 // Look at a spot from above (used for overviews and testing): stops following you.
 M.view = (e, n, height, tilt=0.35) => { M.follow = false; ctl.target.set(e, UP(e,n), -n); cam.position.set(e, UP(e,n) + height, -n + height*tilt); ctl.update(); };
-M.setTop = (on) => { M.top = on; M.follow = true; };
-M.setExag = (x) => { M.exag = x; W.dirty.terrain = true; lastT = 0; };
+M.setTop = (on) => { M.top = on; M.topH = 0; M.follow = true; };
+// the whole drive at once, from above
+M.fit = () => { syncPath(); extendWay(); const B = way.box; if (!B || !(B[2] >= B[0])) return false; const e = (B[0] + B[2])/2, n = (B[1] + B[3])/2, f = 2*Math.tan(cam.fov*Math.PI/360), h = Math.max(120, (B[3] - B[1] + 60)/f*1.65, (B[2] - B[0] + 60)/f/cam.aspect*1.4);   /* (the bars cover part of the screen) */ ctl.maxDistance = Math.max(ctl.maxDistance, h*1.3); M.top = false; M.view(e, n, h, 0.02); return true; };
+M.setExag = (x) => { M.exag = x; W.dirty.terrain = W.dirty.objs = true; TER.t = -1e9; way.n = 0; };
 
-M._groups = () => ({road: roadGroup.children.length, lines: lineGroup.children.length});
+M.state = () => { let drawn = 0; for (const c of squares.values()) if (c.g) drawn++; return {squares: squares.size, drawn, todo: Math.max(0, plan.length - planI), waiting: waiting() || !!TER.next, meshes: squareGroup.children.reduce((a, g) => a + (g.children.length || 1), 0), objs: cache.size, calls: renderer.info.render.calls, tris: renderer.info.render.triangles, geos: renderer.info.memory.geometries, tex: renderer.info.memory.textures}; };
 window.Map3D = M;
 }

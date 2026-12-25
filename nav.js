@@ -58,7 +58,15 @@ const NAV = (() => {
     const A = S.A, L = A[A.length-1]; if (!S.own){ S.own = true; A.length = 0; } A.push([t, (L && A.length ? L[1] : 0) + Math.max(-12, Math.min(12, ahead))*dt]); trim(A, t);
   };
   // how the camera is held at time t: down-tilt and lean, free of the car's push; null without those sensors
-  N.tilt = t => { const T = S.T; if (T.length < 5 || t - T[T.length-1][0] > 300 || t < T[0][0] - 50) return null; const q = near(T, t); return {pitch: q[1], roll: q[2]}; };
+  const tilt = t => { const T = S.T; if (T.length < 5 || t - T[T.length-1][0] > 300 || t < T[0][0] - 50) return null; const q = near(T, t); return {pitch: q[1], roll: q[2]}; };
+  // A camera picture is old by the time the page gets it (50 to 120 ms on a phone), the motion sensors are not: over a bump, or in a turn, the two don't belong together.
+  // So everything asked for here is answered for `lag` ms earlier. How long that is shows on every bump: the lines in the picture say how far the tilt was off (off, radians),
+  // and that is the speed of the tilting times the time in between. The same phone always has the same delay, so it is remembered (app.js).
+  N.lag = 0; let Lg = {n: 0, xx: 0, xy: 0, k: 0};
+  N.learnLag = (t, off) => { if (S.T.length < 9) return; const u = Math.min(t - N.lag, S.T[S.T.length-1][0] - 25), a = tilt(u - 25), b = tilt(u + 25); if (!a || !b || t - N.lag - u > 60) return; const w = (b.pitch - a.pitch)/0.05; if (Math.abs(w) > 0.4 || Math.abs(off) > 0.02) return;
+    Lg.n++; Lg.xx += w*w; Lg.xy += w*off; if (Lg.n < 20 || Lg.xx < 0.02) return; const d = Math.max(-60, Math.min(60, -1000*Lg.xy/Lg.xx)); Lg.k++; N.lag = Math.max(0, Math.min(250, N.lag + d*Math.max(0.12, 1/Math.max(1, Lg.k - 2)))); Lg.n = Lg.xx = Lg.xy = 0; };
+  N.lagSure = () => Lg.k >= 4;
+  N.tilt = t => tilt(t - N.lag);
   // accelerometer event (device axes, gravity already taken out) with the attitude angles of that moment: its part along the way the camera looks
   N.push = (t, ax, ay, az, alpha, beta, gamma) => { if (S.own) return; const a = alpha*D, b = beta*D, g = gamma*D, ca = Math.cos(a), sa = Math.sin(a), cb = Math.cos(b), sb = Math.sin(b), cg = Math.cos(g), sg = Math.sin(g);
     ax *= S.flip; ay *= S.flip; az *= S.flip; const e = (ca*cg - sa*sb*sg)*ax - sa*cb*ay + (ca*sg + sa*sb*cg)*az, n = (sa*cg + ca*sb*sg)*ax + ca*cb*ay + (sa*sg - ca*sb*cg)*az, h = N.look(alpha, beta, gamma), f = e*Math.sin(h) + n*Math.cos(h);
@@ -98,14 +106,16 @@ const NAV = (() => {
     S.C = C; S.want.e += x[0]; S.want.n += x[1]; S.off = wrap(S.off + x[2]);
   };
   N.ok = () => S.H.length > 0;
-  N.gyro = t => S.off != null && S.R.length > 0 && t - S.R[S.R.length-1][0] < 400;
-  N.heading = t => N.gyro(t) || S.course != null ? heading(t) : null;     // null until the car has moved once
+  N.gyro = t => S.off != null && S.R.length > 0 && t - N.lag - S.R[S.R.length-1][0] < 400;
+  // the heading now (the last one there is), or as it was up to 6 s ago
+  const headingAt = t => S.off != null && S.R.length && t < S.R[S.R.length-1][0] ? wrap(near(S.R, t)[1] + S.off) : heading(t);
+  N.heading = t => N.gyro(t) || S.course != null ? headingAt(t - N.lag) : null;     // null until the car has moved once
   N.rate = () => S.rate;                                 // how fast it turns right now (rad/s, right is positive)
-  N.speed = t => speedAt(t);
+  N.speed = t => speedAt(t - N.lag);
   // the pose at time t (now, or up to 6 s ago)
-  N.at = t => { if (!S.H.length) return null; const L = S.H[S.H.length-1]; if (t > L[0] + 5) advance(t); const Q = near(S.H, t); return {e: Q[1] + S.shift.e + S.ease.e, n: Q[2] + S.shift.n + S.ease.n, hd: Q[3], v: speedAt(t)}; };
+  N.at = t => { if (!S.H.length) return null; t -= N.lag; const L = S.H[S.H.length-1]; if (t > L[0] + 5) advance(t); const Q = near(S.H, t); return {e: Q[1] + S.shift.e + S.ease.e, n: Q[2] + S.shift.n + S.ease.n, hd: Q[3], v: speedAt(t)}; };
   // how far the camera turned between two moments: [to the right, upwards]; null without motion sensors
-  N.moved = (t0, t1) => { const R = S.R; if (R.length < 2 || t0 < R[0][0] - 50 || t1 - R[R.length-1][0] > 300) return null; const a = near(R, t0), b = near(R, t1), p = N.tilt(t0), q = N.tilt(t1); return [wrap(b[1] - a[1]), p && q ? p.pitch - q.pitch : b[2] - a[2]]; };
+  N.moved = (t0, t1) => { t0 -= N.lag; t1 -= N.lag; const R = S.R; if (R.length < 2 || t0 < R[0][0] - 50 || t1 - R[R.length-1][0] > 300) return null; const a = near(R, t0), b = near(R, t1), p = tilt(t0), q = tilt(t1); return [wrap(b[1] - a[1]), p && q ? p.pitch - q.pitch : b[2] - a[2]]; };
   N.turned = (t0, t1) => { const m = N.moved(t0, t1); return m && m[0]; };
   return N;
 })();

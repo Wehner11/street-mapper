@@ -5,6 +5,7 @@
 const SignWatch = (() => {
   const P = {queue: [], stats: {taken: 0, looked: 0, later: 0, thinned: 0}}, MAX = 320, wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
   let S, V, app; const mode = () => app.set.mode;
+  let rush = false; const org = () => typeof World !== 'undefined' ? World.origin : null;   // photos belong to the map they were taken for
   let last = null, busy = false, ms = 0, run = 0, work = null, enc, encId = 0, coming = 0; const wait = new Map();
   const squeeze = async (pic, x, y, w, h) => {
     if (enc === undefined){ enc = null; try { if (self.OffscreenCanvas){ enc = new Worker('photo-worker.js' + (typeof Engine !== 'undefined' ? Engine.TAG : '')); enc.onmessage = ({data}) => { const f = wait.get(data.id); wait.delete(data.id); f && f(data.blob || null); }; enc.onerror = () => { enc = null; for (const f of wait.values()) f(null); wait.clear(); }; } } catch(e){ enc = null; } }
@@ -37,18 +38,20 @@ const SignWatch = (() => {
     if (app.video.readyState < 2 || Engine.skipSigns) return;
     const now = performance.now(), b = app.baseNow(), idle = !busy && V.slOk; V.slWide = mode() === 'walk';
     if (due(b, now)){ last = {...b, t: now}; P.stats.taken++;
-      const j = {cam: app.camModel(), pose: app.poseNow(), base: {...b, t: now, v: S.speed||0, night: V.night.on}, map: !!S.fix, pic: app.freeze('signs' + (idle ? '' : 'Later'))};
+      const j = {org: org(), cam: app.camModel(), pose: app.poseNow(), base: {...b, t: now, v: S.speed||0, night: V.night.on}, map: !!S.fix, pic: app.freeze('signs' + (idle ? '' : 'Later'))};
       if (idle) look(j, true); else if (S.fix) keep(j); }
     else if (idle && P.queue.length && ((S.speed||0) < 1 || ms < 350)) look(P.queue.pop(), false);
   }
   return Object.assign(P, {
-    start(a){ app = a; S = a.S; V = a.V; run++; P.queue = []; last = null; busy = false; ms = 0; P.stats = {taken: 0, looked: 0, later: 0, thinned: 0}; tick(run); },
+    // (photos of the drive before that nobody has looked at yet stay in line: they know where they were taken)
+    start(a){ app = a; S = a.S; V = a.V; run++; P.queue = P.queue.filter(j => j.org === org()); last = null; busy = false; ms = 0; P.stats = {taken: 0, looked: 0, later: 0, thinned: 0}; tick(run); },
     left: () => P.queue.length + coming,
     // after the drive: the photos still waiting. say(done 0..1, how many are left)
+    hurry(){ rush = true; },   // a new drive wants to start: leave the rest for later
     async finish(say){
-      const n = run; for (let i=0; (busy || coming) && i<200; i++) await new Promise(r => setTimeout(r, 50));
-      const all = P.queue.length; while (P.queue.length && n === run && V.slOk){ say && say(1 - P.queue.length/all, P.queue.length); await look(P.queue.pop(), false); }
-      if (n === run) await SR.idle(() => n !== run);
+      rush = false; const n = run; for (let i=0; (busy || coming) && i<200 && !rush; i++) await new Promise(r => setTimeout(r, 50));
+      const all = P.queue.length; while (P.queue.length && n === run && !rush && V.slOk){ say && say(1 - P.queue.length/all, P.queue.length); await look(P.queue.pop(), false); }
+      if (n === run && !rush) await SR.idle(() => n !== run || rush);
     },
   });
 })();

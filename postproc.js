@@ -21,11 +21,44 @@ const P = {
   // Given each stored keyframe (full picture + camera pose), return better lane fits to replace the live ones.
   analyzer: null,
   improving: false, improved: null,
-  oncoming: 0,           // sightings of traffic coming the other way (evidence that a road is two-way)
+  camH: null,            // the camera's height the lines were measured with
+  oncoming: [],          // vehicles that came the other way (the proof that a road is two-way): [{t, f, r: how far ahead and to the right of us at time t, w: its speed}]
 };
-// Perception can report a vehicle or headlights moving toward the camera here.
-P.noteOncoming = () => { P.oncoming++; };
+// The vehicles in one picture: t its time, me {e, n, hd} the car then, v its speed, list [{e, n, d: how far away}]. Traffic coming the other way is the proof that a road is two-way; only then
+// are its lanes drawn on the other side too. Distances are rough (they follow from how wide a vehicle looks), and a row of parked cars, seen one after the other, can look like one that drives.
+// So a vehicle counts as coming toward us only when
+//  - three looks or more within 2.5 s fit one speed against ours, surely more than a wrong width would give (which looks like movement too),
+//  - and the places where it was seen are not explained by something that stands there or drives our way: with only three looks nothing else may be in its lane at all.
+let seenCars = [];
+P.vehicles = (t, me, v, list) => {
+  const last = seenCars[seenCars.length-1]; if (last && (t <= last.t || t - last.t > 3)) seenCars = [];
+  seenCars = seenCars.filter(q => t - q.t < 2.5);
+  const sn = Math.sin(me.hd), cs = Math.cos(me.hd), along = (a, b) => (a.e - b.e)*sn + (a.n - b.n)*cs, across = (a, b) => (a.e - b.e)*cs - (a.n - b.n)*sn, near = (a, b) => Math.abs(across(a, b)) < 1.2 + 0.03*Math.max(a.d, b.d);
+  const all = [...seenCars, {t, L: list}], least = 3 + 0.35*v, rough = q => 0.5 + 0.06*q.d;
+  // does something stand (or drive our way) where b was seen at look i? Asked of the looks just before and after it
+  const explained = (b, i, u) => [-1, 1].some(k => { let j = i + k; while (all[j] && Math.abs(all[j].t - all[i].t) < 0.25) j += k; const C = all[j]; if (!C || Math.abs(C.t - all[i].t) > 1.3) return false;
+    const dt = Math.abs(C.t - all[i].t); return C.L.some(q => { const m = along(q, b)*k; return q !== b && near(q, b) && m > -0.35*u*dt - 1 && m < (v + 8)*dt + rough(b); }); });
+  for (const c of list){
+    if (across(c, me) > -1) continue;   // (they pass on the left)
+    const now = {t, e: c.e, n: c.n, f: along(c, me), r: across(c, me)}, same = P.oncoming.find(o => t - o.t < 2 && Math.abs(along(c, o) + o.w*(t - o.t)) < 4 + 0.1*c.d && Math.abs(across(c, o)) < 2);
+    if (same){ Object.assign(same, now); continue; }
+    let w = 0;
+    for (const A of seenCars){ if (w || t - A.t < 0.6) continue;
+      for (const a of A.L){ const s = along(a, c), u0 = s/(t - A.t); if (s < 8 || u0 < least || u0 > 45 || !near(a, c)) continue;
+        const fit = []; all.forEach((B, i) => { if (B.t < A.t) return; const want = u0*(t - B.t); let b = null, off = 1e9; for (const q of B.L){ const o = Math.abs(along(q, c) - want); if (o < off && o < 1.5 + 0.06*q.d && near(q, c)){ off = o; b = q; } } if (b) fit.push({b, i, t: B.t, s: along(b, c)}); });
+        if (fit.length < 3) continue;
+        // the speed that fits all of them, and how sure it is
+        let g = 0, mt = 0, ms = 0; for (const q of fit){ q.g = 1/rough(q.b)**2; g += q.g; mt += q.g*q.t; ms += q.g*q.s; } mt /= g; ms /= g; let tt = 0, ts = 0; for (const q of fit){ tt += q.g*(q.t - mt)**2; ts += q.g*(q.t - mt)*(q.s - ms); }
+        const u = -ts/tt; if (u - 1.6/Math.sqrt(tt) < least) continue;
+        const i0 = fit[0].i, alone = all.every((B, i) => i < i0 || B.L.every(q => fit.some(f => f.b === q) || !near(q, c) || along(q, c) > u*(t - B.t) + 14));
+        if (!alone && (fit.length < 4 || fit.filter(q => explained(q.b, q.i, u)).length*4 > fit.length)) continue;
+        w = u; break; } }
+    if (w) P.oncoming.push({...now, w});
+  }
+  seenCars.push({t, L: list});
+};
 let worker = null, busyImg = 0, lastImgT = -1e9, lastCons = 0, kinds = null, kindsN = -1;
+const showPhoto = () => typeof Map3D !== 'undefined' && !!Map3D.roadPhoto;   // the photo of the road under the map is off: its pictures (up to 250 MB on a long drive) are only fetched when it is on
 const waiters = new Map(); let reqId = 1;
 
 function startWorker(){
@@ -33,7 +66,7 @@ function startWorker(){
   try { worker = new Worker('postproc-worker.js' + (typeof Engine !== 'undefined' ? Engine.TAG : '')); } catch(e){ worker = null; return; }
   worker.onmessage = (ev) => {
     const m = ev.data;
-    if (m.type === 'lanes'){ W.setLiveLines(m.changed, m.ids); P.stats.fuseMs = m.ms; P.stats.tracks = m.tracks; }
+    if (m.type === 'lanes'){ W.setLiveLines(m.changed, m.ids, m.ended); P.stats.fuseMs = m.ms; P.stats.tracks = m.tracks; }
     else if (m.type === 'speed'){ if (m.v != null) P.v = m.v; P.stats.vq = m.q; P.stats.vRaw = m.raw; }
     else if (m.type === 'tiles'){ for (const t of m.tiles) W.setTile(t); }
     else if (m.type === 'imgdone'){ busyImg = Math.max(0, busyImg-1); P.stats.imgMs = m.ms; }
@@ -49,11 +82,11 @@ const ask = (msg) => new Promise(res => { if (!worker) return res(null); const i
 P.begin = (source, start, hd, yaw) => {
   startWorker();
   P.source = source; P.yaw = yaw || 0; P.v = null; P.cur = P.prev = null; P.lookH = null; busyImg = 0; lastImgT = -1e9;
-  P.pose = {t: null, e: start.e, n: start.n, hd: hd || 0, s: 0};
-  P.rate = {lat:0, yaw:0}; P.improved = null; P.oncoming = 0; P.gpsV = []; P.stats = {frames:0, matched:0, ms:0, msMax:0, sent:0, imgs:0, capMs:0};
+  P.shotAt = null; P.pose = {t: null, e: start.e, n: start.n, hd: hd || 0, s: 0};
+  P.rate = {lat:0, yaw:0}; P.improved = null; P.camH = null; P.oncoming = []; seenCars = []; P.gpsV = []; P.stats = {frames:0, matched:0, ms:0, msMax:0, sent:0, imgs:0, capMs:0};
   W.freezeLines();
-  P.post({type:'reset', key: W.key || 'walk', source, e: start.e, n: start.n});
-  P.post({type:'loadTiles', key: W.key || 'walk'});
+  P.post({type:'reset', key: W.key || 'walk', source, e: start.e, n: start.n, show: showPhoto()});
+  P.loadTiles();
 };
 P.speed = (fallback) => (P.v != null ? P.v : fallback);
 
@@ -127,7 +160,7 @@ function finish(F, fallbackSpeed){
 }
 function send(F, ds, th, dx, nm){
   const p = P.pose;
-  P.post({type:'frame', t:F.t, pose:{e:p.e, n:p.n, hd:p.hd, s:p.s}, odo:{ds, th, dx, n:nm||0}, lines:F.lines}); P.stats.sent++;
+  P.post({type:'frame', t:F.t, h: P.camH || null, pose:{e:p.e, n:p.n, hd:p.hd, s:p.s}, odo:{ds, th, dx, n:nm||0}, lines:F.lines}); P.stats.sent++;
 }
 
 // Recorded video, one look of the road tracker (road.js): it knows the road's bends and the car's place on it, so it also
@@ -166,6 +199,7 @@ P.capture = (video, r, cam, pose, base, t, minGap) => {
   if (!P.on || typeof createImageBitmap === 'undefined') return;
   startWorker(); if (!worker) return;
   if (busyImg > 1 || t - lastImgT < (minGap||0)) return;
+  if (P.source !== 'video'){ if (P.shotAt && Math.hypot(base.e - P.shotAt[0], base.n - P.shotAt[1]) < 0.7) return; P.shotAt = [base.e, base.n]; }   // standing still: the road below is known already
   const c0 = performance.now();
   const sc = Math.min(1, 960/cam.vw), w = Math.round(cam.vw*sc), h = Math.round(cam.vh*sc);
   // per label: 1 = a vehicle (never road), 2 = ground (road, sidewalk, grass...). By day only ground is painted;
@@ -202,12 +236,17 @@ function progress(f, msg){
   b.querySelector('#ppMsg').textContent = (msg || 'Cleaning up the map…').replace('Improving map', 'Cleaning up the map'); b.querySelector('#ppBar').style.width = Math.round(Math.max(0, Math.min(1, f))*100) + '%';
   P.progressF = f; P.progressMsg = msg;
 }
-P.improve = async () => {
+// One clean-up at a time. busy(): one is running or about to; settle(): finish it now (a new drive wants to start)
+let running = null, soon = null;
+P.improve = () => running || (running = improve().finally(() => { running = null; }));
+P.busy = () => !!(running || soon);
+P.settle = async () => { if (soon){ clearTimeout(soon); soon = null; P.improve(); } if (running){ if (typeof SignWatch !== 'undefined') SignWatch.hurry(); await Promise.race([running.catch(() => {}), new Promise(r => setTimeout(r, 25000))]); } };   // (never for good, should something hang)
+const improve = async () => {
   if (P.improving || !worker) return null;
-  P.improving = true; const t0 = performance.now();
+  P.improving = true; const t0 = performance.now(), took = {}; let tl = t0; const lap = k => { const t = performance.now(); took[k] = Math.round(t - tl); tl = t; };   // (what each step took, in ms)
   try {
     if (P.source !== 'video' && typeof SignWatch !== 'undefined') await SignWatch.finish((f, n) => progress(f, `Looking at the last sign photos: ${n} left`));
-    progress(0, 'Improving map: looking at the drive again');
+    lap('signs'); progress(0, 'Improving map: looking at the drive again');
     // optional heavier perception on every stored keyframe (models can be swapped in through Post.analyzer)
     const an = P.analyzer || V.analyzeKeyframe || null;
     if (an){
@@ -219,9 +258,9 @@ P.improve = async () => {
         progress(0.3*(i+1)/list.length, `Re-reading the drive (${i+1}/${list.length})`);
       }
     }
-    const old = W.frozenLines();
-    const r = await ask({type:'improve', old, analyzed: !!an, oncoming: P.oncoming, vGps: P.gpsV && P.gpsV.length ? med(P.gpsV) : null, osm: P.source !== 'video', origin: W.origin});
-    if (r && r.lines){ W.setImprovedLines(r.lines, r.absorbed || []); }
+    const old = W.frozenLines().filter(L => !L.ground);   // (edges taken from the ground map are worked out anew at the end)
+    const r = await ask({type:'improve', old, analyzed: !!an, oncoming: P.oncoming.map(o => ({t: o.t, f: o.f, r: o.r})), vGps: P.gpsV && P.gpsV.length ? med(P.gpsV) : null, osm: P.source !== 'video', origin: W.origin});
+    lap('lines'); if (r && r.lines){ W.setImprovedLines(r.lines, r.absorbed || []); }
     if (r && r.route && P.source === 'video' && r.route.length > 1) W.setRoute(r.route);
     if (r && r.marks){
       // read the words and shields painted on the road (PaddleOCR), then put every marking on the map
@@ -239,18 +278,18 @@ P.improve = async () => {
         out.push(k); }
       W.setMarks(out);
     }
-    W.consolidate(true);
-    progress(0.995, 'Improving map: intersections'); try { W.findIntersections(); } catch(e){ console.warn('intersections', e); }
-    try { W.findSidewalks(); } catch(e){ console.warn('sidewalks', e); }
-    try { W.findDividers(); } catch(e){ console.warn('dividers', e); }
-    await W.save();
-    P.improved = {ms: Math.round(performance.now()-t0), ...(r && r.stats || {})};
+    W.consolidate(true); lap('words');
+    progress(0.995, 'Improving map: intersections'); try { W.findIntersections(); } catch(e){ console.warn('intersections', e); } lap('junctions');
+    try { W.findSidewalks(); W.fillEdges(); } catch(e){ console.warn('sidewalks', e); } lap('beside the road');
+    try { W.findDividers(); } catch(e){ console.warn('dividers', e); } lap('dividers');
+    W.workedOn(); await W.save(); lap('saving');
+    P.improved = {ms: Math.round(performance.now()-t0), ...(r && r.stats || {}), took};
     progress(1, 'Map cleaned up'); setTimeout(() => { if (bar) bar.style.display = 'none'; }, 2500);
     return P.improved;
   } finally { P.improving = false; }
 };
 P.auto = true;   // run the detailed pass by itself when a drive ends
-P.end = () => { if (P.on && P.auto && worker && P.stats.sent > 3) setTimeout(() => P.improve(), 300); };
+P.end = () => { if (P.on && P.auto && worker && P.stats.sent > 3){ clearTimeout(soon); soon = setTimeout(() => { soon = null; P.improve(); }, 300); } };
 // Saved road-photo tiles for this map (from earlier drives).
 // "Improve map" button under the map's counts (also runs by itself when a drive ends)
 function addButton(){
@@ -260,7 +299,7 @@ function addButton(){
   panel.appendChild(b);
 }
 if (document.readyState === 'loading') addEventListener('DOMContentLoaded', addButton); else addButton();
-P.loadTiles = () => { startWorker(); P.post({type:'loadTiles', key: W.key || 'walk'}); };
+P.loadTiles = () => { if (!showPhoto()) return; startWorker(); P.post({type:'loadTiles', key: W.key || 'walk'}); };
 setTimeout(() => { if (W.key) P.loadTiles(); }, 2500);
 
 window.Post = P;

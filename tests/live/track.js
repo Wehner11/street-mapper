@@ -30,6 +30,8 @@ const TRACK = (() => {
   T.pose = t => { const c = T.car(t); return {...c, hd: c.h + T.cam.aim, down: T.cam.down - c.pitch}; };
   T.rate = t => wrap(T.pose(t + 0.02).hd - T.pose(t - 0.02).hd)/0.04;
   T.dip = t => (T.pose(t + 0.004).down - T.pose(t - 0.004).down)/0.008;
+  // what the ground really is at a spot: road, sidewalk or grass (dirt beside the pavement counts as grass)
+  T.ground = (s, x) => { const a = Math.abs(x), J = T.J; if (a <= 8.4 || s >= J.s0 && s <= J.s1 && a <= 90) return 'road'; const curb = s >= T.curb.s0 && !(s > J.s0 - 4 && s < J.s1 + 4); if (curb && a <= 9.16) return 'road'; return curb && a >= 10.6 && a <= 12.4 ? 'sidewalk' : 'grass'; };
   T.wrap = wrap; T.D = D;
   return T;
 })();

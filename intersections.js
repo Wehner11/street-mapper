@@ -7,20 +7,20 @@
 // Plain JS, no browser APIs: World data in, plain objects out (tested headless).
 const IX = (() => {
   const wrap = a => { while (a > Math.PI) a -= 2*Math.PI; while (a < -Math.PI) a += 2*Math.PI; return a; };
-  // route as points every metre with heading (clockwise from north) and turn rate
+  // route as points exactly every metre (point 250 lies 250 m along it) with heading (clockwise from north)
   function resample(route){
-    const P = []; let s = 0;
-    for (let i=0;i<route.length;i++){ const [e, n] = route[i];
-      if (P.length){ const q = P[P.length-1], d = Math.hypot(e - q.e, n - q.n); if (d < 1e-6) continue;
-        for (let k = 1; k <= Math.floor(d); k++) P.push({e: q.e + (e-q.e)*k/d, n: q.n + (n-q.n)*k/d, s: s + k});
-        s += d; } else P.push({e, n, s: 0}); }
+    const P = []; let q = null;
+    for (const [e, n] of route){ if (!q){ P.push(q = {e, n, s: 0}); continue; } for (let d; (d = Math.hypot(e - q.e, n - q.n)) >= 1;){ q = {e: q.e + (e-q.e)/d, n: q.n + (n-q.n)/d, s: P.length}; P.push(q); } }
     for (let i=0;i<P.length;i++){ const a = P[Math.max(0, i-3)], b = P[Math.min(P.length-1, i+3)]; P[i].hd = Math.atan2(b.e - a.e, b.n - a.n); }
     return P;
   }
-  function project(P, e, n){   // nearest route point: {i, s, d (right +)}
-    let bi = 0, bd = 1e18; for (let i=0;i<P.length;i+=2){ const d = (P[i].e-e)**2 + (P[i].n-n)**2; if (d < bd){ bd = d; bi = i; } }
-    for (let i=Math.max(0,bi-2);i<=Math.min(P.length-1,bi+2);i++){ const d = (P[i].e-e)**2 + (P[i].n-n)**2; if (d < bd){ bd = d; bi = i; } }
-    const p = P[bi], se = Math.sin(p.hd), ce = Math.cos(p.hd), de = e - p.e, dn = n - p.n;
+  // The route's points by where they lie (squares of 32 m): the nearest one is looked up, not searched for along the whole drive
+  const GS = 32, grids = new WeakMap(), gk = (a, b) => (a + 40000)*100000 + b + 40000, FARAWAY = {i: 0, s: -1e9, d: 1e9, dist: 1e9};
+  const gridOf = P => { let G = grids.get(P); if (!G){ grids.set(P, G = new Map()); P.forEach((p, i) => { const k = gk(Math.floor(p.e/GS), Math.floor(p.n/GS)), L = G.get(k); if (L) L.push(i); else G.set(k, [i]); }); } return G; };
+  function project(P, e, n){   // nearest route point within 32 m: {i, s, d (right +), dist}; further off nothing asks for it
+    const G = gridOf(P), a = Math.floor(e/GS), b = Math.floor(n/GS), key = gk(a, b); if (G.near !== key){ G.near = key; G.list = []; for (let x=-1;x<=1;x++) for (let y=-1;y<=1;y++){ const L = G.get(gk(a + x, b + y)); if (L) for (const i of L) G.list.push(i); } }   // (one line's points are asked for one after the other)
+    let bi = -1, bd = GS*GS; for (const i of G.list){ const p = P[i], x = p.e - e, y = p.n - n, d = x*x + y*y; if (d < bd){ bd = d; bi = i; } }
+    if (bi < 0) return FARAWAY; const p = P[bi], se = Math.sin(p.hd), ce = Math.cos(p.hd), de = e - p.e, dn = n - p.n;
     return {i: bi, s: p.s + de*se + dn*ce, d: de*ce - dn*se, dist: Math.sqrt(bd)};
   }
   const turnOver = (P, i, half) => wrap(P[Math.min(P.length-1, i+half)].hd - P[Math.max(0, i-half)].hd);
@@ -82,6 +82,8 @@ const IX = (() => {
       if (o.o === 'tlight'){ const many = (ctx.objs || []).filter(b => b.o === 'tlight' && Math.hypot(b.e - o.e, b.n - o.n) < 35).length;
         add(q.s - 12, many >= 3 ? 2.0 : o.info && o.info.mount === 'mast arm' ? 1.4 : 1.0, 'traffic light'); near.push(o); }
       else if (o.o === 'stop' || o.mutcd === 'R1-1'){ add(q.s + 8, 1.6, 'stop sign'); near.push(o); } }
+    // a side street seen leaving the road (world.js findSideStreets): not enough alone, a driveway can look the same
+    for (const x of (ctx.streets || [])){ const q = project(P, x.e, x.n); if (q.dist < 6) add(q.s, x.sure > 0.7 ? 1.0 : 0.7, 'side street seen'); }
     // 4. merge evidence within 35 m; accept with enough of it (a turn alone counts: you turned at a corner)
     cand.sort((a, b) => a.s - b.s);
     const groups = [];
@@ -91,12 +93,12 @@ const IX = (() => {
       const why = new Set(g.c.map(c => c.why)), score = [...why].reduce((s, w) => s + Math.max(...g.c.filter(c => c.why === w).map(c => c.w)), 0);
       if (score < 2) continue;
       // the centre: a turn's apex is best, then the middle of the line-free stretch, then the weighted mean
-      const turn = g.c.filter(c => /turn/.test(c.why)).sort((a,b)=>b.w-a.w)[0], gap = g.c.find(c => c.why === 'lane lines stop');
-      const s = turn ? turn.s : gap ? gap.s : g.c.reduce((a, c) => a + c.s*c.w, 0)/g.c.reduce((a, c) => a + c.w, 0);
+      const turn = g.c.filter(c => /turn/.test(c.why)).sort((a,b)=>b.w-a.w)[0], gap = g.c.find(c => c.why === 'lane lines stop'), way = g.c.filter(c => c.why === 'side street seen');
+      const s = turn ? turn.s : way.length ? way.reduce((a, c) => a + c.s, 0)/way.length : gap ? gap.s : g.c.reduce((a, c) => a + c.s*c.w, 0)/g.c.reduce((a, c) => a + c.w, 0);
       if (s < 0 || s > L) continue;
       if (ring.some(r => s > r.s0 - 25 && s < r.s1 + 25)) continue;   // that's the roundabout
       const i = Math.max(0, Math.min(P.length-1, Math.round(s))), C = P[i];
-      out.push(shape(P, i, C, ctx, [...why], turn ? turn.why : null));
+      out.push(shape(P, i, C, ctx.cell && ctx.road ? {...ctx, road: noted(ctx.road, C, ctx.cell)} : ctx, [...why], turn ? turn.why : null));
     }
     for (const r of ring) out.push(ringShape(r, P, ctx));
     // every signal and stop sign belongs to the junction it's nearest (within 45 m)
@@ -119,6 +121,8 @@ const IX = (() => {
       const sc = m - 0.02*Math.hypot(de, dn); if (sc > bv){ bv = sc; best = {e, n}; } }
     return seen > 40 && best ? best : null;
   }
+  // the ground around one place is asked for over and over (240,000 times to find a junction's centre): every square is looked up once and noted
+  function noted(road, C, cell){ const N = 200, i0 = Math.floor(C.e/cell) - N/2, j0 = Math.floor(C.n/cell) - N/2, A = new Float32Array(N*N).fill(-2); return (e, n) => { const i = Math.floor(e/cell) - i0, j = Math.floor(n/cell) - j0; if (i < 0 || j < 0 || i >= N || j >= N) return road(e, n); let v = A[j*N+i]; if (v === -2){ v = road(e, n); A[j*N+i] = v = v == null ? -1 : v; } return v < 0 ? null : v; }; }
   function shape(P, i, C0, ctx, why, turnWhy){
     // 3+ signal heads facing different ways hang over every approach: their middle is near the junction's centre
     { const sig = (ctx.objs || []).filter(o => o.o === 'tlight' && Math.hypot(o.e - C0.e, o.n - C0.n) < 35);
@@ -128,10 +132,12 @@ const IX = (() => {
     const back = P[Math.max(0, i-25)], fwd = P[Math.min(P.length-1, i+25)];
     const inHd = wrap(back.hd + Math.PI), outHd = fwd.hd;   // the way the route ran, not where the lane sits
     // lane-line spread on the way in gives the road's width
-    const width = (s0) => { const ds = []; for (const ln of (ctx.lines || [])){ const n = ln.pts.length/2; for (let k=0;k<n;k+=3){ const q = project(P, ln.pts[k*2], ln.pts[k*2+1]); if (Math.abs(q.s - s0) < 6 && Math.abs(q.d) < 14) ds.push(q.d); } }
+    const width = (s0) => { const ds = [], c = P[Math.max(0, Math.min(P.length-1, Math.round(s0)))]; for (const ln of (ctx.lines || [])){ const n = ln.pts.length/2; for (let k=0;k<n;k+=3){ if (Math.abs(ln.pts[k*2] - c.e) > 22 || Math.abs(ln.pts[k*2+1] - c.n) > 22) continue; const q = project(P, ln.pts[k*2], ln.pts[k*2+1]); if (Math.abs(q.s - s0) < 6 && Math.abs(q.d) < 14) ds.push(q.d); } }
       if (ds.length < 2) return 10; return Math.max(6, Math.min(30, Math.max(...ds) - Math.min(...ds) + 1.5)); };
     const legs = [{hd: inHd, w: width(C.s - 20), seen: 'driven in'}];
     if (Math.abs(wrap(outHd - inHd)) > 0.5) legs.push({hd: outHd, w: width(C.s + 20), seen: 'driven out'});
+    // side streets seen leaving the road here, square to it
+    for (const x of (ctx.streets || [])){ if (Math.hypot(x.e - C0.e, x.n - C0.n) > 14 || legs.some(l => Math.abs(wrap(l.hd - x.hd)) < 0.7)) continue; legs.push({hd: wrap(x.hd), w: Math.max(6, Math.min(30, x.w)), seen: 'road seen'}); }
     // probe the road surface around the centre for the other legs
     if (ctx.road){
       // each direction: a 6 m wide strip from 10 to 30 m out. Score = share of the cells actually seen that are road
@@ -200,7 +206,7 @@ const IX = (() => {
     L2.sort((a, b) => a.hd - b.hd);
     return {kind: 'roundabout', e: r.e, n: r.n, r: +r.r.toFixed(1), island: +Math.max(3, r.r - 6).toFixed(1), s: r.s, legs: L2, poly: null, signals: [], signs: [], why: ['driven around']};
   }
-  return {find, roundabouts, resample, outline: (C, legs) => outline(C, legs)};
+  return {find, roundabouts, resample, project, outline: (C, legs) => outline(C, legs)};
 })();
 if (typeof self !== 'undefined') self.IX = IX;
 if (typeof module !== 'undefined') module.exports = IX;
