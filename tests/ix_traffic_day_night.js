@@ -1,3 +1,5 @@
+// A three-lane four-way with lights, driven straight, right and left, with 0, 8 or 16 cars in the way, by day (the ground is seen 24 m far) and at night (11 m). No browser.
+let bad = 0; const judge = (name, ok) => { if (!ok){ bad++; console.log('FAILED  ' + name); } };
 const IX = require('../intersections.js');
 let seed=7; const rnd=()=>((seed=(seed*16807)%2147483647)/2147483647);
 function scene({turn, cars, night}){
@@ -20,5 +22,7 @@ function scene({turn, cars, night}){
 }
 for (const turn of ['straight','right','left']) for (const cars of [0,8,16]) for (const night of [false,true]){
   const r=scene({turn,cars,night}); const x=r[0];
+  judge(`${turn}, ${cars} cars, ${night ? 'night' : 'day'}`, r.length === 1 && x.type === 'four-way' && x.kind === 'signalized' && x.legs.length === 4 && Math.hypot(x.e, x.n) < 8);
   console.log(turn.padEnd(8), 'cars',String(cars).padStart(2), night?'night':'day  ', r.length, x? `${x.type} ${x.kind} c=(${x.e.toFixed(1)},${x.n.toFixed(1)}) legs=${x.legs.map(l=>Math.round(((l.hd*180/Math.PI)+360)%360)+'/'+l.w.toFixed(0)).join(' ')} sig=${x.signals.length}`:'-');
 }
+console.log(bad ? bad + ' FAILED' : 'junctions: all as they should be'); process.exit(bad ? 1 : 0);

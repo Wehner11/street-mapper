@@ -24,7 +24,7 @@ const SignWatch = (() => {
       if (!pic){ const bm = await createImageBitmap(j.blob); work = work || document.createElement('canvas'); if (work.width !== j.cam.vw || work.height !== j.cam.vh){ work.width = j.cam.vw; work.height = j.cam.vh; }
         work.getContext('2d').drawImage(bm, j.x, j.y, j.w, j.h); bm.close && bm.close(); pic = work; }
       const q = await V.runSL(pic, j.cam, j.pose); P.stats.looked++; if (!fresh) P.stats.later++;
-      if (q){ const m = app.integrateSL(pic, q.dets, j.cam, j.pose, j.base, j.map); if (fresh){ V.slAI = q; S.slMarks = m; S.slMs = performance.now() - t0; } }
+      if (q){ if (fresh && j.again) j.again(); const m = app.integrateSL(pic, q.dets, j.cam, j.pose, j.base, j.map); if (fresh){ V.slAI = q; S.slMarks = m; S.slMs = performance.now() - t0; } }
     } catch(e){ console.warn('signs', e); }
     ms = ms ? ms*0.7 + (performance.now() - t0)*0.3 : performance.now() - t0; busy = false;
   }
@@ -39,6 +39,7 @@ const SignWatch = (() => {
     const now = performance.now(), b = app.baseNow(), idle = !busy && V.slOk; V.slWide = mode() === 'walk';
     if (due(b, now)){ last = {...b, t: now}; P.stats.taken++;
       const pic = app.freeze('signs' + (idle ? '' : 'Later')), t = pic.t ?? V.shotT(), j = {org: org(), cam: app.camModel(), pose: app.poseNow(t), base: {...app.baseNow(t), t, v: S.speed||0, night: V.night.on}, map: !!S.fix, pic};   // everything for the moment the picture was taken
+      j.again = () => { if (n === run) app.settle && app.settle(t, j.pose, j.base); }; setTimeout(j.again, 150);   // (and once more when the motion sensors' next readings are there; a photo that waits keeps these two)
       if (idle) look(j, true); else if (S.fix) keep(j); }
     else if (idle && P.queue.length && ((S.speed||0) < 1 || ms < 350)) look(P.queue.pop(), false);
   }

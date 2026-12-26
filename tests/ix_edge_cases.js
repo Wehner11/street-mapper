@@ -1,9 +1,12 @@
+// Junctions that are easily taken for others (intersections.js): T with lights, skewed side road, four-way stop, highway with an off-ramp and a gap under a bridge (must find nothing), roundabouts, a plain left turn. No browser.
 const IX = require('../intersections.js');
 const deg = h => Math.round(((h*180/Math.PI)+360)%360);
 const near=(route,e,n)=>{let m=1e9; for(let i=0;i<route.length;i+=3) m=Math.min(m,Math.hypot(route[i][0]-e,route[i][1]-n)); return m;};
 const vis=(route,truth,reach=24)=>(e,n)=>near(route,e,n)>reach?null:(truth(e,n)?1:0);
 const straightLines=(xs,gap=12)=>{const L=[]; for(const d of xs){const a=[],b=[]; for(let n=-200;n<=-gap;n++)a.push([d,n]); for(let n=gap;n<=200;n++)b.push([d,n]); L.push({pts:a.flat()},{pts:b.flat()});} return L;};
-const show=(name,r)=>console.log(name.padEnd(28), r.length? r.map(x=>`${x.type} ${x.kind} c=(${x.e.toFixed(1)},${x.n.toFixed(1)}) legs=${x.legs.map(l=>deg(l.hd)+(l.inferred?'i':'')).join(' ')}`).join(' | '):'none');
+let bad = 0; const judge = (name, ok) => { if (!ok){ bad++; console.log('FAILED  ' + name); } };
+const WANT = {'signalized T (east only)': ['T-junction', 'signalized'], 'skewed side road 40deg': ['T-junction', 'stop-controlled'], '4-way stop, right turn': ['four-way', 'stop-controlled'], 'highway + off-ramp': null, 'highway curve, overpass gap': null, 'roundabout half-way, cars': ['roundabout'], 'roundabout straight through': ['roundabout'], 'plain left turn': ['four-way', 'uncontrolled']};
+const show=(name,r)=>{ const w = WANT[name]; judge(name, w === null ? !r.length : !!w && r.length === 1 && r[0].type === w[0] && (!w[1] || r[0].kind === w[1])); console.log(name.padEnd(28), r.length? r.map(x=>`${x.type} ${x.kind} c=(${x.e.toFixed(1)},${x.n.toFixed(1)}) legs=${x.legs.map(l=>deg(l.hd)+(l.inferred?'i':'')).join(' ')}`).join(' | '):'none'); };
 // 1. signalized T: side road east only; route straight north
 { const route=[]; for(let n=-200;n<=200;n+=2) route.push([5.2,n]); const truth=(e,n)=>Math.abs(e)<10.5||(e>0&&Math.abs(n)<8);
   show('signalized T (east only)', IX.find({route, lines:straightLines([-10.5,-3.5,0,3.5,10.5]), marks:[], road:vis(route,truth), objs:[{id:1,o:'tlight',e:-4,n:12,hd:Math.PI},{id:2,o:'tlight',e:4,n:12,hd:Math.PI},{id:3,o:'tlight',e:-4,n:-12,hd:0}]})); }
@@ -41,3 +44,4 @@ const show=(name,r)=>console.log(name.padEnd(28), r.length? r.map(x=>`${x.type} 
 // 8. ordinary left turn at a 4-way (must NOT be a roundabout)
 { const r=[]; for(let n=-150;n<=-12;n+=2) r.push([1.8,n]); for(let a=0;a<=90;a+=6){const R=13.8,t=a*Math.PI/180; r.push([1.8-R+R*Math.cos(t),-12+R*Math.sin(t)]);} for(let e=-14;e>=-150;e-=2) r.push([e,1.8]);
   const truth=(e,n)=>Math.abs(e)<7||Math.abs(n)<7; show('plain left turn', IX.find({route:r, lines:[], marks:[], road:vis(r,truth), objs:[]})); }
+console.log(bad ? bad + ' FAILED' : 'junctions: all as they should be'); process.exit(bad ? 1 : 0);

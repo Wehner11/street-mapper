@@ -148,12 +148,13 @@ function onOrient(ev){
   if (hd!=null) S.compass = S.compass==null ? hd : S.compass + angDiff(hd,S.compass)*0.15;
   if (ev.alpha!=null && !(S.att && ev.absolute && !S.att.abs)){ S.att = {a:ev.alpha, b:ev.beta, g:ev.gamma||0, t:performance.now(), abs:!!ev.absolute}; NAV.turn(S.att.t, NAV.look(S.att.a, S.att.b, S.att.g), NAV.up(S.att.b, S.att.g)); }   // every turn, at once (one kind of event only: their zeros differ)
 }
-addEventListener('devicemotion', ev => { const t = performance.now(); if (S.source!=='live' || !S.att || t - S.att.t > 100) return;   // speeding up, braking, tilting, at once
+addEventListener('devicemotion', ev => { const t = performance.now(); if (S.source!=='live' || !S.att || t - S.att.t > 2000) return;   // speeding up, braking, tilting, at once (the attitude of the same moment comes right behind; after a busy moment of the page the last one is old)
   const G = ev.accelerationIncludingGravity, r = ev.rotationRate, a = ev.acceleration;
-  if (G && G.x!=null && r && r.alpha!=null){ if (set.mode==='side') NAV.aim = yaw();   /* (out of a side window, ahead is a quarter turn from where the phone looks) */ NAV.sense(t, [G.x, G.y, G.z], [r.alpha, r.beta, r.gamma], S.att.b, S.att.g); leanNote(t); }
+  if (G && G.x!=null && r && r.alpha!=null){ if (set.mode==='side') NAV.aim = yaw();   /* (out of a side window, ahead is a quarter turn from where the phone looks) */ NAV.sense(t, [G.x, G.y, G.z], [r.alpha, r.beta, r.gamma], S.att.b, S.att.g); }
   else if (a && a.x!=null) NAV.push(t, a.x, a.y, a.z, S.att.a, S.att.b, S.att.g); });
 // The mount leans the phone sideways by the same amount all drive long, while the road under the car slopes this way and
 // that: so the lean against the road is the long average, plus the quick part (bumps).
+NAV.onFelt = t => { if (S.source==='live') leanNote(t); };
 function leanNote(t){
   const q = NAV.tilt(t); if (!q) return; const L = S.leanS || (S.leanS = {t, slow: q.roll, avg: q.roll, w: 0}), dt = Math.min(0.2, (t - L.t)/1000); L.t = t; if (!(dt > 0)) return;
   if (Math.abs(angDiff(q.roll, L.avg)) > 0.3){ L.slow = L.avg = q.roll; L.w = 0; }                               // the phone was turned in its mount
@@ -268,7 +269,7 @@ function begin(){
   loadLens(); SHOT.bad = 0; SHOT.d.length = 0; S.mountH = set.mode==='car' && S.source==='live' ? loadMount() : null; if (S.mountH) S.calH = S.mountH;
   V.resetLaneAI?.(); $('goTxt').textContent='Stop'; $('go').classList.add('on'); showTab(false); status();
   Post.turned = NAV.turned; Post.path = S.source==='live' && set.mode==='car' ? NAV.at : null; Post.begin(S.source, S.source==='video' ? S.start : {e:S.pos.e, n:S.pos.n}, S.source==='video' ? 0 : travelHeading(), yaw());
-  loop(); laneLoop(); laneAILoop(); egoLoop(); opLoop(); if (S.source==='live') SignWatch.start({S, V, get set(){ return set; }, video, camModel, poseNow, baseNow, freeze, integrateSL});
+  loop(); laneLoop(); laneAILoop(); egoLoop(); opLoop(); if (S.source==='live') SignWatch.start({S, V, get set(){ return set; }, video, camModel, poseNow, baseNow, settle, freeze, integrateSL});
 }
 $('vid').onclick = () => $('file').click();
 $('file').onchange = async () => {
@@ -670,6 +671,10 @@ function freeze(who){
   const F = photos[who] || (photos[who] = {i: 0, c: [0, 1].map(() => document.createElement('canvas'))}), c = F.c[F.i ^= 1], w = video.videoWidth, h = video.videoHeight;
   if (c.width !== w || c.height !== h){ c.width = w; c.height = h; } c.t = shoot(() => c.getContext('2d').drawImage(video, 0, 0, w, h)); return c;   // (c.t: when it was taken)
 }
+// Asked for at the very moment a picture is taken, tilt and place rest on the last reading of the motion sensors, and that can be a tenth of a second old when the page was busy: over a bump the camera
+// tilts up to 4° a second, and 0.2° too little lays an arrow 20 m ahead a metre out of place. By the time an AI has answered, the readings before and after that moment are both there: so then it is asked again.
+// (On foot, tilt and heading are only known for now, not for a moment ago.)
+const settle = (t, pose, base) => { if (S.source !== 'live' || set.mode === 'walk' || !S.running || !NAV.tilt(t)) return; Object.assign(pose, poseNow(t)); Object.assign(base, baseNow(t)); };
 async function loop(){
   if (!S.running) return;
   if (video.readyState < 2 || !V.segOk){ setTimeout(loop, 150); return; }
@@ -696,7 +701,7 @@ async function loop(){
     V.slWide = set.mode==='walk'; const slP = (S.source==='video' && V.slOk) ? V.runSL(video, cam, pose).catch(e => { console.warn(e); return null; }) : null;
     // in a car two looks of three are only at the rows round the horizon, where a far sidewalk, the grass's edge or a side street is a few rows high; the third is the whole picture
     const hv0 = V.horizonV(cam, pose), rows = [Math.max(0, hv0 - cam.f*0.15)/cam.vh, Math.min(hv0 + cam.f*0.183, cutV)/cam.vh], band = set.mode==='car' && (S.segN = (S.segN||0) + 1) % 3 !== 1 && V.whole && rows[1] - rows[0] > 0.1 ? {y0: rows[0], y1: rows[1]} : null;
-    const r = await V.segment(pic, set.mode==='walk', cutV, set.mode==='walk', band); r.t = tPic;
+    const r = await V.segment(pic, set.mode==='walk', cutV, set.mode==='walk', band); r.t = tPic; settle(tPic, pose, base);
     if (laneP) await laneP;
     if (egoP) await egoP;
     if (opP) await opP;
@@ -716,7 +721,7 @@ async function loop(){
     findDash(r, cam);
     S.marks = integrate(pic, r, cam, pose, base, canMap);
     if (S.slMarks && V.slAI && performance.now() - V.slAI.done < (S.source==='live' ? 4000 : 1500)) S.marks = S.marks.concat(S.slMarks);
-    if (set.mode==='car' && canMap){ Post.capture(pic, r, cam, pose, base, S.source==='video' ? video.currentTime : tPic/1000, S.source==='video' ? 0 : 0.25); Post.tick(performance.now()); }
+    if (set.mode==='car' && canMap){ Post.capture(pic, r, cam, pose, base, S.source==='video' ? video.currentTime : tPic/1000, S.source==='video' ? 0 : Math.max(0.1, Math.min(0.25, 2.5/Math.max(1, S.speed||0)))); Post.tick(performance.now()); }
     if (detP) S.dets = integrateDet(pic, await detP, cam, pose, base, canMap);
     else if (!set.useDet) S.dets = [];
   } catch(e){ console.error(e); say('AI error: '+e.message); }

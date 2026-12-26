@@ -192,6 +192,7 @@ P.live = (t, gps, lanes, tNow, tracked) => {
   // pull gently toward the GPS: quickly along the road, where the lines say nothing; slowly across it, where they know better
   const de = gps.e - p.e, dn = gps.n - p.n, al = de*sn + dn*cs, ac = de*cs - dn*sn;
   if (Math.hypot(de, dn) > 25){ p.e = gps.e; p.n = gps.n; p.hd = gps.hd; }   // GPS jumped: follow it
+  else if (gps.gyro && !(gps.v > 0.3) && Math.hypot(de, dn) < 3){}   // (the car stands: whatever GPS says, it has not moved. What is seen after driving on has to lie where it lay before)
   else { const ka = 1 - Math.exp(-dt/(gps.gyro ? 1 : 2)), kc = 1 - Math.exp(-dt/(gps.gyro && m.n >= 2 ? 6 : 2));
     p.e += sn*al*ka + cs*ac*kc; p.n += cs*al*ka - sn*ac*kc; if (!gps.gyro) p.hd += wrap(gps.hd - p.hd)*(1 - Math.exp(-dt/1.5)); }
   p.s += ds; p.t = t; P.stats.frames++; P.prev = F; send(F, ds, m.th, dl, m.n);
