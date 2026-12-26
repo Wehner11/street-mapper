@@ -80,12 +80,14 @@ const Marks = (() => {
     if (best) best.by = by; return best; }
 
   // A painted bar across the road (a stop line, one side of a crosswalk), or null: {thick, s: rows from the start to its middle}. It may lie a little aslant, so it is measured column by column.
-  // The road is darker on both sides of it: where asphalt turns into pale concrete there is only an edge
+  // The road is darker on both sides of it: where asphalt turns into pale concrete there is only an edge. And paint is brighter than sunlit road: a strip of sun between two shadows is not
   function barIn(g, Y, ok, W, H, x0, x1, res){ const N = x1 - x0 + 1, n = new Int32Array(N), a = new Float32Array(N), top = new Int32Array(N).fill(1e9), end = new Int32Array(N).fill(-1); for (const p of g) for (const i of p.px){ const x = i % W - x0, y = (i/W)|0; n[x]++; a[x] += y; if (y < top[x]) top[x] = y; if (y > end[x]) end[x] = y; }
     let k = 0, sx = 0, sy = 0, sxx = 0, sxy = 0; const T = []; for (let x=0;x<N;x++) if (n[x] && end[x] - top[x] < n[x]*1.5 + 2){ const y = a[x]/n[x]; k++; sx += x; sy += y; sxx += x*x; sxy += x*y; T.push(n[x]); } if (k < N*0.75) return null; T.sort((p, q) => p - q);
     const b = (k*sxy - sx*sy)/Math.max(1e-6, k*sxx - sx*sx), c = (sy - b*sx)/k, thick = T[k >> 1]*res; if (Math.abs(b) > 0.15 || thick > 0.9) return null; let off = 0; for (let x=0;x<N;x++) if (n[x]) off += Math.abs(a[x]/n[x] - c - b*x) > 2.5 ? 1 : 0;
     const level = u => { const L = []; for (let x=0;x<N;x+=2) for (const v of u){ const y = Math.round(c + b*x + v/res); if (y >= 0 && y < H && ok[y*W + x0 + x]) L.push(Y[y*W + x0 + x]); } L.sort((p, q) => p - q); return L.length > N/4 ? L[L.length >> 1] : null; }, on = level([0]), A = level([-thick/2 - 0.5, -thick/2 - 0.7, -thick/2 - 0.9]), B = level([thick/2 + 0.5, thick/2 + 0.7, thick/2 + 0.9]);
-    if (on == null || A != null && B != null && on - Math.max(A, B) < 0.4*(on - Math.min(A, B))) return null; return off < N*0.2 ? {thick, s: c + b*N/2} : null; }
+    if (on == null || off >= N*0.2) return null; const road = []; for (let y=Math.max(0, Math.round(c - 12/res)); y<Math.min(H, c + 12/res); y+=3) for (let x=Math.max(0, x0 - 20); x<Math.min(W, x1 + 20); x+=3) if (ok[y*W + x]) road.push(Y[y*W + x]); road.sort((p, q) => p - q);
+    const sun = road[Math.floor(road.length*0.7)], even = A != null && B != null ? (on - Math.max(A, B))/Math.max(1e-6, on - Math.min(A, B)) : 0;   /* (even: how alike it stands out against the road before it and behind it) */
+    return on > 1.25*sun && (even > 0.75 || on > 1.6*sun && (even > 0.4 || A == null || B == null)) ? {thick, s: c + b*N/2} : null; }
 
   // Group pieces that belong together (letters of one word, bars of one crosswalk), then decide what each group is.
   // lines: [{d(s) -> metres across, or null}] the lane lines in the same frame, so their paint is left out.
@@ -123,10 +125,12 @@ const Marks = (() => {
       const ls = (y1-y0+1)*res, ld = (x1-x0+1)*res, n = g.reduce((s,p)=>s+p.n, 0), fill = n/((x1-x0+1)*(y1-y0+1));
       const yellow = g.filter(p=>p.yellow).reduce((s,p)=>s+p.n,0) > n*0.5, blue = g.reduce((s,p)=>s+p.blue*p.n,0)/n, red = g.reduce((s,p)=>s+p.red*p.n,0)/n;
       const M = {s: s0 + (y0+y1+1)/2*res, d: d0 + (x0+x1+1)/2*res, ls: +ls.toFixed(2), ld: +ld.toFixed(2), area: +(n*res*res).toFixed(2), yellow, box: [x0, y0, x1, y1], pieces: g.length};
-      let bar = null; const diag = g.filter(p => Math.abs(Math.abs(p.ax.deg) - 45) < 25 && p.ax.elong > 3 && Math.max(p.ls, p.ld) > 1.2);
+      let bar = null; const big = g.length > 1 ? g.find(p => p.bar && p.ld >= 2.4 && p.ls <= 0.9 + p.ld*0.1 && p.n > n*0.75) : null;   /* (a crumb beside a stop line does not make it something else) */
+      const diag = g.filter(p => Math.abs(Math.abs(p.ax.deg) - 45) < 25 && p.ax.elong > 3 && Math.max(p.ls, p.ld) > 1.2);
       if ((blue > 0.25 || (blue > 0.1 && red > 0.08)) && ls >= 1.5 && ld >= 0.9 && n*res*res >= 0.8){ M.kind = 'shield'; M.read = true; }
       else if (diag.length >= 3 && diag.length >= g.length*0.6 && (() => { const a = diag.map(p => p.ax.deg), m = a.reduce((x,y)=>x+y,0)/a.length; return a.every(v => Math.abs(v - m) < 15); })()){ M.kind = 'hatched area'; M.sub = diag[0].ax.deg > 0 ? 'chevron right' : 'chevron left'; }
       else if (ld >= 2.4 && ls <= 0.9 + ld*0.1 && (bar = barIn(g, Y, ok, W, H, x0, x1, res))){ M.kind = 'stop line'; M.s = s0 + (bar.s + 0.5)*res; M.ls = +bar.thick.toFixed(2); }
+      else if (big && (bar = barIn([big], Y, ok, W, H, big.x0, big.x1, res))){ M.kind = 'stop line'; M.s = s0 + (bar.s + 0.5)*res; M.ls = +bar.thick.toFixed(2); M.d = d0 + (big.x0 + big.x1 + 1)/2*res; M.ld = +big.ld.toFixed(2); }
       else if (g.length >= 2 && ld >= 1.4 && ls >= 1.6 && ls <= 4.5 && g.every(p => p.ld <= 1.0 && p.ls >= 1.6 && Math.abs(p.ax.deg) < 20 && p.ax.elong > 2.5)){ M.kind = 'crosswalk'; M.sub = 'ladder'; }
       else if (g.length <= 5 && !yellow){ const k = arrowIn(Y, ok, W, H, x0, x1, y0, y1, res, Math.abs(M.d) > FAR); if (k) M.fit = +k.fit.toFixed(2); if (k && k.fit >= LIKE){ const one = k => { const s = s0 + k.y, d = d0 + k.x; return inLane(s, d) || inLane(s, d0 + k.shaft) ? {kind: 'arrow', sub: k.sub, s, d, ls: +k.ls.toFixed(2), ld: +k.ld.toFixed(2)} : null; }, A = one(k);
         if (A && k.fit >= (k.soft ? FIT_SOFT : k.sub === 'straight' ? FIT : FIT_TURN)) Object.assign(M, A); else { M.like = Object.values(k.by).filter(q => q.fit > LIKE - 0.05 && q.fit > k.fit - 0.12).sort((a, b) => b.fit - a.fit).map(one).filter(Boolean); if (!M.like.length) delete M.like; } } }

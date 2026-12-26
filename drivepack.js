@@ -65,7 +65,7 @@ const DP = (() => {
   };
   P.gps = (c, ts) => { if (!P.on) return; P.fixes++; P.log.gps.push([vt(), ts || Date.now(), c.latitude, c.longitude, r3(c.accuracy), r3(c.altitude), r3(c.altitudeAccuracy), r3(c.speed), r3(c.heading)]); };
   P.frame = (o) => { if (!P.on) return; o.vt = vt(); P.log.frames.push(o); };
-  P.note = (o) => { if (!P.on) return; if (o.engine) P.log.engine = o.engine; if (o.speed) P.log.events.push([vt(), 'speed', o.speed]); };   // which AI ran where, and how fast
+  P.note = (o) => { if (!P.on) return; if (o.engine) P.log.engine = o.engine; if (o.lens) P.log.lens = o.lens; if (o.speed) P.log.events.push([vt(), 'speed', o.speed]); };   // which AI ran where, how fast, and how wide the camera turned out to see
   P.status = () => P.on ? `Recording drive: ${Math.round(vt()/60000)} min, ${(P.bytes/1e6).toFixed(0)} MB, ${P.fixes} GPS fixes` : '';
 
   // saved drives on this phone (newest first)

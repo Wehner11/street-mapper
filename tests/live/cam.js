@@ -16,7 +16,9 @@
     if (i !== L.shown){ const m = F.get(i); if (m){ if (L.shown >= 0 && i > L.shown + 1) L.late += i - L.shown - 1; g.drawImage(m, 0, 0); stamp(i); L.shown = i; L.shownT = i/L.info.fps; } } if (L.t0 != null && performance.now() - L.t0 > T.dur*1000) L.over = true; };
   requestAnimationFrame(tick);
   const begin = () => { if (L.t0 == null){ L.t0 = performance.now() + (+q.get('still') || 0)*1000; } };
-  Object.defineProperty(navigator, 'mediaDevices', {configurable: true, value: {getUserMedia: async o => { if (!o.video) throw new Error('no sound'); begin(); return cv.captureStream(30); }, enumerateDevices: async () => [], getSupportedConstraints: () => ({})}});
+  // Safari's way to the second, wide back camera (..._uw drives): half the zoom of the usual one
+  const lens = st => { if (!/_uw$/.test(when)) return st; const t = st.getVideoTracks()[0], gs = t.getSettings.bind(t); let zoom = 1; t.getCapabilities = () => ({zoom: {min: 0.5, max: 10}}); t.getSettings = () => ({...gs(), zoom}); t.applyConstraints = async c => { for (const a of c.advanced||[]) if (a.zoom) zoom = a.zoom; L.zoom = zoom; }; return st; };
+  Object.defineProperty(navigator, 'mediaDevices', {configurable: true, value: {getUserMedia: async o => { if (!o.video) throw new Error('no sound'); begin(); return lens(cv.captureStream(30)); }, enumerateDevices: async () => [], getSupportedConstraints: () => ({})}});
   let sd = 77; const rnd = () => (sd = (sd*16807) % 2147483647)/2147483647, gs = () => Math.sqrt(-2*Math.log(rnd() + 1e-9))*Math.cos(6.283*rnd());
   L.gps = []; const GP = T.fixes ? null : T.gps(q.get('gps') || 'iphone');   // (as late as a real iPhone's; ?exact: always right, ?gps=sharp: exact speed, wandering place)
   const fix = ok => { const t = L.time(), p = T.car(t), when = Date.now(), f = q.has('exact') ? {e: p.e, n: p.n, v: p.v, c: p.v > 0.8 ? p.h : null} : GP(t, gs); L.gps.push([t, f.e, f.n]);
@@ -34,9 +36,9 @@
     const xyz = v => ({x: v[0], y: v[1], z: v[2]}); fire('devicemotion', {acceleration: xyz(o.user), accelerationIncludingGravity: xyz(o.total), rotationRate: {alpha: o.rot[0], beta: o.rot[1], gamma: o.rot[2]}, interval: 16}); }, 16);
   // where does the app think it is, and where is it really? (run.js marks the map against this)
   L.poses = []; setInterval(() => { try { if (L.t0 == null || !App.S.running || !App.S.fix) return; const t = L.time(), b = App.baseNow ? App.baseNow() : null; const w = World.toLatLon(b.e, b.n); L.poses.push([t, b.e, b.n, b.hd, (w.lon - LON)*mE, (w.lat - LAT)*mN]); } catch(e){} }, 100);
-  // every look at the lines, with the moment of the picture it was made from (run.js marks these too, before any map is made of them)
+  // every look at the lines, with the moment of the picture it was made from (run.js marks these too, before any map is made of them), how the phone was held at that moment, and what the tracker made of it
   L.looks = []; const hook = setInterval(() => { if (!window.Post || !Post.live) return; clearInterval(hook); const f = Post.live; let last = -1; Post.live = (t, gps, lanes, tNow, tracked) => { if (t - last > 0.09){ last = t; L.looks.push([(t*1000 - L.t0)/1000, L.shownT, lanes.filter(q => q.seen === tNow && (q.hits||1) >= 2).map(q => [q.a, q.b, q.c, q.f0, q.f1, q.yellow ? 1 : 0, q.dashed ? 1 : 0, q.dbl ? 1 : 0, q.curb ? 1 : 0]
-        .map(v => +(+v).toFixed(4))), (q => [q.pitch, q.roll, q.yaw, q.h].map(v => +v.toFixed(5)))(App.poseNow())]); } return f(t, gps, lanes, tNow, tracked); }; }, 50);
+        .map(v => +(+v).toFixed(4))), (q => [q.pitch, q.roll, q.yaw, q.h].map(v => +v.toFixed(5)))(App.poseNow(t*1000)), (R => R && R.last ? [R.last.odd ? 1 : 0, R.last.again ? 1 : 0, R.last.lock || 0, R.last.freed ? 1 : 0, +(R.last.unfit ?? 0).toFixed(2), R.last.agrees == null ? null : +R.last.agrees.toFixed(2), R.restarts||0, +R.x.toFixed(2), R.looks] : null)(App.S.road)]); } return f(t, gps, lanes, tNow, tracked); }; }, 50);
   addEventListener('error', e => L.ERRS.push('E ' + e.message + ' ' + String(e.filename).split('/').pop() + ':' + e.lineno)); addEventListener('unhandledrejection', e => L.ERRS.push('P ' + String(e.reason && e.reason.stack || e.reason).slice(0, 300)));
   for (const n of ['error', 'warn']){ const f = console[n]; console[n] = (...a) => { L.ERRS.push(n + ' ' + a.map(x => String(x && x.message || x)).join(' ').slice(0, 200)); f.apply(console, a); }; }
 })();

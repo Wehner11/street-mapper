@@ -859,7 +859,7 @@ async function handle(m){
     case 'reset':
       await paintPending(true); await flushTiles(null, true);
       statD = null; prevLg = null; statN = 0; beam = null; S.touched = new Set();
-      S.key = m.key; S.source = m.source || 'video'; S.show = !!m.show; S.frames = []; S.speeds = []; S.tracks = []; S.pending = []; S.prevBev = null; S.vHist = []; S.v = null; S.dirty = false; S.refined = false;
+      S.key = m.key; S.source = m.source || 'video'; S.show = !!m.show; S.frames = []; S.speeds = []; S.tracks = []; S.pending = []; S.prevBev = null; S.vHist = []; S.v = null; S.dirty = false; S.refined = false; S.lateT = -1e12;
       await delRange('kf:'+S.key+':'); S.kf = []; kfIdx = 0; lastKfT = -1e9; carpetReset();
       break;
     case 'frame': {
@@ -872,7 +872,9 @@ async function handle(m){
       if (!S.lastTileSend || performance.now() - S.lastTileSend > 900){ S.lastTileSend = performance.now(); await flushTiles(m.pose, false); }
       break; }
     // the curbs near an earlier look as they turned out to be: from here on they count, and what was guessed about them while they were still ahead is forgotten
-    case 'late': { let to = null; for (const q of m.looks){ const F = frameAt(q.t); if (!F) continue; F.lines = F.lines.filter(L => !L.k).concat(q.lines); F.open = q.open; addFrame(S.tracks, {lines: q.lines}, F.pose, true); to = F.pose.s + 23; }
+    case 'late': { let to = null; for (const q of m.looks){ const F = frameAt(q.t); if (!F) continue; F.lines = F.lines.filter(L => !L.k).concat(q.lines); F.open = q.open; F.late = true; addFrame(S.tracks, {lines: q.lines}, F.pose, true); to = F.pose.s + 23; }
+      // the looks in between were taken from the same place (at a stop sign, say). What they guessed at across the junction was never made good: it goes too
+      { const n = m.looks.length, t1 = m.end ? 1e12 : n ? m.looks[n-1].t : -1e12; for (let i=S.frames.length-1; i>=0 && S.frames[i].t > S.lateT; i--){ const F = S.frames[i]; if (F.t <= t1 && !F.late && F.lines.some(L => L.k)) F.lines = F.lines.filter(L => !L.k); } S.lateT = Math.max(S.lateT, t1); }
       if (to != null){ for (const T of S.tracks) if (T.early){ for (const b of T.bins.keys()) if (b < to){ T.bins.delete(b); T.changed = true; } if (!T.bins.size) T.dead = true; } S.tracks = S.tracks.filter(T => !T.dead); S.dirty = true; emitLive(false); }
       break; }
     // lines the road tracker took back (a seam, a gutter): forget them, here and in the looks the finished map is made from

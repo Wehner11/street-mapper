@@ -29,7 +29,7 @@ const NAV = (() => {
     const f1 = felt(t), f0 = S.tf ? felt(S.tf) : null, fresh = () => { S.K = [[0.3, 0, 0], [0, 0.09, 0], [0, 0, S.K ? S.K[2][2] : N.lateSure ? 0.02 : 0.16]]; return z; };
     if (f1 == null || f0 == null || !S.K || !(dt > 0.05 && dt < 5)) return fresh();
     // on to this fix, by what was felt since the last one
-    const v0 = Math.max(0, S.v + f1 - f0), K = S.K, P = [[K[0][0] - 2*dt*K[0][1] + dt*dt*K[1][1] + 0.006*dt, K[0][1] - dt*K[1][1], K[0][2] - dt*K[1][2]], [0, K[1][1] + 0.0002*dt, K[1][2]], [0, 0, K[2][2] + 1e-6]]; P[1][0] = P[0][1]; P[2][0] = P[0][2]; P[2][1] = P[1][2];
+    const v0 = Math.max(0, S.v + f1 - f0), K = S.K, P = [[K[0][0] - 2*dt*K[0][1] + dt*dt*K[1][1] + 0.006*dt, K[0][1] - dt*K[1][1], K[0][2] - dt*K[1][2]], [0, K[1][1] + 0.0002*dt, K[1][2]], [0, 0, K[2][2] + 1e-6]]; P[1][0] = P[0][1]; P[2][0] = P[0][2]; P[2][1] = P[1][2]; if (z == null){ S.K = P; return v0; }   // (a fix that tells no speed: carried on by what was felt, and less sure than before)
     // what GPS should say then: the mean of the last seconds. (A car stands or goes forward: no speed below zero)
     const said = L => { let q = 0, n = 0, u = 0; for (let k=0;k<12;k++){ const a = 2*L*(k + 0.5)/12, v = v0 - f1 + felt(t - a*1000); if (v > 0){ q += v; n++; u += a; } } return [q/12, n/12, u/12]; };
     const L = N.late, [q, hv, hb] = said(L), H = [hv, hb, (said(L + 0.1)[0] - said(Math.max(0, L - 0.1))[0])/(L >= 0.1 ? 0.2 : 0.1 + L)], G = P.map(p => p[0]*H[0] + p[1]*H[1] + p[2]*H[2]), own = H[0]*G[0] + H[1]*G[1] + H[2]*G[2], y0 = z - q, sd = Math.sqrt(own + S.r);
@@ -41,7 +41,7 @@ const NAV = (() => {
     return Math.max(0, v0 + g[0]*y); }
   // speed at time t from the last fix on (or between the last two fixes, where both ends are known)
   const speedAt = t => {
-    if (t >= S.tf || !S.ptf){ const a = felt(t), b = felt(S.tf); if (S.v < 0.6 && !(a != null && b != null && a - b > 0.5)) return 0; return Math.max(0, S.v + (a != null && b != null ? a - b : S.acc*Math.min(1.2, Math.max(0, (t - S.tf)/1000)))); }
+    if (t >= S.tf || !S.ptf){ const a = felt(t), b = S.fs ?? felt(S.tf); if (S.v < 0.6 && !(a != null && b != null && a - b > 0.5)) return 0; return Math.max(0, S.v + (a != null && b != null ? a - b : S.acc*Math.min(1.2, Math.max(0, (t - S.tf)/1000)))); }
     const k = Math.max(0, Math.min(1, (t - S.ptf)/Math.max(1, S.tf - S.ptf))), a = felt(t), b = felt(S.ptf), c = felt(S.tf);
     return Math.max(0, a != null && b != null && c != null ? S.pv + (a - b) + (S.v - S.pv - (c - b))*k : S.pv + (S.v - S.pv)*k); };
   const step = (L, t, h) => { const dt = Math.min(3, (t - L[0])/1000), dh = wrap(h - L[3]), m = L[3] + dh/2, s = speedAt((t + L[0])/2)*dt; return [t, L[1] + Math.sin(m)*s, L[2] + Math.cos(m)*s, h]; };
@@ -73,6 +73,7 @@ const NAV = (() => {
   // iPhones report acceleration with the opposite sign to the web standard; at rest that shows, and it goes for all of it.
   const dot = (a, b) => a[0]*b[0] + a[1]*b[1] + a[2]*b[2], norm = u => { const l = Math.hypot(...u) || 1; return u.map(q => q/l); };
   const down = U => Math.asin(Math.max(-1, Math.min(1, U[2]))), lean = U => Math.atan2(-U[0], U[1]);
+  // (standing: nothing pushes the car, so whatever seems to pull it back is "up" leaning, however much that is. Only what feels like driving off may be just that)
   N.sense = (t, G, W, beta, gamma) => {
     const b = beta*D, g = gamma*D, O = [-Math.cos(b)*Math.sin(g), Math.sin(b), Math.cos(b)*Math.cos(g)], side = Math.sign(dot(G, O)); S.sg = S.sgN++ ? S.sg*0.98 + side*0.02 : side;
     const dt = Math.min(0.2, (t - S.tu)/1000); S.tu = t; if (!S.U || !(dt > 0)){ if (!S.U || dt < 0){ S.U = O; S.un = 0; } return; }
@@ -80,14 +81,14 @@ const NAV = (() => {
     // the way the car goes, and to the right of it, level with the ground. (N.aim: how far the phone points to the right of the car's way. 5° off, a bend's push would look like braking, and speeding up like leaning)
     const F0 = norm([U[2]*U[0], U[2]*U[1], U[2]*U[2] - 1]), R0 = [F0[1]*U[2] - F0[2]*U[1], F0[2]*U[0] - F0[0]*U[2], F0[0]*U[1] - F0[1]*U[0]], ca = Math.cos(N.aim), sa = Math.sin(N.aim), F = F0.map((q, i) => q*ca - R0[i]*sa), R = R0.map((q, i) => q*ca + F0[i]*sa);
     S.w = w0; S.gy += -dot(w, U)*dt; S.gt = t; S.tr += (-dot(w0, U) - S.tr)*Math.min(1, dt/0.1); S.un += dt;
-    const ahead = dot(a, F), v = S.tf ? speedAt(t) : 0, still = S.tf && S.v < 0.3 && v < 0.3 && Math.abs(S.tr) < 0.02 && Math.abs(ahead) < 0.6, er = Math.max(-0.35, Math.min(0.35, (dot(a, R) - v*S.tr)/9.81)), k = dt/Math.min(8, 0.5 + S.un);
+    const ahead = dot(a, F), v = S.tf ? speedAt(t) : 0, still = S.tf && S.v < 0.3 && v < 0.3 && Math.abs(S.tr) < 0.02 && ahead < 0.6, er = Math.max(-0.35, Math.min(0.35, (dot(a, R) - v*S.tr)/9.81)), k = dt/Math.min(8, 0.5 + S.un);
     const kf = still ? dt/5 : 0, ef = still ? Math.max(-0.35, Math.min(0.35, ahead/9.81)) : 0, pe = Math.max(-0.2, Math.min(0.2, S.fb/9.81)), q = still ? 0 : pe*dt/Math.min(5, 1 + S.un*0.5); S.fb += still ? (ahead - S.fb)*dt/2 : -9.81*q;
     // Every gyroscope drifts a little, always the same way (some hundredths of a degree a second). If "up" has to be put right to the same side again and again, that is why: so the drift is learned and taken out (S.b).
     // Turning about "up" itself doesn't show there; the attitude angles look after that (N.turn)
     if (S.un > 10){ const g = dt/(8*Math.max(15, Math.min(150, S.un*0.7))), a = er*g, f = (still ? ef : pe)*g, x = R.map((r, i) => r*a + F[i]*f), c = [U[1]*x[2] - U[2]*x[1], U[2]*x[0] - U[0]*x[2], U[0]*x[1] - U[1]*x[0]]; S.b = S.b.map((v, i) => Math.max(-0.005, Math.min(0.005, v + c[i]))); }
     S.U = norm(U.map((u, i) => u + R[i]*er*k + F[i]*(ef*kf + q)));
     S.T.push([t, down(S.U), lean(S.U), S.gp, S.gr]); trim(S.T, t);
-    const A = S.A, L = A[A.length-1]; if (!S.own){ S.own = true; A.length = 0; } A.push([t, (L && A.length ? L[1] : 0) + Math.max(-12, Math.min(12, ahead - S.fb))*dt]); trim(A, t);
+    const A = S.A, L = A[A.length-1]; if (!S.own){ S.own = true; A.length = 0; S.fs = null; } A.push([t, (L && A.length ? L[1] : 0) + Math.max(-12, Math.min(12, ahead - S.fb))*dt]); trim(A, t);
   };
   // how the camera is held at time t: down-tilt and lean, free of the car's push; null without those sensors
   const tilt = t => { const T = S.T; if (T.length < 5 || t - T[T.length-1][0] > 300 || t < T[0][0] - 50) return null; const q = between(T, t); return {pitch: q[1], roll: q[2]}; };
@@ -119,8 +120,9 @@ const NAV = (() => {
     let v = speed != null && speed >= 0 ? speed : null; const dt = S.tf ? (t - S.tf)/1000 : 0;
     if (v == null) v = S.last && dt > 0.3 ? S.v + (Math.min(60, Math.hypot(e - S.last.e, n - S.last.n)/dt) - S.v)*0.4 : S.v;
     S.acc = dt > 0.2 && dt < 3 ? S.acc + (Math.max(-6, Math.min(5, (v - S.v)/dt)) - S.acc)*0.6 : 0;
-    if (!S.own){ const f1 = felt(t), f0 = S.tf ? felt(S.tf) : null; if (speed != null && f0 != null && f1 != null && dt > 0.5 && dt < 3){ const x = f1 - f0, y = v - (S.zv ?? v); S.cxy += x*y; S.cxx += x*x; if (S.cxx > 12){ if (S.cxy < -0.3*S.cxx){ S.flip = -S.flip; S.A = []; S.cxy = -S.cxy; } S.cxx *= 0.5; S.cxy *= 0.5; } } }   // the accelerometer has to agree with GPS on what is speeding up
-    const v1 = speed != null && speed >= 0 ? speedFix(t, v, dt) : v; S.zv = v; S.pv = S.v; S.ptf = dt < 3 ? S.tf : 0; S.v = v = v1; S.tf = t; S.last = {e, n};
+    if (!S.own){ const f1 = felt(t), f0 = S.tf ? felt(S.tf) : null; if (speed != null && f0 != null && f1 != null && dt > 0.5 && dt < 3){ const x = f1 - f0, y = v - (S.zv ?? v); S.cxy += x*y; S.cxx += x*x; if (S.cxx > 12){ if (S.cxy < -0.3*S.cxx){ S.flip = -S.flip; S.A = []; S.fs = null; S.cxy = -S.cxy; } S.cxx *= 0.5; S.cxy *= 0.5; } } }   // the accelerometer has to agree with GPS on what is speeding up
+    const v1 = speed != null && speed >= 0 ? speedFix(t, v, dt) : S.K && S.tf && felt(t) != null && felt(S.tf) != null && dt > 0.05 && dt < 5 ? speedFix(t, null, dt) : v; S.zv = v; S.pv = S.v; S.ptf = dt < 3 ? S.tf : 0; S.v = v = v1; S.tf = t; S.fs = felt(t); S.last = {e, n};   // (fs: kept, because what was felt is remembered for a few seconds only: in a tunnel a car that had stopped drove on)
+
     if (course != null && v > 1.5){ const c = S.course == null || !(dt > 0.3 && dt < 3) ? 0 : wrap(course - S.course)/dt; S.crate = Math.abs(c) > 0.7 ? 0 : S.crate*0.3 + c*0.7; if (Math.abs(S.crate) < 0.02) S.crate = 0; S.course = course; } else S.crate = 0;   // all there is without motion sensors
     const R = between(S.R, t, 1), live = S.R.length > 0 && now - S.R[S.R.length-1][0] < 1000; if (!live) S.off = null;
     if (!S.H.length){ S.H = [[now, e, n, heading(now)]]; S.C = null; return; }

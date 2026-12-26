@@ -239,6 +239,10 @@ input[type=range]{grid-column:1/-1;width:100%;accent-color:var(--paint);min-heig
     <label class="chk"><span>Record sound<small>Anything said in the car is recorded too</small></span><input type="checkbox" id="recSound" checked></label>
     <label>Phone height off the ground <output id="hOut"></output><input type="range" id="camH" min="0.6" max="2.2" step="0.05" value="1.35"></label>
   </div>
+  <div class="grp"><h4>Back camera</h4>
+    <div class="seg" id="camSeg"><button type="button" data-v="normal">Normal</button><button type="button" data-v="wide">Wide</button></div>
+    <p class="note">Wide sees the road right beside the car, so curbs are found better. Best by day. Normal sees better at night.</p>
+  </div>
   <div class="grp"><h4>Night vision</h4>
     <div class="seg" id="nightSeg"><button type="button" data-v="auto">Auto</button><button type="button" data-v="on">On</button><button type="button" data-v="off">Off</button></div>
   </div>
@@ -301,6 +305,7 @@ input[type=range]{grid-column:1/-1;width:100%;accent-color:var(--paint);min-heig
 <script src="curbs.js?v=c766dd88"></script>
 <script src="carpet.js"></script>
 <script src="plane.js"></script>
+<script src="lens.js"></script>
 <script src="road.js?v=c766dd88"></script>
 <script src="nav.js?v=c766dd88"></script>
 <script src="app.js?v=c766dd88"></script>
