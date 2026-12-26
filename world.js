@@ -264,7 +264,7 @@ const plainLine = L => { const q = plainCopy(L); plain.add(q); return q; };
 const plainCopy = L => ({id:L.id, guide:L.guide||undefined, pts:Array.from(L.pts, v=>Math.round(v*100)/100), paint:Array.from(L.paint||[]), inf:Array.from(L.inf||[]), yellow:!!L.yellow, dashed:!!L.dashed, dot:L.dot||undefined, curb:!!L.curb, soft:L.soft||undefined, ev:L.ev||1, conf:L.conf!=null?L.conf:1, inferred:L.inferred||null, grid:L.grid||undefined, ground:L.ground||undefined, double:L.double||undefined});
 // A drive starts: what's on the map already stays; this drive's lines are added on top.
 // (Every line needs a name of its own: the clean-up takes lines away by name. Drives that were never cleaned up could leave the same names in different streets.)
-W.freezeLines = () => { const ids = new Set(); frozen = W.lines.map(L => { let q = plain.has(L) ? L : plainLine(L); if (ids.has(q.id)) q = plainLine({...q, id: 'R' + (W.nextId++)}); ids.add(q.id); return q; }); done = []; W.lines = frozen.slice(); liveL.clear(); pathStart = W.path.length; };
+W.freezeLines = () => { const ids = new Set(); frozen = W.lines.map(L => { let q = plain.has(L) ? L : plainLine(L); if (ids.has(q.id)) q = plainLine({...q, id: 'R' + (W.nextId++)}); ids.add(q.id); return q; }); done = []; W.lines = frozen.slice(); liveL.clear(); pathStart = W.path.length; W.walkSeen = W.walkSeen.slice(walkDone); walkDone = 0; };
 W.frozenLines = () => frozen;
 W.resetFrozen = () => { frozen = W.lines.slice(); done = []; liveL.clear(); };
 const liveL = new Map();
@@ -346,13 +346,19 @@ W.trimAtIntersections = () => {
 // stand still for longer after each one. What an earlier drive found beside this way is found anew, the rest of it stays.
 W.worked = 0; const fresh = () => Math.min(W.worked, pathStart);
 W.workedOn = () => { W.worked = W.path.length; };
-// does a point of an older line, sidewalk ... that runs in this direction lie beside the new way?
-function besideFresh(){ const H = new Map(), key = (a, b) => a*100003 + b; for (const sg of W.ways(fresh())) for (let i=0;i<sg.length;i+=2){ const a = sg[Math.max(0, i-3)], b = sg[Math.min(sg.length-1, i+3)], l = Math.hypot(b[0]-a[0], b[1]-a[1]); if (l < 1) continue; const [e, n] = sg[i], k = key(Math.floor(e/25), Math.floor(n/25)), B = H.get(k), q = [e, n, (b[0]-a[0])/l, (b[1]-a[1])/l]; if (B) B.push(q); else H.set(k, [q]); }
-  return (e, n, te, tn) => { const i = Math.floor(e/25), j = Math.floor(n/25); for (let a=-1;a<=1;a++) for (let b=-1;b<=1;b++){ const B = H.get(key(i+a, j+b)); if (B) for (const q of B) if (Math.abs(q[0]-e) < 25 && Math.abs(q[1]-n) < 25 && Math.hypot(q[0]-e, q[1]-n) < 25 && Math.abs(q[2]*te + q[3]*tn) > 0.8) return true; } return false; }; }
+// does a point of an older line, sidewalk ... that runs in this direction lie beside the new way? (beside it, not ahead of where it starts or behind where it ends: nothing would be laid there again). Q: [e, n, and the way's direction there]
+function besideWay(Q){ const H = new Map(), key = (a, b) => a*100003 + b; for (const q of Q){ const k = key(Math.floor(q[0]/25), Math.floor(q[1]/25)), B = H.get(k); if (B) B.push(q); else H.set(k, [q]); }
+  return (e, n, te, tn) => { const i = Math.floor(e/25), j = Math.floor(n/25); for (let a=-1;a<=1;a++) for (let b=-1;b<=1;b++){ const B = H.get(key(i+a, j+b)); if (B) for (const q of B) if (Math.abs(q[0]-e) < 25 && Math.abs(q[1]-n) < 25 && Math.hypot(q[0]-e, q[1]-n) < 25 && Math.abs(q[2]*te + q[3]*tn) > 0.8 && Math.abs((e - q[0])*q[2] + (n - q[1])*q[3]) < 5) return true; } return false; }; }
+function besideFresh(){ const Q = []; for (const sg of W.ways(fresh())) for (let i=0;i<sg.length;i+=2){ const a = sg[Math.max(0, i-3)], b = sg[Math.min(sg.length-1, i+3)], l = Math.hypot(b[0]-a[0], b[1]-a[1]); if (l >= 1) Q.push([sg[i][0], sg[i][1], (b[0]-a[0])/l, (b[1]-a[1])/l]); } return besideWay(Q); }
 // what is left of it (a polyline with values per point) away from the new way: itself, pieces of it or nothing
 function restOf(A, beside){ const P = A.pts, n = P.length/2, keep = new Uint8Array(n); let k = 0; for (let i=0;i<n;i++){ const a = Math.max(0, i-1), b = Math.min(n-1, i+1), te = P[b*2]-P[a*2], tn = P[b*2+1]-P[a*2+1], l = Math.hypot(te, tn) || 1; if (!beside(P[i*2], P[i*2+1], te/l, tn/l)){ keep[i] = 1; k++; } }
   if (k === n) return [A]; const out = []; for (let i=0;i<n;i++){ if (!keep[i]) continue; let j = i, len = 0; while (j + 1 < n && keep[j+1]){ j++; len += Math.hypot(P[j*2]-P[j*2-2], P[j*2+1]-P[j*2-1]); } if (j - i >= 2 && len >= 8){ const q = {...A, id: A.id + (out.length ? '_' + out.length : ''), pts: P.slice(i*2, j*2+2)}; for (const f of ['w', 'paint', 'inf']) if (Array.isArray(A[f]) && A[f].length === n) q[f] = A[f].slice(i, j+1); if (A.len != null) q.len = Math.round(len); out.push(q); } i = j; }
   return out; }
+// Where an older piece stops a few metres short of a new one that goes on the same way, it is drawn up to it: those metres lie between the two drives. Not across a junction, and nothing as wide as a side street.
+function meet(old, fresh){ const E = []; for (const B of fresh){ const p = B.pts, n = p.length; if (n >= 4) E.push([p[0], p[1], p[2]-p[0], p[3]-p[1], B, 0], [p[n-2], p[n-1], p[n-4]-p[n-2], p[n-3]-p[n-1], B, n/2-1]); }
+  return !E.length ? old : old.map(A => { let q = A; for (const end of [0, 1]){ const P = q.pts, n = P.length; if (n < 4) break; const i = end ? n-2 : 0, j = end ? n-4 : 2, te = P[i]-P[j], tn = P[i+1]-P[j+1], l = Math.hypot(te, tn) || 1; let best = null, bd = 7.5;
+      for (const z of E){ const de = z[0]-P[i], dn = z[1]-P[i+1], d = Math.hypot(de, dn), along = (de*te + dn*tn)/l; if (z[4] === A || d >= bd || along <= 0.05 || Math.abs(de*tn - dn*te)/l > 0.4 + 0.12*along || z[2]*te + z[3]*tn < 0.8*l*Math.hypot(z[2], z[3]) || (z[4].side && A.side && z[4].side !== A.side) || (z[4].kind || '') !== (A.kind || '') || W.inIntersection && W.inIntersection(P[i] + de/2, P[i+1] + dn/2)) continue; bd = d; best = z; }
+      if (!best) continue; const add = [best[0], best[1]], more = {}; for (const f of ['w', 'paint', 'inf']) if (Array.isArray(q[f]) && q[f].length === n/2){ const v = Array.isArray(best[4][f]) ? best[4][f][best[5]] : q[f][end ? n/2-1 : 0]; more[f] = end ? [...q[f], v] : [v, ...q[f]]; } q = {...q, ...more, pts: end ? [...P, ...add] : [...add, ...P]}; if (q.len != null) q.len = Math.round(q.len + bd); } return q; }); }
 W.sidewalks = []; W.roadEdges = []; W.sideStreets = [];
 W.cellAt = (e, n) => GTYPES[W.cells.kind(Math.floor(e/CELL), Math.floor(n/CELL))] || null;
 const middle = a => { const b = a.slice().sort((x, y) => x - y); return b[b.length >> 1]; }, SIDE_N = 91;
@@ -409,7 +415,7 @@ function layWalks(V){ const out = [], H = new Map(), key = (i, j) => i*100003 + 
         out.push({id: 'S' + (W.nextId++), side: g > 0 ? 'right' : 'left', pts, w, curb: +(soft(j => C[j], C.length >> 1, 9)).toFixed(1), len: i1 - i0}); } run = []; };
     for (let i=0;i<n;i++){ if (open[i]){ let j = i; while (j + 1 < n && open[j+1]) j++; if (j - i >= 4) flush(); i = j; continue; } if (!good[i]) continue; if (run.length && i - run[run.length-1] > 14) flush(); run.push(i); } flush(); }
   return out; }
-W.walkSeen = [];   // cross-sections of the drives since the last clean-up
+W.walkSeen = []; let walkDone = 0;   // cross-sections of the drives since the last clean-up, and of the one that was cleaned up
 W.findSidewalks = (opt) => {
   if (opt && opt.walk){ const X = (typeof IX !== 'undefined') ? IX : (self.IX || null); return X ? walkSidewalks(X) : W.sidewalks; }
   const out = [], edges = [];
@@ -426,9 +432,9 @@ W.findSidewalks = (opt) => {
       // the pavement's edge, the same way
       let line = []; const done = () => { if (line.length*2 >= 16){ const pts = []; for (const q of line){ const N = line.filter(z => Math.abs(z.k - q.k) <= 5), [e, no] = at(q, middle(N.map(z => z.edge))); pts.push(+e.toFixed(2), +no.toFixed(2)); } edges.push({side: side > 0 ? 'right' : 'left', pts}); } line = []; };
       for (const q of st){ const l = line[line.length-1]; if (q.stop || l && q.k - l.k > 7) done(); if (q.edge == null) continue; const z = line[line.length-1]; if (z && Math.abs(q.edge - z.edge) > 0.6 + 0.2*(q.k - z.k)) continue; line.push(q); } done(); })) return W.sidewalks;
-  if (W.walkSeen.length){ out.length = 0; out.push(...layWalks(W.walkSeen)); W.walkSeen = []; }   // measured exactly: better than what the half-metre squares say
+  if (W.walkSeen.length){ const m = besideWay(W.walkSeen.map(v => [v.e, v.n, Math.sin(v.hd), Math.cos(v.hd)])), grid = out.splice(0); out.push(...grid.flatMap(a => restOf(a, m)), ...layWalks(W.walkSeen)); walkDone = W.walkSeen.length; }   // measured exactly: better than what the half-metre squares say, as far as it goes. (They stay until the next drive: "Clean up the map" may be pressed again)
   // a later drive replaces the sidewalks along its own route, keeps those elsewhere
-  const beside = besideFresh(); W.roadEdges = edges; W.sidewalks = W.sidewalks.flatMap(a => restOf(a, beside)).concat(out); W.dirty.sidewalks = true; return W.sidewalks;
+  const beside = besideFresh(); W.roadEdges = edges; W.sidewalks = meet(W.sidewalks.flatMap(a => restOf(a, beside)), out).concat(out); W.dirty.sidewalks = true; return W.sidewalks;
 };
 
 // Where no curb was caught, the pavement's edge from the ground grid closes the gap, moved over to meet the pieces of curb that were seen. With a sidewalk beyond it
@@ -444,7 +450,7 @@ W.fillEdges = () => { const H = new Map(), at = (e, n) => Math.floor(e/4)*100003
     for (let i=0;i<n;){ if (Q[i].off != null){ i++; continue; } let j = i; while (j + 1 < n && Q[j+1].off == null) j++;
       if (j - i >= 4){ const pts = []; let w = 0, last = null; for (let k=Math.max(0, i-1);k<=Math.min(n-1, j+1);k++){ const q = Q[k], d = q.off != null && Math.abs(q.off) <= 0.8 ? q.off : shift(k), p = [q.e + q.tn*d, q.no - q.te*d]; if (q.walk) w++; if (last) pts.push((last[0] + p[0])/2, (last[1] + p[1])/2); pts.push(p[0], p[1]); last = p; }
         out.push(plainLine({id: 'E' + (W.nextId++), pts, curb: true, soft: w < (j - i)*0.5, ground: true, ev: 4, conf: 0.6})); } i = j + 1; } }
-  W.lines = W.lines.concat(out); frozen = W.lines.slice(); done = []; liveL.clear(); W.dirty.lines = true; return out; };
+  const G = W.lines.filter(L => L.ground), M = meet(G, out), to = new Map(G.map((L, i) => [L, M[i]])); W.lines = W.lines.map(L => { const q = to.get(L); return !q || q === L ? L : plainLine(q); }).concat(out); frozen = W.lines.slice(); done = []; liveL.clear(); W.dirty.lines = true; return out; };
 
 // a polyline that is nearly straight (within 0.35 m) becomes exactly straight; otherwise it is kept as smoothed
 function WALK_straighten(C){
@@ -559,7 +565,7 @@ W.findDividers = () => {
         out.push({id: 'D' + (W.nextId++), kind, fill: kind === 'guardrail' ? 'steel' : 'concrete', side: side > 0 ? 'right' : 'left', h: +Math.max(kind === 'wall' ? 1.6 : 0.7, Math.min(kind === 'wall' ? 6 : 1.4, T.h || 0.81)).toFixed(2), pts, w: T.map(() => half*2), ...(T.some(t => t.inf) ? {inf: T.map(t => t.inf ? 1 : 0)} : {}), offset: +(middle(T.map(t => t.d)) + half).toFixed(1), len: (T[T.length-1].k - T[0].k)*2}); }
     } }
   // a median and a barrier at the same place: the barrier stands in the median (keep both, the barrier drawn on top)
-  const beside = besideFresh(); W.dividers = W.dividers.flatMap(a => restOf(a, beside)).concat(out); W.dirty.dividers = true; noCurbs(out.filter(d => d.kind === 'concrete barrier' || d.kind === 'edge barrier' || d.kind === 'wall')); return W.dividers;
+  const beside = besideFresh(); W.dividers = meet(W.dividers.flatMap(a => restOf(a, beside)), out).concat(out); W.dirty.dividers = true; noCurbs(out.filter(d => d.kind === 'concrete barrier' || d.kind === 'edge barrier' || d.kind === 'wall')); return W.dividers;
 };
 // the foot of a concrete wall looks like a curb: where a wall was found, no curb is drawn along it as well
 function noCurbs(walls){ if (!walls.length) return; const H = new Map(), key = (a, b) => a*100003 + b; for (const d of walls) for (let i=2;i<d.pts.length;i+=2){ const a = d.pts[i-2], b = d.pts[i-1], de = d.pts[i] - a, dn = d.pts[i+1] - b, l = Math.hypot(de, dn); if (l < 0.01) continue; const q = [a, b, de/l, dn/l, l], k = key(Math.floor(a/8), Math.floor(b/8)), B = H.get(k); if (B) B.push(q); else H.set(k, [q]); }
@@ -824,7 +830,7 @@ W.restore = (d, parts) => {
     if (parts){ W.cells.fresh.clear(); kept = {key: mapKey(), lines: new Set(L), nl: P.l.length, path: P.p.reduce((a, q) => a + q.length, 0), np: P.p.length, imgs: new Map(W.objs.filter(o => o.img).map(o => [o.id, o.img]))}; } else kept = null;
     W.dirty={cells:true,objs:true,path:true,terrain:true,lanes:true,lines:true,tiles:true,marks:true,ix:true,sidewalks:true,dividers:true}; W.rebucket();
 };
-const empty = () => { W.lines=[]; frozen=[]; done=[]; liveL.clear(); pathStart=0; W.worked=0; kept=null; W.marks=[]; W.ix=[]; W.sidewalks=[]; W.dividers=[]; W.medians=[]; W.culs=[]; W.walkSeen=[]; W.cells.clear(); W.lanes.clear(); W.objs=[]; W.path=[]; W.alts=[]; altGrid.clear(); W.origin=null; W.nextId=1; offset=null; above.length=0; base0=null; baseSure=false; rSrc=null; hRev++; culSeen={P:null};
+const empty = () => { W.lines=[]; frozen=[]; done=[]; liveL.clear(); pathStart=0; W.worked=0; kept=null; W.marks=[]; W.ix=[]; W.sidewalks=[]; W.dividers=[]; W.medians=[]; W.culs=[]; W.walkSeen=[]; walkDone=0; W.cells.clear(); W.lanes.clear(); W.objs=[]; W.path=[]; W.alts=[]; altGrid.clear(); W.origin=null; W.nextId=1; offset=null; above.length=0; base0=null; baseSure=false; rSrc=null; hRev++; culSeen={P:null};
   for (const t of W.tiles.values()) t.bm?.close?.(); W.tiles.clear(); W.tileQ=null; W.clearTiles=true; W.dirty={cells:true,objs:true,path:true,terrain:true,lanes:true,lines:true,marks:true,ix:true,sidewalks:true,dividers:true}; };
 W.load = () => lastLoad = (async () => { const no = loading = ++loadNo, key = mapKey();
   try { empty(); if (!DB) return false;

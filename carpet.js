@@ -71,11 +71,13 @@ const CARPET = (() => {
   //   strokes: [{k: 0 paint | 1 edge, y: how yellow, w: width, p: [[s, d, x], ...]}]
   //   M: the tracker's lines, a point every metre: [{st: Map(s -> {d, r, paint, inf, ty}), yellow, dashed, curb, double, ev, bare0, bare1}]
   //   seen(s, x): how many looks saw that place clearly
+  // and bare(s, d): the road was seen clearly there and has no paint for 7 m before and behind (so no line may be made up there)
   // Out come lines of the same kind. Within SURE metres beside the car the strokes have the last word: where a line lies, its colour, where it stops. Further away the tracker's lines stay as they are.
   const SURE = 4, FARTHEST = 4.6, YEL = 5, mid = a => { const q = a.slice().sort((x, y) => x - y); return q[q.length >> 1]; };
   // the strokes that make one line, one after the other
   function chains(strokes, M = []){
-    const P = strokes.map(q => q.k ? q : {...q, p: q.p.filter(z => Math.abs(z[2]) < FARTHEST)}).filter(q => q.p.length >= 3 && q.p[q.p.length-1][0] > q.p[0][0] + 0.7);
+    const near = q => { const R = []; let r = null; for (const z of q.p){ if (Math.abs(z[2]) < FARTHEST){ if (!r) R.push(r = {...q, p: []}); r.p.push(z); } else r = null; } return R; };   // (a stroke that lies too far aside for a while is two strokes: nothing is known of it in between)
+    const P = strokes.flatMap(q => q.k ? [q] : near(q)).filter(q => q.p.length >= 3 && q.p[q.p.length-1][0] > q.p[0][0] + 0.7);
     const L = P.filter(q => !q.k).map(q => { const p = q.p, n = p.length; return {q, s0: p[0][0], s1: p[n-1][0], d0: mid(p.slice(0, 5).map(z => z[1])), d1: mid(p.slice(-5).map(z => z[1])), next: null, prev: null, far: Math.min(...p.map(z => Math.abs(z[2]))), col: q.y > YEL ? 1 : q.y < YEL - 2 && Math.abs(mid(p.map(z => z[2]))) < 4.5 ? 0 : null}; }).sort((a, b) => a.s0 - b.s0);
     // which way the road's lines go at each metre: what the long strokes there do (paint and edges)
     const go = new Map(), says = (k, v) => { let g = go.get(k); if (!g) go.set(k, g = []); g.push(v); }; for (const q of P){ const p = q.p.filter(z => Math.abs(z[2]) < 5), n = p.length; if (n < 8 || p[n-1][0] - p[0][0] < 5) continue; for (let i=0;i<n;i++){ let a = i, b = i; while (a > 0 && p[i][0] - p[a][0] < 3) a--; while (b < n-1 && p[b][0] - p[i][0] < 3) b++; if (p[b][0] - p[a][0] < 2.5) continue; const k = Math.round(p[i][0]), v = (p[b][1] - p[a][1])/(p[b][0] - p[a][0]); says(k, v); says(k, v); } }
@@ -91,34 +93,39 @@ const CARPET = (() => {
     for (let s=a;s<=b;s++){ while (i < X.length - 1 && X[i][0] < s - 2.5) i++; let w = 0, m = 0, u = 0, mu = 0, uu = 0, n = 0, x = 0; for (let j=i;j<X.length && X[j][0] <= s + 2.5;j++){ const z = X[j][0] - s, g = Math.exp(-z*z/3); w += g; m += g*X[j][1]; u += g*z; uu += g*z*z; mu += g*z*X[j][1]; x += g*X[j][2]; n++; } const on = c.L.some(q => s + 0.5 > q.s0 && s - 0.5 < q.s1 && Math.min(q.s1, s + 0.5) - Math.max(q.s0, s - 0.5) > 0.45);
       if (n >= 3 && w > 0.3){ const det = w*uu - u*u; st.set(s, {d: det > 0.5*w ? (m*uu - u*mu)/det : m/w, x: x/w, on}); } else st.set(s, {d: null, x: null, on}); }
     // in the gaps: from one dash to the next
-    const K = [...st.keys()]; for (let k=0;k<K.length;k++){ if (st.get(K[k]).d != null) continue; let l = k - 1, r = k; while (r < K.length && st.get(K[r]).d == null) r++; const A = l >= 0 ? st.get(K[l]) : null, B = r < K.length ? st.get(K[r]) : null; for (let j=k;j<r;j++){ const u = A && B ? (K[j] - K[l])/(K[r] - K[l]) : A ? 0 : 1, q = st.get(K[j]); q.d = A && B ? A.d + (B.d - A.d)*u : (A || B).d; q.x = A && B ? A.x + (B.x - A.x)*u : (A || B).x; } k = r; }
+    const K = [...st.keys()]; if (K.every(s => st.get(s).d == null)){ const d = mid(X.map(z => z[1])), x = mid(X.map(z => z[2])); for (const q of st.values()){ q.d = d; q.x = x; } return st; }
+    for (let k=0;k<K.length;k++){ if (st.get(K[k]).d != null) continue; let l = k - 1, r = k; while (r < K.length && st.get(K[r]).d == null) r++; const A = l >= 0 ? st.get(K[l]) : null, B = r < K.length ? st.get(K[r]) : null; for (let j=k;j<r;j++){ const u = A && B ? (K[j] - K[l])/(K[r] - K[l]) : A ? 0 : 1, q = st.get(K[j]); q.d = A && B ? A.d + (B.d - A.d)*u : (A || B).d; q.x = A && B ? A.x + (B.x - A.x)*u : (A || B).x; } k = r; }
     return st; }
+  // the metres of a chain where nothing was seen for longer than from one dash to the next: a worn dash, a car on it, or a side street
+  const holes = c => { const H = new Set(), Q = c.L.slice().sort((a, b) => a.s0 - b.s0); let e = Q[0].s1; for (const q of Q){ if (q.s0 - e > 11.5) for (let s=Math.ceil(e + 0.5); s<=q.s0 - 0.5; s++) H.add(s); e = Math.max(e, q.s1); } return H; };
   function lines(strokes, M, seen){
-    const CH = chains(strokes, M).map(c => ({...c, st: metres(c), own: null})), stats = {chains: CH.length, moved: 0, dropped: 0, added: 0, cut: 0}, out = [];
+    const CH = chains(strokes, M).map(c => ({...c, st: metres(c), hole: holes(c), own: null})), stats = {chains: CH.length, moved: 0, dropped: 0, added: 0, cut: 0}, out = [];
     // where paint of any colour lies: [d, chain] by metre
     const at = new Map(); CH.forEach((c, i) => { for (const [s, q] of c.st){ let a = at.get(s); if (!a) at.set(s, a = []); a.push([q.d, i, q]); } });
     const near = (s, d, most) => { let b = null; for (const a of at.get(s) || []){ const z = Math.abs(a[0] - d); if (z < most && (!b || z < Math.abs(b[0] - d))) b = a; } return b; };
-    // which of the tracker's lines runs along which chain
+    const paintBy = (s, d) => { for (let j=0;j<=7;j++) if (near(s + j, d, 0.6) || j && near(s - j, d, 0.6)) return true; return false; }, bare = (s, d) => { s = Math.round(s); const x = seen.x(s, d); return x != null && Math.abs(x) < SURE && seen.n(s, d) >= 3 && !paintBy(s, d); };
+    // which of the tracker's lines runs along which chain (two chains that lie beside each other are two lines, whichever of them the tracker followed)
+    const beside = (a, b) => { let n = 0; for (const [s, q] of a.st){ const o = b.st.get(s); if (o && Math.abs(o.d - q.d) > 0.6 && ++n > 3) return true; } return false; };
     const paint = M.filter(m => !m.curb), LN = []; paint.forEach((m, k) => { const n = new Map(); for (const [s, p] of m.st){ const a = near(s, p.d, 0.75); if (a) n.set(a[1], (n.get(a[1]) || 0) + 1); } for (const [i, c] of n) LN.push([c*(CH[i].yellow == null || CH[i].yellow === !!m.yellow ? 1 : 0.4), k, i, c]); });
-    LN.sort((a, b) => b[0] - a[0]); for (const [, k, i, c] of LN){ const h = CH[i]; if (h.own != null || c < Math.min(8, (h.s1 - h.s0)*0.4)) continue; h.own = k; }
+    LN.sort((a, b) => b[0] - a[0]); for (const [, k, i, c] of LN){ const h = CH[i]; if (h.own != null || c < Math.min(8, (h.s1 - h.s0)*0.4) || CH.some(z => z.own === k && beside(z, h))) continue; h.own = k; }
     // a chain alone is a line if there is enough of it: arrows, letters and worn patches are short
     for (const c of CH){ const len = c.s1 - c.s0; c.real = c.own != null || c.far < SURE && (c.on > 7 || c.L.length >= 3 && c.on > 3.5 && len > 15); }
     const made = paint.map(m => ({...m, st: new Map(), known: new Map(), n: [0, 0], w: 0})), fresh = [];
     for (const c of CH){ if (!c.real) continue; if (c.yellow == null) c.yellow = c.own != null && !!paint[c.own].yellow; let m = c.own != null ? made[c.own] : null; if (m && m.n[0] + m.n[1] > 0 && (m.n[1] > m.n[0]) !== c.yellow){ m = made.find(z => z.src === c.own && (z.n[1] > z.n[0]) === c.yellow); if (!m){ m = {...paint[c.own], id: paint[c.own].id + 'k', src: c.own, st: new Map(), known: new Map(), n: [0, 0], w: 0, double: undefined, bare0: false, bare1: false}; made.push(m); } }
       if (!m){ m = {id: 'c' + Math.round(c.s0) + '_' + fresh.length, st: new Map(), known: new Map(), n: [0, 0], w: 0, dashed: false, yellow: false, curb: false, ev: 5}; fresh.push(m); stats.added++; }
-      m.n[c.yellow ? 1 : 0] += c.on; m.w = Math.max(m.w, c.w); for (const [s, q] of c.st){ const o = c.own != null && Math.abs(q.x) > 4 ? paint[c.own].st.get(s) : null; m.st.set(s, {d: q.d, r: 0.5 + Math.abs(q.x)*0.3, x: q.x, paint: o ? o.paint : q.on ? 1 : 0, inf: false, ty: o ? o.ty : null, c: true}); if (!o) m.known.set(s, q.on ? 1 : 2); } }   // (dashes far to the side are smeared along the road: there the tracker knows better what kind of line it is)
+      m.n[c.yellow ? 1 : 0] += c.on; m.w = Math.max(m.w, c.w); for (const [s, q] of c.st){ const o = c.own != null && Math.abs(q.x) > 4 ? paint[c.own].st.get(s) : null; m.st.set(s, {d: q.d, r: 0.5 + Math.abs(q.x)*0.3, x: q.x, paint: o ? o.paint : q.on ? 1 : 0, inf: !o && c.hole.has(s), ty: o ? o.ty : null, c: true}); if (!o && !c.hole.has(s)) m.known.set(s, q.on ? 1 : 2); } }   // (dashes far to the side are smeared along the road: there the tracker knows better what kind of line it is)
     // what is left of the tracker's lines: kept where the strokes say nothing, dropped where they know better
-    paint.forEach((m, k) => { const z = made[k], bad = new Set(); for (const [s, p] of m.st){ if (z.st.has(s)) continue; const a = near(s, p.d, 0.75); if (a && CH[a[1]].real){ bad.add(s); stats.dropped++; continue; }   // (another line's paint)
+    paint.forEach((m, k) => { const z = made[k], bad = z.bad = new Set(), else_ = new Map(); for (const [s, p] of m.st){ const h = z.st.get(s); if (h && !(h.c && Math.abs(h.d - p.d) > 1)) continue; const a = near(s, p.d, 0.75); if (a && CH[a[1]].real){ bad.add(s); stats.dropped++; continue; }   // (another line's paint)
         const x = seen.x(s, p.d); if (x != null && Math.abs(x) < SURE && seen.n(s, p.d) >= 3){ let ok = false; for (let j=-7;j<=7 && !ok;j++){ const q = m.st.get(s + j), b = near(s + j, q ? q.d : p.d, 0.6); if (b) ok = true; } if (!ok){ bad.add(s); stats.cut++; continue; } }
-        z.st.set(s, {...p, old: true}); } });
+        (h ? else_ : z.st).set(s, {...p, old: true}); } if (else_.size > 3) fresh.push({...m, id: m.id + 'f', st: else_, known: new Map(), n: [0, 0], w: 0, bare0: false, bare1: false}); });   // (else_: the tracker ran beside its paint there, along another line)
     for (const m of [...made, ...fresh]){ if (m.st.size < 3) continue; if (m.n[0] + m.n[1] > 0){ m.yellow = m.n[1] > m.n[0]; if (!m.yellow) m.double = undefined; }
       // what remains of the old line beside a stretch of new is moved over to it, gently: both saw the same paint, the new one from closer
       const K = [...m.st.keys()].sort((a, b) => a - b), src = paint[m.src ?? made.indexOf(m)]; if (src){ const gap = s => { const o = src.st.get(s); return o ? m.st.get(s).d - o.d : null; }; let i = 0; while (i < K.length){ if (m.st.get(K[i]).c){ i++; continue; } let j = i; while (j < K.length && !m.st.get(K[j]).c) j++;   // (K[i] to K[j-1]: old, with new before and after it)
           const A = i ? gap(K[i-1]) : null, B = j < K.length ? gap(K[j]) : null, a = i ? K[i-1] : 0, b = j < K.length ? K[j] : 0, both = A != null && B != null && b - a < 120; for (let k=i;k<j;k++){ const q = m.st.get(K[k]), s = K[k]; q.d += both ? A + (B - A)*(s - a)/(b - a) : (A ?? 0)*Math.max(0, 1 - (s - a)/60) + (B ?? 0)*Math.max(0, 1 - (b - s)/60); stats.moved++; } i = j; } }
       // pieces: a line is cut where nothing is left of it for more than 2 m
-      let cur = null; const put = () => { if (cur && cur.K.length >= 3) out.push({...m, id: m.id + (cur.i ? '_' + cur.i : ''), st: new Map(cur.K.map(s => [s, m.st.get(s)])), s0: cur.K[0], s1: cur.K[cur.K.length-1], known: m.known, bare0: cur.i ? true : m.bare0, bare1: false}); }; let i = 0; for (const s of K){ if (cur && s - cur.K[cur.K.length-1] > 3){ put(); if (out.length) out[out.length-1].bare1 = true; cur = {K: [], i: ++i}; } if (!cur) cur = {K: [], i}; cur.K.push(s); } put(); if (cur && out.length && i === 0) out[out.length-1].bare1 = m.bare1; }
-    return {lines: out.concat(M.filter(m => m.curb)), stats}; }
+      let cur = null, last = null; const cutBy = (s, d) => !!m.bad && [1, 2, 3].some(k => m.bad.has(s + d*k)); const put = () => { last = null; if (cur && cur.K.length >= 3) out.push(last = {...m, id: m.id + (cur.i ? '_' + cur.i : ''), st: new Map(cur.K.map(s => [s, m.st.get(s)])), s0: cur.K[0], s1: cur.K[cur.K.length-1], known: m.known, bad: undefined, bare0: cur.i || cutBy(cur.K[0], -1) ? true : m.bare0, bare1: cutBy(cur.K[cur.K.length-1], 1)}); }; let i = 0; for (const s of K){ if (cur && s - cur.K[cur.K.length-1] > 3){ put(); if (last) last.bare1 = true; cur = {K: [], i: ++i}; } if (!cur) cur = {K: [], i}; cur.K.push(s); } put(); if (last && m.bare1) last.bare1 = true; }
+    return {lines: out.concat(M.filter(m => m.curb)), stats, bare, painted: s => (at.get(Math.round(s)) || []).some(a => CH[a[1]].real)}; }
 
-  return {keeper, make, chains, metres, lines, DS, DX, XM, NX, YEL};
+  return {keeper, make, chains, metres, lines, DS, DX, XM, NX, YEL, SURE};
 })();
 if (typeof module !== 'undefined') module.exports = CARPET;

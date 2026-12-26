@@ -273,7 +273,7 @@ const improve = async () => {
     }
     const old = W.frozenLines().filter(L => !L.ground);   // (edges taken from the ground map are worked out anew at the end)
     const r = await ask({type:'improve', old, analyzed: !!an, oncoming: P.oncoming.map(o => ({t: o.t, f: o.f, r: o.r})), vGps: P.gpsV && P.gpsV.length ? med(P.gpsV) : null, osm: P.source !== 'video', origin: W.origin});
-    lap('lines'); if (r && r.lines){ W.setImprovedLines(r.lines, r.absorbed || []); }
+    lap('lines'); const failed = !r || r.error; if (failed) console.warn('clean-up', failed); if (r && r.lines){ W.setImprovedLines(r.lines, r.absorbed || []); }
     if (r && r.route && P.source === 'video' && r.route.length > 1) W.setRoute(r.route);
     if (r && r.marks){
       // read the words and shields painted on the road (PaddleOCR), then put every marking on the map
@@ -293,9 +293,9 @@ const improve = async () => {
     progress(0.995, 'Improving map: intersections'); try { W.findIntersections(); } catch(e){ console.warn('intersections', e); } lap('junctions');
     try { W.findSidewalks(); W.fillEdges(); } catch(e){ console.warn('sidewalks', e); } lap('beside the road');
     try { W.findDividers(); } catch(e){ console.warn('dividers', e); } lap('dividers');
-    W.workedOn(); await W.save(); lap('saving');
-    P.improved = {ms: Math.round(performance.now()-t0), ...(r && r.stats || {}), took};
-    progress(1, 'Map cleaned up'); setTimeout(() => { if (bar) bar.style.display = 'none'; }, 2500);
+    if (!failed) W.workedOn(); await W.save(); lap('saving');   // (when the lines could not be worked through, the next clean-up takes this drive as well)
+    P.improved = {ms: Math.round(performance.now()-t0), ...(r && r.stats || {}), took, ...(failed ? {error: String(failed).slice(0, 200)} : {})};
+    progress(1, failed ? 'The lines could not be cleaned up; the map is as you drove it' : 'Map cleaned up'); setTimeout(() => { if (bar) bar.style.display = 'none'; }, 2500);
     return P.improved;
   } finally { P.improving = false; }
 };

@@ -372,14 +372,14 @@ function carpetReset(){ SK.C = typeof CARPET !== 'undefined' ? CARPET.make() : n
 function carpetLook(q){ if (!SK.C) return; const u = SK.C.lay(q); SK.last = q.r0 + q.n; SK.L.push(...SK.C.done(u)); }
 // The lines of one stretch, put right by the strokes. R: the road's own line there; F, poses: the looks and where they were taken, i0 to i1
 function onCarpet(R, lines, F, poses, i0, i1, stats){
-  const T = SK.T; if (!SK.L.length || T.length < 2 || i1 - i0 < 3) return lines; const Q = []; let k = 0;   // Q: [s, e, n, heading, d of the car itself] along this stretch
+  const T = SK.T; SK.says = null; if (!SK.L.length || T.length < 2 || i1 - i0 < 3) return lines; const Q = []; let k = 0;   // Q: [s, e, n, heading, d of the car itself] along this stretch
   for (let i=i0;i<i1;i++){ const t = F[i].t*1000; if (t < T[0][0] - 50 || t > T[T.length-1][0] + 50) continue; while (k < T.length - 2 && T[k+1][0] <= t) k++; const a = T[k], b = T[k+1], s = a[1] + (b[1] - a[1])*Math.max(0, Math.min(1, (t - a[0])/((b[0] - a[0]) || 1))), p = poses[i]; if (Q.length && s <= Q[Q.length-1][0]) continue; Q.push([s, p.e, p.n, p.hd]); }
   if (Q.length < 3) return lines; const S0 = Q[0][0], S1 = Q[Q.length-1][0]; const lie = (s, x) => { let lo = 0, hi = Q.length - 1; while (hi - lo > 1){ const m = (lo + hi) >> 1; if (Q[m][0] <= s) lo = m; else hi = m; } const a = Q[lo], b = Q[hi], u = (s - a[0])/(b[0] - a[0]), h = a[3] + (b[3] - a[3])*Math.max(0, Math.min(1, u)); return refProj(R, a[1] + (b[1] - a[1])*u + Math.cos(h)*x, a[2] + (b[2] - a[2])*u - Math.sin(h)*x); };
   const strokes = []; for (const q of SK.L){ const n = q.p.length/2; if (q.p[0] > S1 + 20 || q.p[n*2-2] < S0) continue; const p = []; for (let i=0;i<n;i++){ const s = q.p[i*2], x = q.p[i*2+1]; if (s < S0 || s > S1 + 20) continue; const z = lie(s, x); if (z.dd < 900) p.push([z.s, z.d, x]); } if (p.length >= 3){ p.sort((a, b) => a[0] - b[0]); strokes.push({k: q.k, y: q.y, w: q.w, v: q.v, p}); } }
   const car = new Map(), saw = new Map(), step = 4*CARPET.DS; for (let r = Math.max(0, Math.ceil(S0/step)); r*step <= S1 + 20; r++){ const b = SK.N[r >> 6], o = (r & 63)*50; if (!b || !b[o+49]) continue; const z = lie(r*step, 0), m = Math.round(z.s); if (!car.has(m)){ car.set(m, z.d); saw.set(m, b.subarray(o, o + 49)); } } const pick = (M, s) => M.get(s) ?? M.get(s - 1) ?? M.get(s + 1);
   const seen = {x: (s, d) => { const c = pick(car, s); return c == null ? null : d - c; }, n: (s, d) => { const c = pick(car, s), a = pick(saw, s); if (c == null) return 0; const j = Math.round((d - c + 12)*2); return j < 1 || j > 47 ? 0 : Math.min(a[j-1], a[j], a[j+1]); }};
-  const M = toRoad(R, lines), {lines: N, stats: st} = CARPET.lines(strokes, M, seen); if (stats) stats.carpet = {strokes: strokes.length, ...st};
-  return N.map(m => { const K = [...m.st.keys()].sort((a, b) => a - b), pts = K.map(s => { const p = m.st.get(s), q = refPoint(R, s, p.d); return {s: s + 0.5, e: q.e, n: q.n, r: p.r, inf: !!p.inf, ty: p.ty}; }); if (m.curb) return {...m, pts, paint: K.map(s => m.st.get(s).paint)};
+  const M = toRoad(R, lines), {lines: N, stats: st, bare, painted} = CARPET.lines(strokes, M, seen); SK.says = {bare, painted}; if (stats) stats.carpet = {strokes: strokes.length, ...st};
+  return N.map(m => { const K = [...m.st.keys()].sort((a, b) => a - b), pts = K.map(s => { const p = m.st.get(s), q = refPoint(R, s, p.d); return {s: s + 0.5, e: q.e, n: q.n, r: p.r, inf: !!p.inf, ty: p.ty, c: p.c && Math.abs(p.x) < CARPET.SURE}; }); if (m.curb) return {...m, pts, paint: K.map(s => m.st.get(s).paint)};
     // solid, dashed or dotted, by what lies there
     const mine = pts.filter((p, i) => m.st.get(K[i]).c && !p.ty); let ph; if (mine.length){ let on = 0; for (const s of K) if (m.known.get(s) === 1) on++; ph = typesOf({known: m.known}, mine, on > mine.length*0.7 ? 's' : 'd'); } const base = m.dashed ? 'd' : 's'; for (const p of pts) if (!p.ty) p.ty = base;
     let nd = 0; for (const p of pts) nd += p.ty === 's' ? 0 : 1; return {...m, tid: m.id, dashed: nd > pts.length/2, measured: true, pts, paint: pts.map((p, i) => { const q = m.st.get(K[i]); return p.ty !== 'd' ? 1 : q.c ? q.paint : ph != null ? stylized(p.s, ph) : q.paint; })}; }); }
@@ -617,17 +617,17 @@ function infer(R, M, stats, ctx, from = -1e9, to = 1e9){
       if (!nb.length) continue;
       const B = nb.sort((x,y) => Math.abs(x.st.get(sEnd).d - dEnd) - Math.abs(y.st.get(sEnd).d - dEnd))[0], off = dEnd - B.st.get(sEnd).d, mB = slopeAt(B, sEnd);
       if (mB == null || Math.abs(mA - mB) > 0.03) continue;
-      let n = 0; const ty = A.st.get(sEnd).ty;
-      for (let s = sEnd + dir; Math.abs(s - sEnd) <= 100 && B.st.has(s); s += dir){ const sb = slopeAt(B, s); if (sb != null && Math.abs(sb - mB) > 0.04) break;
-        const d = B.st.get(s).d + off; if (occupied(s, d, A)) break; A.st.set(s, {d, paint: ty === 'd' ? stylized(s) : 1, inf: true, ty}); n++; }
+      let n = 0, old = 0; const ty = A.st.get(sEnd).ty; while (old < 100){ const p = A.st.get(sEnd - dir*old); if (p && !p.inf) break; old++; }   // (100 m from where it was last seen: what an earlier clean-up carried on counts)
+      for (let s = sEnd + dir; Math.abs(s - sEnd) <= 100 - old && B.st.has(s); s += dir){ const sb = slopeAt(B, s); if (sb != null && Math.abs(sb - mB) > 0.04) break;
+        const d = B.st.get(s).d + off; if (occupied(s, d, A) || ctx.bare(s + dir*7, d)) break; A.st.set(s, {d, paint: ty === 'd' ? stylized(s) : 1, inf: true, ty}); n++; }
       if (n){ if (dir > 0) A.s1 += n; else A.s0 -= n; stats.extended += n; } } }
   joinAll();   // carried-on lines may now meet the next piece of the same line
   // 3. a line missing between two lines two lanes apart (hidden by traffic all the way): put it back, dashed white
   const mids = new Map();
   for (let s = Math.ceil(sMin); s <= sMax; s++){ const here = M.filter(m => !m.curb).map(m => dAt(m, s)).filter(d => d != null).sort((a,b)=>a-b);
-    for (let i=0;i+1<here.length;i++){ const g = here[i+1] - here[i]; if (g > LW*1.7 && g < LW*2.3){ const d = (here[i] + here[i+1])/2, key = Math.round(d/1.5); if (!mids.has(key)) mids.set(key, new Map()); mids.get(key).set(s, d); } } }
+    for (let i=0;i+1<here.length;i++){ const g = here[i+1] - here[i]; if (g > LW*1.7 && g < LW*2.3){ const d = (here[i] + here[i+1])/2; if (ctx.bare(s, d)) continue; const key = Math.round(d/1.5); if (!mids.has(key)) mids.set(key, new Map()); mids.get(key).set(s, d); } } }
   for (const run of mids.values()){ const ks = [...run.keys()].sort((a,b)=>a-b); let seg = [];
-    const flush = () => { if (seg.length >= 20){ const m = {id: 'inf'+(stats.added+1), st: new Map(), s0: seg[0], s1: seg[seg.length-1], yellow: false, dashed: true, ev: 0, inferred: 'missing lane line'};
+    const flush = () => { if (seg.length >= 20){ const m = {id: 'inf' + (ctx.stamp || '') + '_' + (stats.added+1), st: new Map(), s0: seg[0], s1: seg[seg.length-1], yellow: false, dashed: true, ev: 0, inferred: 'missing lane line'};
       for (const s of seg) m.st.set(s, {d: run.get(s), paint: stylized(s), inf: true, ty: 'd'}); M.push(m); stats.added++; } seg = []; };
     for (const s of ks){ if (seg.length && s - seg[seg.length-1] > 3) flush(); seg.push(s); } flush(); }
   // 5. two-way road, only when confirmed: a yellow centre line on our left PLUS proof of traffic the other way, at town
@@ -647,7 +647,7 @@ function infer(R, M, stats, ctx, from = -1e9, to = 1e9){
     stats.twoWay = stats.twoWay || {}; stats.twoWay[yl.id] = {met, double: !!yl.double, passing, turn, town, lanesRight: lanesRight.size, confirmed: !!confirmed};
     if (!confirmed) continue;
     for (const m of right){ const mm = {id: 'mir_'+m.id, st: new Map(), s0: 1e9, s1: -1e9, yellow: false, dashed: m.dashed, curb: !!m.curb, soft: m.soft, ev: 0, inferred: 'other direction'};
-      for (const [s, p] of m.st){ const y1 = dAt(yl, s); if (y1 == null || beside(yl, s, 1) != null) continue; const y2 = beside(yl, s, -1), yd = y2 == null ? y1 : (y1 + y2)/2, d = 2*yd - p.d; if (occupied(s, d, null, 0.9)) continue;
+      for (const [s, p] of m.st){ const y1 = dAt(yl, s); if (y1 == null || beside(yl, s, 1) != null) continue; const y2 = beside(yl, s, -1), yd = y2 == null ? y1 : (y1 + y2)/2, d = 2*yd - p.d; if (occupied(s, d, null, 0.9) || ctx.bare(s, d)) continue;
         mm.st.set(s, {d, paint: p.ty === 'd' ? stylized(s) : 1, inf: true, ty: p.ty}); mm.s0 = Math.min(mm.s0, s); mm.s1 = Math.max(mm.s1, s); }
       if (mm.st.size >= 15){ M.push(mm); stats.mirrored++; } } }
   // lane count along the road (for the highway cross-check)
@@ -741,17 +741,17 @@ async function improve(m){
     const openings = tracks.open; tracks = mergeTracks(tracks, null, 0.9); let lines = [];
     for (const T of tracks){ const b = buildTrack(T, 3, 5, 12); if (b) for (const L of b) lines.push(L); }
     stats.observed += lines.length; if (!P.length) continue;
-    const R = makeRef(P), cutAt = s => { const j = Math.min(poses.length - 1, from(s)); return refProj(R, poses[j].e, poses[j].n).s; }, a = k && !B0 ? Math.round(cutAt(c0)) : -1e9, b = k < nSec - 1 && !B1 ? Math.round(cutAt(c1)) : 1e9; if (P.length > 2) lines = onCarpet(R, lines, F, poses, i0, i1, stats);
+    const R = makeRef(P), cutAt = s => { const j = Math.min(poses.length - 1, from(s)); return refProj(R, poses[j].e, poses[j].n).s; }, a = k && !B0 ? Math.round(cutAt(c0)) : -1e9, b = k < nSec - 1 && !B1 ? Math.round(cutAt(c1)) : 1e9; SK.says = null; if (P.length > 2) lines = onCarpet(R, lines, F, poses, i0, i1, stats);
     if (B0){ took(prev); prev = ends = []; } const busy = absorb(olds, lines, R, a, b, stats);
     // common sense
     const vs = []; for (let i=Math.max(1, from(c0)); i<Math.min(F.length, from(c1)); i++){ const dt = F[i].t - F[i-1].t, v = (poses[i].s - poses[i-1].s)/dt; if (dt > 0 && dt < 3 && v > 1) vs.push(v); }
-    const v = video ? S.v ?? m.vGps ?? null : median(vs) ?? m.vGps ?? null, C = {vMed: v, cars: cars.filter(c => c.s > c0 - 150 && c.s < c1 + 150), openings, laneCount: []}; if (v != null) speeds.push(v);
-    const M = toRoad(R, lines.map((L, i) => ({...L, id: 'L' + stamp + '_' + (k ? k + '_' : '') + i}))), road = steady(M), got = M.length ? infer(R, M, stats, {...C, busy, road}, a, b) : []; if (M.length){ widths.push(stats.laneWidth); ctx.laneCount.push(...C.laneCount); }
+    const v = video ? S.v ?? m.vGps ?? null : median(vs) ?? m.vGps ?? null, C = {vMed: v, cars: cars.filter(c => c.s > c0 - 150 && c.s < c1 + 150), openings, laneCount: [], stamp}; if (v != null) speeds.push(v);
+    const M = toRoad(R, lines.map((L, i) => ({...L, id: 'L' + stamp + '_' + (k ? k + '_' : '') + i}))), road = steady(M), got = M.length ? infer(R, M, stats, {...C, busy, road, bare: SK.says ? SK.says.bare : () => false}, a, b) : []; if (M.length){ widths.push(stats.laneWidth); ctx.laneCount.push(...C.laneCount); }
     const here = []; for (const L of got) for (const piece of splitNull(L)) here.push(piece); stitch(ends, here); took(prev); prev = here; out.push(...here); ends = here.filter(L => L.cut1);
     // road markings (arrows, words, stop lines, crosswalks, hatched areas, shields) off the finished road photo
     if (self.Marks && poses.length > 1) try { marks.push(...await findMarks(R, M, a, b)); } catch(e){ stats.marksErr = String(e && e.message); }
   }
-  if (!stats.observed && !S.kf.length && !marks.length) return {lines: null, absorbed: [], stats};
+  if (!stats.observed && !out.length && !S.kf.length && !marks.length) return {lines: null, absorbed: [], stats};
   ctx.vMed = median(speeds); if (m.osm) await osmLaneCheck(ctx, poses, m.origin, stats);
   await delRange('tilebak:'+S.key+':'); S.touched = new Set();
   // earlier lines: the stretches driven again are in the new lines now, the rest of them stays as it was
@@ -764,23 +764,24 @@ async function improve(m){
 }
 // Earlier lines beside this stretch (from a to b along it): the ones found again are worked into the new line, and marked as used there.
 function absorb(olds, lines, R, a, b, stats){
-  const busy = new Map(); let span = null; if (!olds.length || !lines.length) return busy; a = Math.max(a, R[0].s + 0.6); b = Math.min(b, R[R.length-1].s - 0.6);   // (what lies beyond the ends is not beside this way)
+  const busy = new Map(), says = SK.says, bare = !!says; let span = null; if (!olds.length || !lines.length) return busy; a = Math.max(a, R[0].s + 0.6); b = Math.min(b, R[R.length-1].s - 0.6);   // (what lies beyond the ends is not beside this way)
   let e0 = 1e9, e1 = -1e9, n0 = 1e9, n1 = -1e9; for (const p of R){ e0 = Math.min(e0, p.e); e1 = Math.max(e1, p.e); n0 = Math.min(n0, p.n); n1 = Math.max(n1, p.n); }
   for (const q of olds){ if (q.e0 > e1 + 30 || q.e1 < e0 - 30 || q.n0 > n1 + 30 || q.n1 < n0 - 30) continue; const O = q.O, pts = [];
     for (let i=0;i<q.n;i++){ if (q.used[i]) continue; const e = O.pts[i*2], n = O.pts[i*2+1]; if (e > e1 + 30 || e < e0 - 30 || n > n1 + 30 || n < n0 - 30) continue; const P = refProj(R, e, n); if (P.dd < 900 && P.s >= a && P.s < b) pts.push({e, n, inf: O.inf && O.inf[i], i, s: P.s, d: P.d}); }
     // lines that were only guessed before (the other direction, a missing one): where the road is seen now, what is seen counts
     if (O.inferred){ if (!span){ span = new Map(); for (const L of lines) for (const p of L.pts){ const P = refProj(R, p.e, p.n), k = Math.round(P.s/4), w = span.get(k); if (!w) span.set(k, [P.d, P.d]); else { w[0] = Math.min(w[0], P.d); w[1] = Math.max(w[1], P.d); } } } for (const p of pts){ const w = span.get(Math.round(p.s/4)); if (w && p.d > w[0] - 1.2 && p.d < w[1] + 1.2) q.used[p.i] = 1; } continue; }
     const stays = () => { for (const p of pts){ const k = Math.round(p.s), l = busy.get(k); if (l) l.push(p.d); else busy.set(k, [p.d]); } };
+    if (bare && !O.curb){ let k = 0; for (const p of pts) if (says.painted(p.s) && says.bare(p.s, p.d)){ q.used[p.i] = 1; k++; } if (k){ stats.gone = (stats.gone || 0) + k; for (let i=pts.length-1;i>=0;i--) if (q.used[pts[i].i]) pts.splice(i, 1); } }   // (no paint there any more, or never was: the road was seen clearly, and other lines on it)
     if (pts.length < 5){ stays(); continue; } const some = pts.filter((_, i) => i % Math.ceil(pts.length/80) === 0);
     let best = null, bd = 0.9;
     for (const L of lines){ if (!!L.curb !== !!O.curb) continue; const ds = []; for (const p of some){ let dm = 1e9; for (const x of L.pts) dm = Math.min(dm, (x.e-p.e)**2 + (x.n-p.n)**2); if (dm < 9) ds.push(Math.sqrt(dm)); }
       if (ds.length >= Math.min(8, some.length*0.3)){ const md = median(ds); if (md < bd){ bd = md; best = L; } } }
     if (!best){ stays(); continue; }
     const wOld = (O.ev || 1)/((O.ev || 1) + (best.ev || 1));
-    for (const x of best.pts){ let bp = null, dm = 1e9; for (const p of pts){ if (p.inf) continue; const d = (x.e-p.e)**2 + (x.n-p.n)**2; if (d < dm){ dm = d; bp = p; } } if (bp && dm < 1.44){ x.e += (bp.e - x.e)*wOld; x.n += (bp.n - x.n)*wOld; } }
-    for (const p of pts){ let dm = 1e9; for (const x of best.pts) dm = Math.min(dm, (x.e-p.e)**2 + (x.n-p.n)**2); if (dm > 4){ best.pts.push({e: p.e, n: p.n, inf: p.inf}); best.paint.push(1); } q.used[p.i] = 1; }
+    for (const x of best.pts){ let bp = null, dm = 1e9; for (const p of pts){ if (p.inf) continue; const d = (x.e-p.e)**2 + (x.n-p.n)**2; if (d < dm){ dm = d; bp = p; } } if (bp && dm < 1.44){ const w = x.c ? Math.min(wOld, 0.1) : wOld; x.e += (bp.e - x.e)*w; x.n += (bp.n - x.n)*w; } }   // (what lay close beside the car this time was measured to the centimetre)
+    const had = best.pts.slice(); for (const p of pts){ let dm = 1e9; for (const x of had) dm = Math.min(dm, (x.e-p.e)**2 + (x.n-p.n)**2); if (dm > 2.25){ best.pts.push({e: p.e, n: p.n, inf: p.inf}); best.paint.push(O.paint && O.paint.length ? O.paint[p.i] : 1); } q.used[p.i] = 1; }   // (what the old line has beyond the new one, metre by metre)
     const order = best.pts.map((p, i) => ({p, a: best.paint[i], s: refProj(R, p.e, p.n).s})).sort((x, y) => x.s - y.s);
-    best.pts = order.map(o => o.p); best.paint = order.map(o => o.a); best.ev = (best.ev || 1) + (O.ev || 1); best.yellow = best.yellow || O.yellow; stats.absorbed++; }
+    best.pts = order.map(o => o.p); best.paint = order.map(o => o.a); best.ev = Math.min((best.ev || 1) + (O.ev || 1), 3*(best.ev || 1)); if (!(best.n && best.n[0] + best.n[1] > 0)) best.yellow = best.yellow || O.yellow; stats.absorbed++; }   // (cleaning up the same drive again and again must not make it outweigh every later one)
   return busy; }
 // Two stretches meet: the same line in both ends and starts at one point, and the last centimetres between them fade out over 10 m.
 function stitch(ends, starts){
@@ -859,7 +860,7 @@ async function handle(m){
     case 'reset':
       await paintPending(true); await flushTiles(null, true);
       statD = null; prevLg = null; statN = 0; beam = null; S.touched = new Set();
-      S.key = m.key; S.source = m.source || 'video'; S.show = !!m.show; S.frames = []; S.speeds = []; S.tracks = []; S.pending = []; S.prevBev = null; S.vHist = []; S.v = null; S.dirty = false; S.refined = false; S.lateT = -1e12;
+      roTiles.clear(); S.key = m.key; S.source = m.source || 'video'; S.show = !!m.show; S.frames = []; S.speeds = []; S.tracks = []; S.pending = []; S.prevBev = null; S.vHist = []; S.v = null; S.dirty = false; S.refined = false; S.lateT = -1e12;
       await delRange('kf:'+S.key+':'); S.kf = []; kfIdx = 0; lastKfT = -1e9; carpetReset();
       break;
     case 'frame': {
