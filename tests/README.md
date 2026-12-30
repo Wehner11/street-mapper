@@ -12,7 +12,7 @@ Each file begins with what it checks.
 | The finished map (clean-up after the drive) | carpet, strokes, steady, twice, again, many_drives, way, restart, long_drive, long_finish |
 | Road markings: arrows, stop lines, crosswalks | marks |
 | Edges, sidewalks, ground, walls | map_edges, road_surface, fields, ground, midroad, walls |
-| Signs, lights, poles, boxes, trees | things, samesign, standing, feet, nostop, signmatch, signwords |
+| Signs, lights, poles, boxes, trees | things, samesign, clearroad (nothing stands on the asphalt), standing, feet, nostop, signmatch, signwords |
 | Two-way roads, junctions | oncoming, ix_basic, ix_edge_cases, ix_traffic_day_night |
 | The map is never lost, memory stays bounded | saving, drawing_memory |
 
@@ -35,4 +35,4 @@ Pictures and results go to `.wt/live`, which git ignores.
 4. `SLOW=5 node tests/live/run.js <drive> <folder>` plays the drive to the real page: camera, GPS (once a second, late) and motion sensors, then the clean-up. This is the real test (5 to 9 minutes).
    SLOW: how many times slower than life the drive is played, so that this machine keeps up like a phone's graphics chip would.
 
-`road.js`, `curbs.js`, `aim.js`, `carpet.js` try one part on a whole drive; `mapshow.js` draws a stored map; `over.py` lays a map over the drive's pictures.
+`road.js`, `curbs.js`, `aim.js`, `carpet.js` try one part on a whole drive; `repaint.js` paints a finished live drive's road photo again and marks how much its paint looks like the true paint; `mapshow.js` draws a stored map; `over.py` lays a map over the drive's pictures.

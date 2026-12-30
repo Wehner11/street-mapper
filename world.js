@@ -456,6 +456,18 @@ W.fillEdges = () => { const H = new Map(), at = (e, n) => Math.floor(e/4)*100003
         out.push(plainLine({id: 'E' + (W.nextId++), pts, curb: true, soft: w < (j - i)*0.5, ground: true, ev: 4, conf: 0.6})); } i = j + 1; } }
   const G = W.lines.filter(L => L.ground), M = meet(G, out), to = new Map(G.map((L, i) => [L, M[i]])); W.lines = W.lines.map(L => { const q = to.get(L); return !q || q === L ? L : plainLine(q); }).concat(out); frozen = W.lines.slice(); done = []; liveL.clear(); W.dirty.lines = true; return out; };
 
+// Nothing grows on the asphalt. A tree, pole or box that came out between the way driven and the curb (or edge line) behind it was placed wrong: less than a metre inside, it goes behind the curb; further in, it goes.
+// With a curb or a single yellow line between it and the way it stands on an island or a median, and stays. (After fillEdges: the edges are known by then. Signs and lights look after themselves.)
+W.clearRoad = () => { const near = W.objs.filter(o => CLEAR[o.o] && !o.manual); if (!near.length) return 0; const H = new Map(), G = new Map(), key = (e, n, k) => Math.floor(e/k)*100003 + Math.floor(n/k), put = (M, k, x) => { const B = M.get(k); if (B) B.push(x); else M.set(k, [x]); }, around = (M, e, n, k, r, f) => { for (let a=-r;a<=r;a++) for (let b=-r;b<=r;b++){ const B = M.get(key(e + a*k, n + b*k, k)); if (B) for (const x of B) f(x); } };
+  const want = new Set(); for (const o of near) for (let a=-2;a<=2;a++) for (let b=-2;b<=2;b++) want.add(key(o.e + a*8, o.n + b*8, 8));   /* (only the lines close to them are looked at: a map can be fifty kilometres long) */
+  for (const sg of W.ways(fresh())) for (let i=0;i<sg.length;i++){ const a = sg[Math.max(0, i-2)], b = sg[Math.min(sg.length-1, i+2)], l = Math.hypot(b[0]-a[0], b[1]-a[1]); if (l >= 1) put(H, key(sg[i][0], sg[i][1], 16), [sg[i][0], sg[i][1], (b[0]-a[0])/l, (b[1]-a[1])/l]); }
+  for (const L of W.lines){ const kind = L.curb ? 1 : L.dashed ? 0 : L.yellow ? (L.double ? 0 : 2) : 3; if (!kind) continue; const P = L.pts; for (let i=2;i<P.length;i+=2){ const de = P[i]-P[i-2], dn = P[i+1]-P[i-1], k = Math.max(1, Math.ceil(Math.hypot(de, dn))); for (let j=0;j<k;j++){ const e = P[i-2] + de*j/k, n = P[i-1] + dn*j/k, c = key(e, n, 8); if (want.has(c)) put(G, c, [e, n, kind]); } } }
+  let moved = 0; const gone = new Set(); for (const o of near){ let q = null, bd = 15*15; around(H, o.e, o.n, 16, 1, p => { const d = (p[0]-o.e)**2 + (p[1]-o.n)**2; if (d < bd){ bd = d; q = p; } }); if (!q) continue; const x = (o.e - q[0])*q[3] - (o.n - q[1])*q[2], side = x < 0 ? -1 : 1, far = Math.abs(x); if (Math.abs((o.e - q[0])*q[2] + (o.n - q[1])*q[3]) > 3) continue;   /* (beyond the end of the way) */
+    let isle = false, edge = null; around(G, o.e, o.n, 8, 2, ([e, n, kind]) => { if (Math.abs((e - o.e)*q[2] + (n - o.n)*q[3]) > 1.2) return; const d = ((e - q[0])*q[3] - (n - q[1])*q[2])*side; if (d > 0.3 && d < far - 0.2 && kind !== 3) isle = true; else if (d >= far - 0.2 && d < far + 12 && (edge == null || d < edge)) edge = d; });
+    if (isle || edge == null || edge < far) continue; moved++; if (edge - far < 1){ const k = (edge + 0.6 - far)*side; o.e += q[3]*k; o.n -= q[2]*k; if (o.spot) o.spot = null; } else gone.add(o); }
+  if (moved){ W.objs = W.objs.filter(o => !gone.has(o)); W.dirty.objs = true; } return moved; };
+const CLEAR = {tree: 1, shrub: 1, pole: 1, box: 1, light: 1};
+
 // a polyline that is nearly straight (within 0.35 m) becomes exactly straight; otherwise it is kept as smoothed
 function WALK_straighten(C){
   const n = C.length, a = C[0], b = C[n-1], L = Math.hypot(b[0]-a[0], b[1]-a[1]) || 1, ue = (b[0]-a[0])/L, un = (b[1]-a[1])/L;

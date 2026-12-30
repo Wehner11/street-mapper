@@ -15,6 +15,7 @@ road markings and junctions. Everything runs on the phone itself, in the browser
 
 Settings: share the last drive (video, GPS and all motion sensors), save or open a copy of the map, export it as GeoJSON.
 There are also modes for walking and for a phone in a side window. Night driving needs no switch.
+*Back camera: Wide* uses the iPhone's second, wider lens: it sees curbs, arrows and sidewalks from closer by (best by day; it takes effect at the next Start).
 
 ## What happens to your data
 
@@ -30,10 +31,11 @@ Plain JavaScript, no build step; every push to `main` publishes the site.
 | --- | --- |
 | Page, camera, drawing over the video | `index.html`, `app.js`, `vision.js`, `walk.js`, `calib.js` |
 | AI engine: workers, processor and graphics chip, checks | `engine.js`, `ai/`, `lib/` |
-| Where the car is (GPS + motion sensors) | `nav.js` |
-| Lines from picture to map while driving | `road.js`, `curbs.js`, `postproc-worker.js`, `postproc.js` |
+| Where the car is (GPS + motion sensors); how the phone is held, which lens it has | `nav.js`; `plane.js`, `lens.js` |
+| Lines from picture to map while driving | `road.js`, `curbs.js`, `postproc.js` |
+| The finished map after the drive | `postproc-worker.js`, `carpet.js` (the road laid out flat), `markings.js` (arrows, stop lines, crosswalks) |
 | Signs and lights: find, recognise, read, place | `signwatch.js`, `signlib.js`, `signread.js`, `signdb.js`, `things.js`, `signs/` |
-| The map: ground, objects, saving | `world.js`, `store.js`, `intersections.js`, `markings.js` |
+| The map: ground, objects, junctions, saving | `world.js`, `ground.js`, `fields.js`, `feet.js`, `intersections.js`, `store.js` |
 | The map in 3D | `map3d.js` |
 | Label page, trainer page | `label.*`, `trainer.*` |
 
@@ -57,5 +59,5 @@ Sign drawings: FHWA, Manual on Uniform Traffic Control Devices, 11th edition (pu
 ## Tests
 
 - `node tests/live/render.js day` draws a made-up drive whose true map is known; `node tests/live/run.js day` drives the whole app through it and marks the map.
-- `node tests/<name>.js` for the parts: `things`, `nav`, `way`, `height`, `twice`, `oncoming`, `map_edges`, `road_surface`, `saving`, `restart`, `signmatch`, `signwords`, `standing`, `aim_start` and more; each file says on top what it checks.
+- `bash tests/all.sh` runs everything that needs no browser; `tests/README.md` lists what each test checks.
 - `tests/grade.js` marks the app against pictures labelled by hand on the label page.

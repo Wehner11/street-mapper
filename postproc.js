@@ -292,7 +292,7 @@ const improve = async () => {
     }
     W.consolidate(true); lap('words');
     progress(0.995, 'Improving map: intersections'); try { W.findIntersections(); } catch(e){ console.warn('intersections', e); } lap('junctions');
-    try { W.findSidewalks(); W.fillEdges(); } catch(e){ console.warn('sidewalks', e); } lap('beside the road');
+    try { W.findSidewalks(); W.fillEdges(); W.clearRoad(); } catch(e){ console.warn('sidewalks', e); } lap('beside the road');
     try { W.findDividers(); } catch(e){ console.warn('dividers', e); } lap('dividers');
     if (!failed) W.workedOn(); await W.save(); lap('saving');   // (when the lines could not be worked through, the next clean-up takes this drive as well)
     P.improved = {ms: Math.round(performance.now()-t0), ...(r && r.stats || {}), took, ...(failed ? {error: String(failed).slice(0, 200)} : {})};

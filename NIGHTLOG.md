@@ -407,3 +407,26 @@ Not checked: new lane paint on a real walk video (the upload has stills only).
   the whole app through the town by day: lines 96-97% found, 8-10 cm off, 59 pictures a second, all 6 signs and both lights right.
 - Open: poles, boxes and hydrants on hilly streets are mostly missed; the concrete wall and the guardrail of the highway are not drawn; false lines on the highway
   (about 1,000 ft in a mile). Not tried on a real iPhone yet.
+
+## The iPhone's own sensors do much more, a wide camera, every arrow (Dec 30)
+- Speed: accelerometer and GPS together. What an iPhone calls its speed is the mean of the last two seconds (0.8 s old, measured on a real drive); that delay is known now, learned
+  for each phone and remembered. Between two looks of the AI the car moves on the map the way the sensors feel it, so nothing jumps while braking.
+- Tilt: Safari lets motion readings wait in line while the page is busy and then hands them over all at once. Each one gets back the moment it was taken at: the tilt on a busy page is 0.06 degrees
+  off instead of 0.52. A picture's tilt and place are asked for again once the AI has answered. The phone's height, tilt, lean and aim are measured from the road's own surface (plane.js).
+- A car that stands stays put on the map, whatever GPS says. Stop lines and crosswalks were on it twice.
+- New in Settings: **Back camera: Wide**, the iPhone's second lens. It sees curbs, arrows and sidewalks from closer by. The app measures the lens itself, from turns (lens.js).
+- The finished map comes from the road laid out flat (carpet.js): every answer of the lane AI is laid down once the car has driven through what it showed. On a real street in San Francisco the finished map
+  finds 67% of the paint instead of 41%.
+- The line tracker cannot slip over by half a lane any more, follows no yellow line onto white dashes, and starts afresh when another road explains the paint far better.
+- An independent review of the finished map found 12 faults, all fixed, each with a test: among them lines drawn across side streets and an older map pulling new lines off their place.
+- Curbs, sidewalks, walls, poles and boxes are placed by the slope the car really drove. No sidewalk on the road's own lanes.
+- Whole-app test drives (made-up roads whose true map is known), before and now:
+  - town by day: every line 94-96% found, 4-12 cm off; all 6 signs and both lights; 6 to 8 of 8 arrows; stop line and crosswalk within half a metre
+  - town at night: lines 94-97% (the far left edge 73%), 8 of 8 arrows, 7 of 8 signs and lights
+  - highway: lines 94-97%, 3-7 cm off; false lines 226 ft in a mile (before about 1,000); concrete wall 99% and guardrail 63% (before: not drawn at all); 3 of 3 arrows; 7 of 8 signs
+  - street without paint: right curb 93%, left 83% (before 87% and 52%), 14 and 17 cm off; all 5 signs; the stop line
+  - town with the wide camera: 8 of 8 arrows, all signs and lights, left curb 67% (normal camera 14%)
+- Your own two drives: 82.5% of the lines followed by day and 87.6% at night (before 81.5% and 85.7%); 5.2% and 10.4% of what is drawn has nothing under it (before 5.6% and 9.4%).
+- Nothing stands on the asphalt any more: a tree or pole that came out between the car and the curb goes behind the curb or off the map (tests/clearroad.js).
+- Checked: `bash tests/all.sh` (37 tests), 8 browser tests, five whole-app drives, 12 km of memory test, Safari's engine.
+- Open: hydrants and service boxes are still missed. In town the left curb is mostly missed with the normal camera, and behind the junction curbs come out 60 cm too near. Not tried on a real iPhone yet.
